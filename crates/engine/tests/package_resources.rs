@@ -34,6 +34,14 @@ fn account_package_receipt_keeps_the_captured_graph_and_bitmap() {
     let saved_node = saved.graph().unwrap().nodes[0].id;
     assert_eq!(saved.cook().image(saved_node, 0).unwrap().get(0, 0, false), [1.0, 0.0, 0.0, 1.0]);
 
+    assert!(saved.selection.is_empty());
+    assert!(execute(&mut saved, "graph.node.move", &json!({"to":[80, 48]})).is_err());
+    assert!(!saved.modified);
+    execute(&mut saved, "graph.node.move", &json!({"ids":[saved_node.0], "to":[80, 48]})).unwrap();
+    assert_eq!(saved.graph().unwrap().nodes[0].pos, [80.0, 48.0]);
+    saved.undo().unwrap();
+    assert_eq!(saved.graph().unwrap().nodes[0].pos, [16.0, 16.0]);
+
     session.undo().unwrap();
     assert!(!session.modified);
     session.redo().unwrap();
