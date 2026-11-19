@@ -56,7 +56,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 };
 
 pub use control::ControlRequest;
-pub use material_craft_app::MaterialCraftApp;
+pub use material_craft_app::{AccountPackageRequest, MaterialCraftApp};
 pub use materialcraft_engine::eval::now_ms;
 pub use state::UiState;
 pub use toast::Toast;

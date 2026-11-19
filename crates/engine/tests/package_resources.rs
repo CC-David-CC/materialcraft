@@ -4,6 +4,47 @@ use serde_json::json;
 const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>"#;
 
 #[test]
+fn account_package_receipt_keeps_the_captured_graph_and_bitmap() {
+    use materialcraft_engine::formats::{Depth, encode};
+    use materialcraft_image::{Image, Kind};
+
+    let mut session = Session::new(Package::new("Account material"));
+    execute(&mut session, "file.new", &json!({"template":"empty", "size":16})).unwrap();
+    let bitmap = encode(&Image::generate(2, 2, Kind::Color, |_, _| [1.0, 0.0, 0.0, 1.0]), "png", Depth::U8, false).unwrap();
+    file_cmds::add_resource(&mut session, "source.png", bitmap.clone(), Some("Source")).unwrap();
+    execute(&mut session, "graph.resource.add", &json!({"resource":"Source", "at":[16, 16]})).unwrap();
+    let node = session.graph().unwrap().nodes[0].id;
+    let path = "Documents/Account material.mcraft";
+    let (receipt, bytes) = session.prepare_account_save(path).unwrap();
+    let (stale, _) = session.prepare_account_save(path).unwrap();
+    assert!(session.modified && session.path.is_none());
+    assert!(session.prepare_account_save("../Account.mcraft").is_err());
+    assert!(session.prepare_account_save("Account.sbs").is_err());
+
+    execute(&mut session, "graph.node.move", &json!({"ids":[node.0], "to":[80, 48]})).unwrap();
+    session.adopt_account_save(receipt).unwrap();
+    assert!(session.modified);
+    assert!(session.adopt_account_save(stale).is_err());
+
+    let mut saved = Session::open_account_package(Some(path), &bytes, false).unwrap();
+    assert!(!saved.modified);
+    assert_eq!(saved.path.as_deref(), Some(path));
+    assert_eq!(saved.graph().unwrap().nodes[0].pos, [16.0, 16.0]);
+    assert_eq!(saved.pkg.resource("Source").unwrap().bytes.as_slice(), bitmap.as_slice());
+    let saved_node = saved.graph().unwrap().nodes[0].id;
+    assert_eq!(saved.cook().image(saved_node, 0).unwrap().get(0, 0, false), [1.0, 0.0, 0.0, 1.0]);
+
+    session.undo().unwrap();
+    assert!(!session.modified);
+    session.redo().unwrap();
+    assert!(session.modified);
+    let draft = session.capture_account_draft().unwrap();
+    let recovered = Session::open_account_package(Some(path), &draft, true).unwrap();
+    assert!(recovered.modified);
+    assert_eq!(recovered.graph().unwrap().nodes[0].pos, [80.0, 48.0]);
+}
+
+#[test]
 fn imports_remain_undoable_in_packages_with_many_resources() {
     use materialcraft_engine::core::{Resource, ResourceBytes};
     let mut package = Package::new("Resources");

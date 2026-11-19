@@ -136,6 +136,10 @@ pub fn load(app: &mut MaterialCraftApp, name: &str, bytes: Vec<u8>, bitmap: bool
 }
 
 pub(crate) fn load_now(app: &mut MaterialCraftApp, name: &str, bytes: &[u8]) {
+    if app.account_package() {
+        app.toast("Open MaterialCraft packages from WebOS Files.", true);
+        return;
+    }
     crate::properties::GraphPropertyDraft::commit(app);
 
     // Browser SBS downloads contain the same directory layout in a transport ZIP

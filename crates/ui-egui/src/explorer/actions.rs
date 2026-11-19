@@ -24,6 +24,10 @@ pub(super) fn invoke(app: &mut MaterialCraftApp, ctx: &egui::Context, target: Ex
         return;
     }
 
+    if app.account_file_action(command) {
+        return;
+    }
+
     let Some(folder) = target.folder(&app.session.pkg) else { return };
     match command {
         "file.importBitmap" | "file.importVector" => {

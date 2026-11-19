@@ -148,6 +148,7 @@ impl Session {
         }
         if reaches(&self.pkg, &changed, &sources) {
             self.modified = true;
+            self.account_revision = self.account_revision.wrapping_add(1);
             self.dirty = true;
             self.cook_epoch = self.cook_epoch.wrapping_add(1);
         }
