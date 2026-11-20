@@ -1,70 +1,8 @@
 use super::type_code;
-use super::xml::{format_float, parse_floats, parse_ints, xml_escape};
-use materialcraft_core::{Value, linear_to_srgb, srgb_to_linear};
-use roxmltree::Node as XmlNode;
+use super::xml::{format_float, xml_escape};
+pub(super) use craft_sbs::value::{SbsValue, sbs_constant, sbs_constant_element};
+use materialcraft_core::Value;
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum SbsValue {
-    Floats(Vec<f32>),
-    Ints(Vec<i32>),
-    Bool(bool),
-    Text(String),
-}
-
-impl SbsValue {
-    pub(super) fn float(&self, i: usize) -> f32 {
-        match self {
-            SbsValue::Floats(v) => v.get(i).or(v.first()).copied().unwrap_or(0.0),
-            SbsValue::Ints(v) => v.get(i).or(v.first()).copied().unwrap_or(0) as f32,
-            SbsValue::Bool(b) => f32::from(u8::from(*b)),
-            SbsValue::Text(_) => 0.0,
-        }
-    }
-    pub(super) fn int(&self, i: usize) -> i32 {
-        match self {
-            SbsValue::Ints(v) => v.get(i).or(v.first()).copied().unwrap_or(0),
-            SbsValue::Floats(v) => v.get(i).or(v.first()).copied().unwrap_or(0.0).round() as i32,
-            SbsValue::Bool(b) => i32::from(*b),
-            SbsValue::Text(_) => 0,
-        }
-    }
-
-    pub(super) fn truthy(&self) -> bool {
-        match self {
-            SbsValue::Bool(b) => *b,
-            SbsValue::Text(s) => s == "1" || s.eq_ignore_ascii_case("true"),
-            _ => self.float(0) != 0.0,
-        }
-    }
-
-    pub(super) fn component_count(&self) -> usize {
-        match self {
-            SbsValue::Floats(v) => v.len(),
-            SbsValue::Ints(v) => v.len(),
-            _ => 1,
-        }
-    }
-}
-pub(super) fn sbs_constant(holder: XmlNode) -> Option<SbsValue> {
-    sbs_constant_element(holder.children().find(|child| child.is_element())?)
-}
-
-pub(super) fn sbs_constant_element(element: XmlNode) -> Option<SbsValue> {
-    let text = element.attribute("v").unwrap_or("");
-    let tag = element.tag_name().name();
-
-    if tag == "constantValueBool" {
-        Some(SbsValue::Bool(parse_ints(text).first().is_some_and(|b| *b != 0) || text.trim().eq_ignore_ascii_case("true")))
-    } else if tag == "constantValueString" {
-        Some(SbsValue::Text(text.to_string()))
-    } else if tag.starts_with("constantValueFloat") {
-        Some(SbsValue::Floats(parse_floats(text)))
-    } else if tag.starts_with("constantValueInt") {
-        Some(SbsValue::Ints(parse_ints(text)))
-    } else {
-        None
-    }
-}
 pub(super) fn to_param_value(like: &Value, value: &SbsValue, options: usize) -> Option<Value> {
     let f = |i| value.float(i);
 
@@ -73,14 +11,15 @@ pub(super) fn to_param_value(like: &Value, value: &SbsValue, options: usize) -> 
         Value::Float2(_) => Value::Float2([f(0), f(1)]),
         Value::Float3(_) => Value::Float3([f(0), f(1), f(2)]),
         Value::Float4(_) => Value::Float4([f(0), f(1), f(2), f(3)]),
-        // SBS colors are stored as displayed (sRGB); MaterialCraft's are linear
+        // These are graph components, including grayscale data and function inputs
+        // Applying a display transfer here changes the arithmetic performed by nodes
         Value::Color(_) if value.component_count() >= 3 => {
             let alpha = if value.component_count() >= 4 { f(3) } else { 1.0 };
 
-            Value::Color([srgb_to_linear(f(0)), srgb_to_linear(f(1)), srgb_to_linear(f(2)), alpha])
+            Value::Color([f(0), f(1), f(2), alpha])
         }
         Value::Color(_) => {
-            let gray = srgb_to_linear(f(0));
+            let gray = f(0);
             Value::Color([gray, gray, gray, 1.0])
         }
         Value::Int(_) => Value::Int(value.int(0)),
@@ -99,6 +38,7 @@ pub(super) fn to_param_value(like: &Value, value: &SbsValue, options: usize) -> 
         Value::Curve(_) | Value::Gradient(_) | Value::Function(_) | Value::PatternGraph(_) => return None,
     })
 }
+
 pub(super) fn to_natural_value(value: &SbsValue) -> Value {
     let f = |i| value.float(i);
 
@@ -117,6 +57,7 @@ pub(super) fn to_natural_value(value: &SbsValue) -> Value {
         },
     }
 }
+
 pub(super) fn exposed_default(code: i64, value: Option<&SbsValue>) -> Value {
     use type_code::*;
 
@@ -151,7 +92,7 @@ pub(super) fn constant_xml(value: &Value) -> Option<String> {
         Value::Float2(x) => ("constantValueFloat2", join(x)),
         Value::Float3(x) => ("constantValueFloat3", join(x)),
         Value::Float4(x) => ("constantValueFloat4", join(x)),
-        Value::Color(c) => ("constantValueFloat4", join(&[linear_to_srgb(c[0]), linear_to_srgb(c[1]), linear_to_srgb(c[2]), c[3]])),
+        Value::Color(c) => ("constantValueFloat4", join(c)),
         Value::Int(i) => ("constantValueInt32", i.to_string()),
         Value::Int2(i) => ("constantValueInt2", format!("{} {}", i[0], i[1])),
         Value::Int3(i) => ("constantValueInt3", format!("{} {} {}", i[0], i[1], i[2])),

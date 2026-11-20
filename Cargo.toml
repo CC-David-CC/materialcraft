@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
     "crates/core",
-    "crates/image",
     "crates/geom",
     "crates/nodes",
     "crates/eval",
@@ -20,7 +19,6 @@ exclude = ["vendor"]
 # The web app only builds for wasm32 (trunk); everything else is the default.
 default-members = [
     "crates/core",
-    "crates/image",
     "crates/geom",
     "crates/nodes",
     "crates/eval",
@@ -38,14 +36,24 @@ default-members = [
 version = "0.4.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.95"
-repository = "https://github.com/storytold/materialcraft"
 
 [workspace.dependencies]
-resvg = { version = "0.47", default-features = false }
+# Standard Base64 output; strict SBS decoding remains app-local
+craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", version = "0.1.0" }
+# Read 3D meshes through craft-mesh; keep mesh processing app-local
+craft-mesh = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", default-features = false, features = ["obj", "gltf"] }
+# Shared XML escaping and bounded XML parsing; SBS model and serialization policy stay app-local
+craft-xml = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
+# Shared SBS package/schema parsing, sniffing, embedded codec, and envelope writing (storytold/craft-libs#2496)
+craft-sbs = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "380a2f79f6a195c090a5372e819cbcda2b703c09" }
+# Shared bounded ZIP archive reader and deterministic writer (storytold/craft-libs#2411)
+craft-zip = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "512a1b8e8b59a7b325e7f69f6131aa8628470288" }
+# Bound SVG parsing and drawing through craft-svg
+craft-svg = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", features = ["tree-render"] }
+# Shared raster image codecs
+craft-image-codecs = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
 # internal
 materialcraft-core = { path = "crates/core" }
-materialcraft-image = { path = "crates/image" }
 materialcraft-geom = { path = "crates/geom" }
 materialcraft-nodes = { path = "crates/nodes" }
 materialcraft-eval = { path = "crates/eval" }
@@ -59,8 +67,8 @@ materialcraft-ui-egui = { path = "crates/ui-egui" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10" # MIT OR Apache-2.0; stable content keys for persistent previews.
 glam = { version = "0.30", features = ["serde", "bytemuck"] }
-bytemuck = { version = "1", features = ["derive"] }
 rayon = "1"
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "tiff", "exr", "hdr", "bmp", "webp", "gif", "pnm"] }
@@ -68,36 +76,43 @@ dds = { version = "0.2", default-features = false }
 half = "2"
 eframe = { version = "0.37", default-features = false }
 egui = "0.37"
-wgpu = "30"
 rfd = "0.17"
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
-gltf = { version = "1.4", default-features = false, features = ["import", "utils"] }
-tobj = { version = "4", default-features = false }
 mikktspace = { version = "0.3", default-features = false, features = ["glam"] }
 rmcp = { version = "3.5", default-features = false, features = ["server", "macros", "transport-io"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync", "net", "io-util", "time"] }
 schemars = "1"
 base64 = "0.22"
-roxmltree = "0.20"
+roxmltree = "0.21"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 cap-std = "4"
 getrandom = "0.3"
-# Shared Craft egui components (widget palette, icon buttons, panel docking): storytold/craft-libs,
-# MIT OR Apache-2.0, every craft-libs crate pinned to one rev.
+# Shared Craft egui components from storytold/craft-libs
+# MIT OR Apache-2.0
 egui_kittest = "0.37"
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b", features = ["serde"] }
-# Keyboard bindings (chords, dispatch and display text): storytold/craft-libs, MIT OR Apache-2.0.
-craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b", features = ["egui"] }
-# Native dialogs that do not block the event loop: storytold/craft-libs, MIT OR Apache-2.0.
-craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b" }
-# The platform quit and the macOS Quit menu item: storytold/craft-libs, MIT OR Apache-2.0.
-craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b", features = ["egui"] }
-craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b" }
-# Who draws the window frame, and an app-drawn strip as the title bar: storytold/craft-libs, MIT OR Apache-2.0.
-craft-window = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b", features = ["egui"] }
-# Release checks and self-updates for the desktop app: storytold/craft-libs, MIT OR Apache-2.0.
-craft-update = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b", features = ["egui"] }
+craft-materialx = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
+# MCMAT v3 uses its merged archive revision and the matching ZIP crate
+craft-mcmat = { git = "https://github.com/storytold/craft-libs", rev = "7a7a18cb40ac4cd5fca29c0dc224ac5178d40a89" }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", features = ["serde"] }
+# Keyboard bindings (chords, dispatch and display text): storytold/craft-libs, MIT OR Apache-2.0
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", features = ["egui"] }
+# Native dialogs that do not block the event loop: storytold/craft-libs, MIT OR Apache-2.0
+craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
+craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
+# The platform quit and the macOS Quit menu item: storytold/craft-libs, MIT OR Apache-2.0
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", features = ["egui"] }
+craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
+# Who draws the window frame, and an app-drawn strip as the title bar: storytold/craft-libs, MIT OR Apache-2.0
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", features = ["egui"] }
+# Release checks and self-updates for the desktop app: storytold/craft-libs, MIT OR Apache-2.0
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc", features = ["egui"] }
+# Atomic persistence, at the suite's current revision
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
+# Parse the optional shared font catalog at build time; the font repository is not a dependency
+craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "453b0da782ccef39be9a6dac8d27c80b553ef1cc" }
+# Float image planes and texture sampling for node cooking: storytold/craft-libs, MIT OR Apache-2.0
+craft-texture = { git = "https://github.com/storytold/craft-libs", rev = "5a913a42abc9fed0cfc588114788e400229f5108", features = ["parallel"] }
 
 # egui 0.37 and winit: the suite's forks (storytold/egui, storytold/winit), as craft-libs pins them.
 [patch.crates-io]
@@ -154,7 +169,7 @@ strip = "debuginfo"
 opt-level = "s"
 
 # Node cooking and the vector math under it run per pixel.
-[profile.wasm-release.package.materialcraft-image]
+[profile.wasm-release.package.craft-texture]
 opt-level = 3
 [profile.wasm-release.package.materialcraft-nodes]
 opt-level = 3

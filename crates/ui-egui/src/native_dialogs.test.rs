@@ -7,6 +7,21 @@ fn app() -> MaterialCraftApp {
     MaterialCraftApp::headless(materialcraft_engine::sample_session(), UiState::default())
 }
 
+#[test]
+fn exported_log_keeps_events_and_strips_raw_document_details() {
+    let mut app = app();
+    app.session.log("Opened C:\\My projects\\Client sample.sbs");
+    app.session.warn("Invalid resource at /home/person/private textures/input.png");
+
+    let report = log_for_export(&app.session);
+
+    assert!(report.contains("Opened package"));
+    assert!(report.contains("Package warning"));
+    assert!(report.contains("Node errors in the active graph: 0"));
+    assert!(!report.contains("Client sample"));
+    assert!(!report.contains("/home/person"));
+}
+
 /// Answer every queued dialog with `answer` and collect what was asked
 fn answer_all(app: &mut MaterialCraftApp, answer: impl Fn() -> Answer + 'static) -> Vec<Request> {
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -312,6 +327,66 @@ fn a_picked_mesh_shows_in_the_3d_view() {
 }
 
 #[test]
+fn render_dialog_exports_the_frame_captured_before_a_scene_change() {
+    let mut app = app();
+    let pixels = std::sync::Arc::new(vec![5, 19, 77, 255, 200, 40, 9, 128]);
+    let path = temp("captured-render.png");
+    ask(&mut app, FileDialog::save(), Then::SaveRender(Box::new((2, 1, pixels.clone()))));
+    app.session.view3d.scene = "sphere".into();
+
+    let target = path.clone();
+    answer_all(&mut app, move || Answer::Paths(vec![target.clone()]));
+
+    let written = image::load_from_memory(&std::fs::read(&path).unwrap()).unwrap().to_rgba8();
+    assert_eq!((written.width(), written.height(), written.as_raw()), (2, 1, pixels.as_ref()));
+    assert_eq!(std::sync::Arc::strong_count(&pixels), 1, "the answered dialog retained the frame");
+    assert!(app.session.finish_display_handoff().is_none());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn geometry_dialog_exports_the_mesh_captured_before_a_scene_change() {
+    let mut app = app();
+    let mesh = std::sync::Arc::new(materialcraft_engine::geom::primitives::cube(1.0));
+    let path = temp("captured-mesh.obj");
+    ask(&mut app, FileDialog::save(), Then::ExportGeometry(mesh.clone()));
+    app.session.custom_mesh = Some(("newer".into(), std::sync::Arc::new(materialcraft_engine::geom::primitives::sphere(1.0, 8, 4))));
+
+    let target = path.clone();
+    answer_all(&mut app, move || Answer::Paths(vec![target.clone()]));
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), materialcraft_engine::formats::mesh::obj_text(&mesh).unwrap());
+    assert_eq!(std::sync::Arc::strong_count(&mesh), 1, "the answered dialog retained the mesh");
+    assert!(app.session.finish_display_handoff().is_none());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn export_dialogs_keep_native_non_utf8_destinations() {
+    use std::os::unix::ffi::OsStringExt;
+
+    for geometry in [false, true] {
+        let mut app = app();
+        let filename: Vec<u8> = format!("mc-export-{}-{geometry}-", std::process::id()).into_bytes().into_iter().chain([0xff]).collect();
+        let path = std::env::temp_dir().join(std::ffi::OsString::from_vec(filename));
+        if geometry {
+            let mesh = std::sync::Arc::new(materialcraft_engine::geom::primitives::cube(1.0));
+            ask(&mut app, FileDialog::save(), Then::ExportGeometry(mesh.clone()));
+            let target = path.clone();
+            answer_all(&mut app, move || Answer::Paths(vec![target.clone()]));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), materialcraft_engine::formats::mesh::obj_text(&mesh).unwrap());
+        } else {
+            ask(&mut app, FileDialog::save(), Then::SaveRender(Box::new((1, 1, std::sync::Arc::new(vec![5, 19, 77, 255])))));
+            let target = path.clone();
+            answer_all(&mut app, move || Answer::Paths(vec![target.clone()]));
+            assert_eq!(image::load_from_memory(&std::fs::read(&path).unwrap()).unwrap().to_rgba8().as_raw(), &[5, 19, 77, 255]);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn the_2d_views_image_is_written_to_the_picked_file() {
     for ext in ["png", "exr"] {
         let mut app = app();
@@ -410,12 +485,14 @@ fn a_saved_package_goes_to_the_document_that_asked() {
     let second = app.session.document_id;
     assert_ne!(first, second, "a second package is open");
 
-    let path = temp("first.sbs");
+    // Keep adjacent SBS resources in an exclusive directory
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("first.sbs");
+
     let saved = save_to(&mut app, first, false, &path.display().to_string());
-    assert!(saved);
+    assert!(saved, "{}", app.toasts.last().map_or("no error toast", |toast| toast.text.as_str()));
     assert_eq!(app.session.document_id, first, "the asking package is active again");
     assert_eq!(app.session.path.as_deref().map(std::path::PathBuf::from), std::fs::canonicalize(&path).ok());
-    std::fs::remove_file(path).ok();
 }
 
 #[test]

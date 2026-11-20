@@ -13,6 +13,11 @@ const CANVAS_ID: &str = "materialcraft_canvas";
 const LOADING_ID: &str = "materialcraft_loading";
 const STATUS_ID: &str = "materialcraft_status";
 const PROGRESS_ID: &str = "materialcraft_progress";
+/// Where `index.html` copies the SBS library's `resources/`, relative to the page
+const LIBRARY_URL: &str = "sbs";
+/// How long startup waits for the library files; a response that stalls would otherwise keep the
+/// loading screen up for good. Two minutes fits the 14 MB of bitmaps on a slow connection
+const LIBRARY_DOWNLOAD_TIMEOUT_MS: i32 = 120_000;
 
 pub fn start() {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
@@ -23,6 +28,7 @@ pub fn start() {
             log::error!("no document");
             return;
         };
+
         let result = match document.get_element_by_id(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) {
             Some(canvas) => run(canvas, hosted).await,
             None => Err(format!("the page has no <canvas id=\"{CANVAS_ID}\">")),
@@ -43,6 +49,8 @@ pub fn start() {
 
 async fn run(canvas: web_sys::HtmlCanvasElement, hosted: bool) -> Result<(), String> {
     // The WebAssembly has downloaded and compiled when this runs.
+    step(0.3, "Downloading the material library…").await;
+    download_library().await;
     let (session, account) = if hosted {
         step(0.5, "Opening the account package…").await;
         let port = AccountPort::connect()?;
@@ -133,6 +141,56 @@ impl eframe::App for Editor {
     }
 }
 
+/// Fetch the SBS library files that ship beside the wasm (`index.html` copies them to
+/// [`LIBRARY_URL`]) before the first cook needs one. A file that fails to download, or is still
+/// downloading after [`LIBRARY_DOWNLOAD_TIMEOUT_MS`], is logged and reported by the nodes that use
+/// it; it doesn't stop startup.
+async fn download_library() {
+    use materialcraft_formats::sbs::library;
+    let Some(window) = web_sys::window() else { return };
+
+    // One deadline covers every request and body; aborting rejects whatever is still pending
+    let controller = web_sys::AbortController::new().ok();
+    let init = web_sys::RequestInit::new();
+    init.set_signal(controller.as_ref().map(|c| c.signal()).as_ref());
+    let abort = controller.map(|c| Closure::<dyn FnMut()>::new(move || c.abort()));
+    let timer = abort
+        .as_ref()
+        .and_then(|abort| window.set_timeout_with_callback_and_timeout_and_arguments_0(abort.as_ref().unchecked_ref(), LIBRARY_DOWNLOAD_TIMEOUT_MS).ok());
+
+    // Start every fetch before awaiting its response
+    let requests: Vec<_> = library::external_assets()
+        .iter()
+        .map(|relative| {
+            let url = String::from(js_sys::encode_uri(&format!("{LIBRARY_URL}/{relative}")));
+            (*relative, wasm_bindgen_futures::JsFuture::from(window.fetch_with_str_and_init(&url, &init)))
+        })
+        .collect();
+    for (relative, request) in requests {
+        if let Err(e) = fetch_bytes(request).await.and_then(|bytes| library::install(relative, bytes)) {
+            log::warn!("couldn't download sbs://{relative}: {e}");
+        }
+    }
+
+    // The closure must outlive the timer, so cancel the timer before dropping it
+    if let Some(timer) = timer {
+        window.clear_timeout_with_handle(timer);
+    }
+    drop(abort);
+}
+
+async fn fetch_bytes(request: wasm_bindgen_futures::JsFuture) -> Result<Vec<u8>, String> {
+    let response: web_sys::Response = request.await.and_then(|r| r.dyn_into()).map_err(|e| format!("{e:?}"))?;
+    if !response.ok() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+
+    let buffer = response.array_buffer().map_err(|e| format!("{e:?}"))?;
+    let buffer = wasm_bindgen_futures::JsFuture::from(buffer).await.map_err(|e| format!("{e:?}"))?;
+
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
 /// Show a startup step on the loading screen and let the browser paint it before the next
 /// (blocking) step runs.
 async fn step(progress: f32, status: &str) {
@@ -143,8 +201,8 @@ async fn step(progress: f32, status: &str) {
     if let Some(el) = document.get_element_by_id(PROGRESS_ID) {
         let _ = el.set_attribute("value", &progress.to_string());
     }
-    // A timer longer than a frame lets the browser paint the step before work resumes. Not
-    // `requestAnimationFrame`: it never fires in a background tab, which would stall startup.
+
+    // A timer lets background tabs resume even without animation frames
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 20);
@@ -172,7 +230,8 @@ fn capture_app_shortcuts() {
     if let Err(e) = window.add_event_listener_with_callback_and_add_event_listener_options("keydown", on_key.as_ref().unchecked_ref(), &options) {
         log::warn!("couldn't take over the browser's shortcuts: {e:?}");
     }
-    // The listener lives as long as the page.
+
+    // The listener lives as long as the page
     on_key.forget();
 }
 
