@@ -6,7 +6,7 @@ const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height=
 #[test]
 fn account_package_receipt_keeps_the_captured_graph_and_bitmap() {
     use materialcraft_engine::formats::{Depth, encode};
-    use materialcraft_image::{Image, Kind};
+    use craft_texture::{Image, Kind};
 
     let mut session = Session::new(Package::new("Account material"));
     execute(&mut session, "file.new", &json!({"template":"empty", "size":16})).unwrap();
