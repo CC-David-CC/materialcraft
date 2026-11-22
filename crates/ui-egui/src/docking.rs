@@ -162,11 +162,13 @@ pub struct Dock {
     workspace: Workspace,
     /// A panel to bring in front of the other floating windows on the next frame.
     raise: Option<Panel>,
+    // A narrow window shows a single panel without changing the saved workspace.
+    compact_panel: Option<Panel>,
 }
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { workspace: default_workspace(), raise: None }
+        Dock { workspace: default_workspace(), raise: None, compact_panel: None }
     }
 }
 
@@ -199,20 +201,24 @@ impl Dock {
         if validate(&workspace).is_err() {
             return Dock::default();
         }
-        Dock { workspace, raise: None }
+        Dock { workspace, raise: None, compact_panel: None }
     }
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
     }
 
+    pub(crate) fn is_compact(&self) -> bool {
+        self.compact_panel.is_some()
+    }
+
     pub fn is_open(&self, p: Panel) -> bool {
-        self.workspace.layout.contains(&p)
+        self.compact_panel.map_or_else(|| self.workspace.layout.contains(&p), |panel| panel == p)
     }
 
     /// Open and the front tab of its group.
     pub fn is_visible(&self, p: Panel) -> bool {
-        self.workspace.layout.panel_state(&p) == PanelState::Front
+        self.compact_panel.map_or_else(|| self.workspace.layout.panel_state(&p) == PanelState::Front, |panel| panel == p)
     }
 
     /// Hide a visible panel, otherwise bring it up.
@@ -221,6 +227,12 @@ impl Dock {
     }
 
     pub fn close(&mut self, p: Panel) {
+        if let Some(panel) = &mut self.compact_panel {
+            if *panel == p {
+                *panel = Panel::Graph;
+            }
+            return;
+        }
         if let Err(error) = self.workspace.set_visible(p, false, None, permissions) {
             log::warn!("panel {p:?} was not closed: {error}");
         }
@@ -229,6 +241,10 @@ impl Dock {
     /// Open `p` (where it was when closed, else where it lives by default) and bring it to the
     /// front.
     pub fn focus(&mut self, p: Panel) {
+        if self.compact_panel.is_some() {
+            self.compact_panel = Some(p);
+            return;
+        }
         let mut next = self.workspace.clone();
         match next.set_visible(p, true, None, permissions) {
             Ok(()) if validate(&next).is_ok() => {
@@ -287,6 +303,28 @@ fn style(ui: &Ui, t: &Tokens) -> DockStyle {
 /// Draw the dock (graph and panels) into `ui`.
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
+    if ui.available_width() < 900.0 {
+        let first = app.ui.dock.compact_panel.is_none();
+        let mut selected = *app.ui.dock.compact_panel.get_or_insert(Panel::Graph);
+        if first {
+            craft_ui::docking::cancel_drag::<Panel>(&ctx, area_id());
+            app.ui.frame_all = true;
+        }
+        let blocked = crate::shell::modality::Modality::capture(app, &ctx).is_blocked();
+        ui.add_enabled_ui(!blocked, |ui| {
+            egui::ComboBox::from_label(tr("Panel")).selected_text(tr(selected.name())).show_ui(ui, |ui| {
+                for panel in Panel::ALL {
+                    ui.selectable_value(&mut selected, panel, tr(panel.name()));
+                }
+            });
+        });
+        app.ui.dock.focus(selected);
+        Panels { app }.body(ui, &selected);
+        return;
+    }
+    if app.ui.dock.compact_panel.take().is_some() {
+        app.ui.frame_all = true;
+    }
     let tk = Tokens::get(&ctx);
     let style = style(ui, &tk);
     let layout = app.ui.dock.workspace.layout.clone();
@@ -365,6 +403,25 @@ impl DockContent<Panel> for Panels<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_panel_navigation_preserves_the_desktop_workspace() {
+        let mut dock = Dock::default();
+        let layout = dock.workspace().clone();
+        dock.compact_panel = Some(Panel::Graph);
+        dock.toggle(Panel::Library);
+        assert!(dock.is_visible(Panel::Library));
+        assert!(!dock.is_open(Panel::Graph));
+        dock.toggle(Panel::Library);
+        assert!(dock.is_visible(Panel::Graph));
+        dock.focus(Panel::Console);
+        dock.close(Panel::Properties);
+        assert!(dock.is_visible(Panel::Console));
+        assert_eq!(dock.workspace(), &layout);
+        let restored = Dock::from_value(serde_json::to_value(&dock).unwrap());
+        assert_eq!(restored.workspace(), &layout);
+        assert!(restored.compact_panel.is_none());
+    }
 
     #[test]
     fn default_workspace_has_every_panel_and_is_valid() {
