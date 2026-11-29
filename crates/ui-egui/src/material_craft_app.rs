@@ -6,6 +6,17 @@ use materialcraft_engine::Session;
 use serde_json::Value;
 use std::collections::VecDeque;
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum AccountPackageRequest {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Close,
+}
+
+type AccountPackageHost = Box<dyn Fn(AccountPackageRequest) -> Result<(), String>>;
+
 pub struct MaterialCraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -84,16 +95,31 @@ pub struct MaterialCraftApp {
     /// every quit ends the process inside AppKit's terminate, after `on_exit`, so code after
     /// `eframe::run_native` never runs there.
     pub at_exit: Option<Box<dyn FnOnce()>>,
+    account_package_host: Option<AccountPackageHost>,
 }
 
 impl MaterialCraftApp {
     pub fn new(cc: &eframe::CreationContext<'_>, session: Session) -> MaterialCraftApp {
-        let ui = cc.storage.and_then(|s| eframe::get_value::<UiState>(s, "ui")).unwrap_or_default();
+        Self::new_with_package_host(cc, session, None)
+    }
+
+    pub fn new_for_account(
+        cc: &eframe::CreationContext<'_>,
+        session: Session,
+        host: impl Fn(AccountPackageRequest) -> Result<(), String> + 'static,
+    ) -> MaterialCraftApp {
+        Self::new_with_package_host(cc, session, Some(Box::new(host)))
+    }
+
+    fn new_with_package_host(cc: &eframe::CreationContext<'_>, session: Session, host: Option<AccountPackageHost>) -> MaterialCraftApp {
+        let storage = if host.is_some() { None } else { cc.storage };
+        let ui = storage.and_then(|s| eframe::get_value::<UiState>(s, "ui")).unwrap_or_default();
         theme::install(&cc.egui_ctx);
         let mut app = MaterialCraftApp::headless(session, ui);
         i18n::set_language(&app.ui.prefs.language);
         app.fonts_ready = true;
-        app.ui.windows.home = app.ui.prefs.show_home;
+        app.ui.windows.home = host.is_none() && app.ui.prefs.show_home;
+        app.account_package_host = host;
         #[cfg(not(target_arch = "wasm32"))]
         {
             app.dialogs = crate::native_dialogs::attached(&cc.egui_ctx);
@@ -161,6 +187,7 @@ impl MaterialCraftApp {
             build_version: materialcraft_engine::VERSION.to_owned(),
             build_commit: String::new(),
             at_exit: None,
+            account_package_host: None,
         };
         i18n::set_language(&app.ui.prefs.language);
         app.apply_prefs();
@@ -172,6 +199,37 @@ impl MaterialCraftApp {
             app.session.view3d = view.clone();
         }
         app
+    }
+
+    pub(crate) fn account_package(&self) -> bool {
+        self.account_package_host.is_some()
+    }
+
+    pub fn account_package_capturable(&self) -> bool {
+        self.session.account_package_capturable() && !self.ui_gesture_active && self.graph_property_draft.is_none() && self.folder_property_draft.is_none()
+    }
+
+    /// Service the package commands at their human entrypoints.
+    pub(crate) fn account_file_action(&mut self, command: &str) -> bool {
+        use AccountPackageRequest as Request;
+        if !self.account_package() {
+            return false;
+        }
+        let request = match command {
+            "file.newPackage" => Request::New,
+            "file.open" => Request::Open,
+            "file.save" => Request::Save,
+            "file.saveAs" => Request::SaveAs,
+            "package.close" | "package.closeAll" | "ui.closeAll" | "ui.quit" => Request::Close,
+            _ => return false,
+        };
+        crate::properties::GraphPropertyDraft::commit(self);
+        crate::properties::FolderPropertyDraft::commit(self);
+        let result = self.account_package_host.as_ref().map(|host| host(request));
+        if let Some(Err(error)) = result {
+            self.toast(error, true);
+        }
+        true
     }
 
     /// Push application preferences into the session
@@ -231,6 +289,12 @@ impl MaterialCraftApp {
 
     /// Run an engine command, reporting errors as toasts. Returns the result on success
     pub fn run(&mut self, id: &str, mut params: Value) -> Option<Value> {
+        if self.account_package()
+            && matches!(id, "file.newPackage" | "file.open" | "file.save" | "file.saveAs" | "file.reload" | "package.close" | "package.closeAll")
+        {
+            self.toast("Use the MaterialCraft File menu for account packages.", true);
+            return None;
+        }
         if id.starts_with("graph.annotation.")
             || id.starts_with("graph.frame.")
             || id.starts_with("graph.comment.")
@@ -457,6 +521,9 @@ impl eframe::App for MaterialCraftApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.account_package() {
+            return;
+        }
         if let Some(applied) = self.ui.preferences.applied.as_mut() {
             std::mem::swap(applied, &mut self.ui.prefs);
         }
@@ -464,6 +531,10 @@ impl eframe::App for MaterialCraftApp {
         if let Some(applied) = self.ui.preferences.applied.as_mut() {
             std::mem::swap(applied, &mut self.ui.prefs);
         }
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        !self.account_package()
     }
 
     /// The one exit path macOS has: its quit ends the process before `run_native` returns.

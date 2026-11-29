@@ -82,6 +82,9 @@ pub struct Session {
     /// Requests handled by the UI without editing packages or their undo histories.
     pub library_cache_clear_epoch: u64,
     pub modified: bool,
+    pub(crate) account_revision: u64,
+    pub(crate) account_save_generation: u64,
+    pub(crate) account_saved: Option<(u64, Package)>,
     pub log: Vec<String>,
     /// What the last opened SBS package held that MaterialCraft couldn't read; empty after a clean open.
     pub load_warnings: Vec<String>,
@@ -152,6 +155,9 @@ impl Session {
             library_cache_prefs: crate::LibraryCachePrefs::default(),
             library_cache_clear_epoch: 0,
             modified: false,
+            account_revision: 0,
+            account_save_generation: 0,
+            account_saved: None,
             log: Vec::new(),
             load_warnings: Vec::new(),
             clipboard: None,
@@ -324,6 +330,7 @@ impl Session {
     /// Mark the document modified and in need of a cook.
     pub fn changed(&mut self) {
         self.modified = true;
+        self.account_revision = self.account_revision.wrapping_add(1);
         self.dirty = true;
 
         // Publish a grouped edit only after it succeeds, so rollback cannot dirty other packages
@@ -357,6 +364,7 @@ impl Session {
         self.finish_edit();
         self.dirty = true;
         self.refresh_links();
+        self.account_history_changed();
         Some(label)
     }
 
@@ -372,7 +380,32 @@ impl Session {
         self.finish_edit();
         self.dirty = true;
         self.refresh_links();
+        self.account_history_changed();
         Some(label)
+    }
+
+    /// Advance the hosted revision independently of the cook cache and the undo stack.
+    pub fn account_revision(&self) -> u64 {
+        self.account_revision
+    }
+
+    pub fn account_package_capturable(&self) -> bool {
+        self.has_package() && self.group.is_none()
+    }
+
+    fn account_history_changed(&mut self) {
+        self.account_revision = self.account_revision.wrapping_add(1);
+        if let Some((document, saved)) = &self.account_saved
+            && *document == self.document_id
+        {
+            // Link refresh can populate snapshots for open packages that the archive never writes.
+            // Compare the actual archive members, including resources and reachable dependencies.
+            let archive = |package| materialcraft_formats::project::ProjectFiles::build(package, "Account.mcraft", true);
+            self.modified = match (archive(&self.pkg), archive(saved)) {
+                (Ok(current), Ok(saved)) => current.files != saved.files,
+                _ => true,
+            };
+        }
     }
 
     /// Forget undo history (after opening a package).

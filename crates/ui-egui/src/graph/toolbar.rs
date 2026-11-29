@@ -17,7 +17,8 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     };
     let graph = app.session.graph;
     let owner = pattern.then(|| app.pattern_editor.as_ref().map(|editor| editor.node.0)).flatten();
-    row(ui, |ui| {
+    let compact = app.ui.dock.is_compact();
+    row(ui, compact, "graph-actions", |ui| {
         let b = button;
         if common(app, ui, selection.len(), || {
             let mut parameters = json!({"graph": graph, "ids": selection});
@@ -46,7 +47,8 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             }
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let layout = if compact { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Center) };
+        ui.with_layout(layout, |ui| {
             if super::subgraph_navigation::can_return(app) {
                 if b(ui, icon::ARROW_BEND_UP_LEFT, tr("Return to parent graph")) {
                     crate::menus::invoke(app, ui.ctx(), "ui.graph.parent");
@@ -68,7 +70,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
 
     // A second row inserts nodes with one click, like the Library's most common entries
     if !pattern {
-        row(ui, |ui| quick_nodes(app, ui, function));
+        row(ui, compact, "graph-nodes", |ui| quick_nodes(app, ui, function));
     }
 }
 
@@ -142,13 +144,20 @@ const ATOMIC_QUICK: &[&[(&str, &str)]] = &[
     ],
 ];
 
-fn row(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+fn row(ui: &mut Ui, compact: bool, id: &str, draw: impl FnOnce(&mut Ui)) {
     let tokens = Tokens::get(ui.ctx());
     egui::Frame::NONE.fill(tokens.panel).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            draw(ui);
-        });
+        let buttons = |ui: &mut Ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                draw(ui);
+            });
+        };
+        if compact {
+            egui::ScrollArea::horizontal().id_salt(id).auto_shrink([false, true]).show(ui, buttons);
+        } else {
+            buttons(ui);
+        }
     });
 }
 

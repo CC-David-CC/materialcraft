@@ -3819,6 +3819,7 @@ dependencies = [
  "materialcraft-engine",
  "materialcraft-formats",
  "materialcraft-ui-egui",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

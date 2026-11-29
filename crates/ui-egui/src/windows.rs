@@ -350,6 +350,9 @@ pub fn after_open(app: &mut MaterialCraftApp) {
 
 /// File menu actions that need a file dialog. Returns true when handled
 pub fn file_action(app: &mut MaterialCraftApp, ctx: &egui::Context, id: &str) -> bool {
+    if app.account_file_action(id) {
+        return true;
+    }
     if matches!(id, "file.save" | "file.saveAs" | "file.saveCopyAs" | "file.importBitmap" | "file.importVector") && !app.session.has_package() {
         return true;
     }
