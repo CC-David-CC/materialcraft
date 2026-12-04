@@ -177,6 +177,15 @@ pub const CATALOG: &[MenuItem] = &[
     it("Help", "About MaterialCraft...", "ui.about", None),
 ];
 
+/// The account desktop manages installation and provides its own support channels.
+fn workspace_help_action(id: &str) -> bool {
+    !id.is_empty() && crate::help_links::url(id).is_none() && id != "ui.help.checkForUpdates"
+}
+
+fn menu_visible(app: &MaterialCraftApp, item: &MenuItem) -> bool {
+    !app.account_package() || item.menu != "Help" || workspace_help_action(item.id)
+}
+
 fn is_ui(id: &str) -> bool {
     id.starts_with("ui.")
 }
@@ -222,6 +231,10 @@ pub fn implemented(id: &str) -> bool {
 /// Invoke a menu item (menus, shortcuts, the control channel's `ui.menu.invoke`), unless a dialog or prompt blocks it
 pub fn invoke(app: &mut MaterialCraftApp, ctx: &egui::Context, id: &str) {
     if !Modality::capture(app, ctx).allows(id) {
+        return;
+    }
+
+    if app.account_package() && !workspace_help_action(id) {
         return;
     }
 
@@ -353,7 +366,7 @@ pub fn menu_bar(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
                 ui.menu_button(tr(top), |ui| {
                     ui.set_min_width(220.0);
                     let mut current_submenu: Option<&str> = None;
-                    let items: Vec<MenuItem> = CATALOG.iter().filter(|item| item.menu == top).copied().collect();
+                    let items: Vec<MenuItem> = CATALOG.iter().filter(|item| item.menu == top && menu_visible(app, item)).copied().collect();
                     for item in &items {
                         if let Some(submenu) = item.sub {
                             if current_submenu == Some(submenu) {
@@ -518,7 +531,7 @@ pub fn list(app: &MaterialCraftApp, ctx: &egui::Context) -> Value {
     Value::Array(
         CATALOG
             .iter()
-            .filter(|i| i.label != "-")
+            .filter(|i| i.label != "-" && menu_visible(app, i))
             .map(|i| {
                 serde_json::json!({"menu": i.menu, "submenu": i.sub, "label": i.label, "id": i.id, "shortcut": i.shortcut,
                     "implemented": implemented(i.id), "enabled": modality.allows(i.id) && enabled(app, i.id)})
@@ -576,6 +589,21 @@ mod tests {
 
     fn app() -> MaterialCraftApp {
         MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn workspace_help_keeps_local_controls_and_omits_project_destinations() {
+        let mut harness =
+            egui_kittest::Harness::builder().build_eframe(|cc| MaterialCraftApp::new_for_account(cc, materialcraft_engine::new_session(), |_| Ok(())));
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let items = list(app, &ctx);
+        let ids: Vec<_> = items.as_array().unwrap().iter().filter(|item| item["menu"] == "Help").map(|item| item["id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&"ui.about") && ids.contains(&"ui.help.shortcuts"));
+        assert!(!ids.iter().any(|id| crate::help_links::url(id).is_some()));
+        invoke(app, &ctx, "ui.help.shortcuts");
+        assert!(app.ui.windows.shortcuts);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

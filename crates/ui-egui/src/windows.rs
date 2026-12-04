@@ -146,9 +146,11 @@ fn about(app: &mut MaterialCraftApp, ctx: &egui::Context) {
             ui.add_space(6.0);
             ui.label(tr("Node-based procedural materials, built in pure Rust."));
             ui.label(tr("An open-source Crafting App by the ArtCraft team and community."));
-            ui.add_space(6.0);
-            ui.hyperlink_to("getartcraft.com/apps/materialcraft", "https://getartcraft.com/apps/materialcraft");
-            ui.hyperlink_to("discord.gg/artcraft", "https://discord.gg/artcraft");
+            if !app.account_package() {
+                ui.add_space(6.0);
+                ui.hyperlink_to("getartcraft.com/apps/materialcraft", "https://getartcraft.com/apps/materialcraft");
+                ui.hyperlink_to("discord.gg/artcraft", "https://discord.gg/artcraft");
+            }
             ui.add_space(6.0);
             ui.label(RichText::new("MIT OR Apache-2.0").size(11.0).color(tk.text_dim));
         });

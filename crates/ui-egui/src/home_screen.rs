@@ -71,6 +71,13 @@ fn left_rail(app: &mut MaterialCraftApp, ui: &mut Ui) {
                 crate::menus::invoke(app, ui.ctx(), "file.open");
             }
 
+            if app.account_package() {
+                ui.add_space(18.0);
+                if ui.button(tr("Shortcuts list...")).clicked() {
+                    crate::menus::invoke(app, ui.ctx(), "ui.help.shortcuts");
+                }
+                return;
+            }
             for (heading, links) in LINKS {
                 ui.add_space(18.0);
                 ui.label(RichText::new(tr(heading).to_uppercase()).small().strong().color(tokens.text_dim));
