@@ -469,8 +469,9 @@ fn account_package_file_menu_holds_the_document_until_the_host_responds() {
     app.run("graph.node.add", serde_json::json!({"def":"uniform"})).unwrap();
     invoke(app, &ctx, "file.newPackage");
     invoke(app, &ctx, "file.open");
-    dispatched(egui::Key::S, egui::Modifiers::COMMAND, app);
-    dispatched(egui::Key::S, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, app);
+    press(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
+    press(&mut harness, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S);
+    let app = harness.state_mut();
     invoke(app, &ctx, "ui.closeAll");
     assert_eq!(*requests.borrow(), [Request::New, Request::Open, Request::Save, Request::SaveAs, Request::Close]);
     assert!(app.run("package.close", serde_json::json!({"discard":true})).is_none());

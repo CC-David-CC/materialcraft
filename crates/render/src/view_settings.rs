@@ -25,7 +25,7 @@ impl Settings {
             alpha_view: view.alpha_view,
             fov: view.vertical_fov(),
             ortho: view.projection == materialcraft_geom::view::Projection::Orthographic,
-            clip: (!view.auto_clip).then(|| [view.near_clip / UNITS_PER_MESH_UNIT, view.far_clip / UNITS_PER_MESH_UNIT]),
+            clip: (!view.auto_clip).then_some([view.near_clip / UNITS_PER_MESH_UNIT, view.far_clip / UNITS_PER_MESH_UNIT]),
             background: view.background,
             background_color: view.background_color,
             env_light: view.env_enabled,

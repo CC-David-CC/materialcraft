@@ -73,7 +73,7 @@ async fn run(canvas: web_sys::HtmlCanvasElement, hosted: bool) -> Result<(), Str
             canvas,
             options,
             Box::new(|cc| {
-                let (mut app, account) = if let Some(port) = port {
+                let (app, account) = if let Some(port) = port {
                     port.wake_on(cc.egui_ctx.clone());
                     let view = AccountView::new(port);
                     let app = MaterialCraftApp::new_for_account(cc, session, view.project_service(cc.egui_ctx.clone()));
@@ -81,8 +81,6 @@ async fn run(canvas: web_sys::HtmlCanvasElement, hosted: bool) -> Result<(), Str
                 } else {
                     (MaterialCraftApp::new(cc, session, materialcraft_ui_egui::StartOptions::browser()), None)
                 };
-                // One thread cooks in the browser: keep previews small.
-                app.ui.prefs.preview_size = app.ui.prefs.preview_size.clamp(128, 256);
                 Ok(Box::new(Editor { app, account }))
             }),
         )
