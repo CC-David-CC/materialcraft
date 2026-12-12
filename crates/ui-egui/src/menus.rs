@@ -215,7 +215,7 @@ fn workspace_help_action(id: &str) -> bool {
     !id.is_empty() && crate::help_links::url(id).is_none() && id != "ui.help.checkForUpdates"
 }
 
-pub(crate) fn menu_visible(app: &MaterialCraftApp, item: &MenuItem) -> bool {
+pub(crate) fn menu_visible(app: &MaterialCraftApp, item: &Row) -> bool {
     !app.account_package() || item.menu != "Help" || workspace_help_action(item.id)
 }
 

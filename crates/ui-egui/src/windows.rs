@@ -209,7 +209,7 @@ pub fn after_open(app: &mut MaterialCraftApp) {
 }
 
 /// File menu actions that need a file dialog. Returns true when handled
-pub fn file_action(app: &mut MaterialCraftApp, ctx: &egui::Context, id: &str) -> bool {
+pub fn file_action(app: &mut MaterialCraftApp, id: &str) -> bool {
     if app.account_file_action(id) {
         return true;
     }

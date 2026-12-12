@@ -202,7 +202,7 @@ fn compile_nested(graph: &FunctionGraph, seed: u32, seen: &mut BTreeSet<*const F
         }
         let input_type = |index: usize| inputs.get(index).and_then(|index| instructions.get(*index)).map_or(256, |instruction| instruction.type_code);
         let inferred = super::inferred_type::inferred_type(&node.op, value.as_ref(), input_type);
-        let type_code = call.as_ref().map_or_else(|| if node.type_code == 0 { inferred } else { node.type_code }, |call| call.program.output_type());
+        let type_code = call.as_ref().map_or(if node.type_code == 0 { inferred } else { node.type_code }, |call| call.program.output_type());
         let operation = |inputs, value, call| Instruction { call, ..Instruction::new(id, definition, inputs, value, type_code) };
         let mut inputs = inputs;
         if definition.id == "rand"
