@@ -335,11 +335,10 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         }
         let blocked = crate::shell::modality::Modality::capture(app, &ctx).is_blocked();
         ui.add_enabled_ui(!blocked, |ui| {
-            egui::ComboBox::from_label(tr("Panel")).selected_text(tr(selected.name())).show_ui(ui, |ui| {
-                for panel in Panel::ALL {
-                    ui.selectable_value(&mut selected, panel, tr(panel.name()));
-                }
-            });
+            use craft_ui::contract::{Entry, Show as _};
+            use craft_ui::pickers::Select;
+            let panels: Vec<_> = Panel::ALL.into_iter().map(|panel| Entry::new(panel, tr(panel.name()))).collect();
+            Select::new(tr("Panel"), Bind::bound(&mut selected), &panels).show(ui);
         });
         app.ui.dock.focus(selected);
         let area = ui.available_rect_before_wrap();
