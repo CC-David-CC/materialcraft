@@ -427,14 +427,16 @@ mod tests {
         let image = Image::filled(512, 512, Kind::Gray, [0.5; 4]);
         let weak = Arc::downgrade(image.shared_data());
         let key = NodeThumb { cook: 17, port: 0 };
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        ctx.run_ui(Default::default(), |ui| {
             assert!(matches!(thumbs.node_face(ui.ctx(), &store, &key, &image), TextureState::Loading { .. }));
             thumbs.finish_node_frame(ui.ctx());
-        });
+        })
+        .textures_delta
+        .clear();
         drop(image);
         assert!(weak.upgrade().is_some());
         for _ in 0..3 {
-            let _ = ctx.run_ui(Default::default(), |ui| thumbs.finish_node_frame(ui.ctx()));
+            ctx.run_ui(Default::default(), |ui| thumbs.finish_node_frame(ui.ctx())).textures_delta.clear();
         }
         assert!(weak.upgrade().is_none());
         assert!(store.waited(&ctx, &key).is_none());

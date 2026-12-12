@@ -342,7 +342,11 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             });
         });
         app.ui.dock.focus(selected);
-        panel_body(app, &selected, ui);
+        let area = ui.available_rect_before_wrap();
+        ui.scope_builder(egui::UiBuilder::new().id_salt(("compact-panel", selected)).max_rect(area), |ui| {
+            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            panel_body(app, &selected, ui);
+        });
         return;
     }
     if app.ui.dock.compact_panel.take().is_some() {
@@ -405,6 +409,19 @@ impl DockPanels<Panel> for Panels<'_> {
         if *panel == Panel::History {
             crate::windows::history_footer(self.app, ui);
         }
+    }
+}
+
+fn panel_body(app: &mut MaterialCraftApp, panel: &Panel, ui: &mut Ui) {
+    match panel {
+        Panel::Graph => crate::graph::show(app, ui),
+        Panel::View3d => crate::view3d::show(app, ui),
+        Panel::View2d => crate::view2d::show(app, ui),
+        Panel::Explorer => crate::explorer::show(app, ui),
+        Panel::Library => crate::library::show(app, ui),
+        Panel::Properties => crate::properties::show(app, ui),
+        Panel::Console => crate::windows::console(app, ui),
+        Panel::History => crate::windows::history(app, ui),
     }
 }
 
@@ -485,18 +502,5 @@ mod tests {
         dock.focus(Panel::Console);
         assert!(dock.is_visible(Panel::Console));
         assert_eq!(serde_json::from_value::<Dock>(serde_json::json!([1, 2])).unwrap(), Dock::default());
-    }
-}
-
-fn panel_body(app: &mut MaterialCraftApp, panel: &Panel, ui: &mut Ui) {
-    match panel {
-        Panel::Graph => crate::graph::show(app, ui),
-        Panel::View3d => crate::view3d::show(app, ui),
-        Panel::View2d => crate::view2d::show(app, ui),
-        Panel::Explorer => crate::explorer::show(app, ui),
-        Panel::Library => crate::library::show(app, ui),
-        Panel::Properties => crate::properties::show(app, ui),
-        Panel::Console => crate::windows::console(app, ui),
-        Panel::History => crate::windows::history(app, ui),
     }
 }
