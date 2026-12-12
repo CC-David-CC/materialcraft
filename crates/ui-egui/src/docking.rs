@@ -327,7 +327,7 @@ fn logical_label(app: &MaterialCraftApp, panel: Panel) -> String {
 /// Draw the dock (graph and panels) into `ui`.
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    if ui.available_width() < 900.0 {
+    if app.account_package() && ui.available_width() < 900.0 {
         let first = app.ui.dock.compact_panel.is_none();
         let mut selected = *app.ui.dock.compact_panel.get_or_insert(Panel::Graph);
         if first {
