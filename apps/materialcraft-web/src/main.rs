@@ -5,13 +5,18 @@
 //! from this directory (`packaging/web/package.sh` zips the result).
 //!
 //! Differences from the desktop app: no control server (browsers can't listen on sockets), and
-//! file I/O in the browser is still to come (see ROADMAP.md).
+//! standalone file I/O uses the device picker and downloads. Hosted account files use the
+//! desktop's account storage through the editor's native package reader and writer.
 //!
 //! URL query flag: `?webgl` forces the WebGL2 backend instead of WebGPU.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(target_arch = "wasm32")]
+mod account;
+#[cfg(target_arch = "wasm32")]
+mod account_port;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

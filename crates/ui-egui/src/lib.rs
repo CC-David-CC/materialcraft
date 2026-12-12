@@ -83,6 +83,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     ..craft_update::app::App::new("materialcraft", "MaterialCraft", "Procedural material design", "storytold/materialcraft")
 };
 
+pub use material_craft_app::AccountPackageRequest;
 pub use material_craft_app::MaterialCraftApp;
 pub use material_craft_app::StartOptions;
 pub use materialcraft_engine::eval::now_ms;

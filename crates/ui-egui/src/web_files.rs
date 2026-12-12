@@ -107,6 +107,12 @@ pub fn load(app: &mut MaterialCraftApp, name: &str, bytes: Vec<u8>, bitmap: bool
 }
 
 pub(crate) fn load_now(app: &mut MaterialCraftApp, name: &str, bytes: &[u8]) {
+    if app.account_package() {
+        app.toast("Open MaterialCraft packages from WebOS Files.", true);
+        return;
+    }
+    crate::edit_commit::flush_pending_text(app);
+
     // Browser SBS downloads contain the same directory layout in a transport ZIP
     let path = name.strip_suffix("_sbs.zip").map_or_else(|| name.to_string(), |stem| format!("{stem}.sbs"));
     match materialcraft_engine::file_cmds::open_bytes(&mut app.session, bytes, Some(path)) {

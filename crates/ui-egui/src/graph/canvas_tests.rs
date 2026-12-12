@@ -48,11 +48,10 @@ fn clicking_a_node_shows_it_in_the_2d_view() {
     f.app.run("view.2d", json!({"node": noise.0}));
     let from = f.center(checker);
     let before = f.app.session.graph().unwrap().node(checker).unwrap().pos;
-    f.run(vec![egui::Event::PointerMoved(from)], egui::Modifiers::NONE);
-    f.run(
-        vec![egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
-        egui::Modifiers::NONE,
-    );
+    let none = egui::Modifiers::NONE;
+    // A new finger can land on this card with the last pointer position still on a different card.
+    f.run(vec![egui::Event::PointerMoved(f.center(noise))], none);
+    f.run(vec![egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: none }], none);
     for step in 1..=8 {
         f.run(vec![egui::Event::PointerMoved(from + vec2(5.0 * step as f32, 0.0))], egui::Modifiers::NONE);
     }

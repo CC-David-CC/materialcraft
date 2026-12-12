@@ -433,3 +433,48 @@ fn every_help_link_row_asks_to_open_its_page() {
         assert_eq!(opened, vec![url.to_string()], "{id}");
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn workspace_help_keeps_local_controls_and_omits_project_destinations() {
+    let mut harness =
+        egui_kittest::Harness::builder().build_eframe(|cc| MaterialCraftApp::new_for_account(cc, materialcraft_engine::new_session(), |_| Ok(())));
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    let items = list(app, &ctx);
+    let ids: Vec<_> = items.as_array().unwrap().iter().filter(|item| item["menu"] == "Help").map(|item| item["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"ui.about") && ids.contains(&"ui.help.shortcuts"));
+    assert!(!ids.iter().any(|id| crate::help_links::url(id).is_some()));
+    invoke(app, &ctx, "ui.help.shortcuts");
+    assert!(app.ui.windows.shortcuts);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn account_package_file_menu_holds_the_document_until_the_host_responds() {
+    use crate::AccountPackageRequest as Request;
+    use std::{cell::RefCell, rc::Rc};
+
+    let session = materialcraft_engine::new_session();
+    let document = session.document_id;
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let received = requests.clone();
+    let mut harness = egui_kittest::Harness::builder().build_eframe(move |cc| {
+        MaterialCraftApp::new_for_account(cc, session, move |request| {
+            received.borrow_mut().push(request);
+            Ok(())
+        })
+    });
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.run("graph.node.add", serde_json::json!({"def":"uniform"})).unwrap();
+    invoke(app, &ctx, "file.newPackage");
+    invoke(app, &ctx, "file.open");
+    dispatched(egui::Key::S, egui::Modifiers::COMMAND, app);
+    dispatched(egui::Key::S, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, app);
+    invoke(app, &ctx, "ui.closeAll");
+    assert_eq!(*requests.borrow(), [Request::New, Request::Open, Request::Save, Request::SaveAs, Request::Close]);
+    assert!(app.run("package.close", serde_json::json!({"discard":true})).is_none());
+    assert_eq!(app.session.document_id, document);
+    assert!(app.session.modified && app.session.path.is_none());
+    assert_eq!(app.session.graph().unwrap().nodes.len(), 1);
+}

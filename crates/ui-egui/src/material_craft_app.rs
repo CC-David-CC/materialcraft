@@ -43,6 +43,17 @@ impl StartOptions {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum AccountPackageRequest {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Close,
+}
+
+type AccountPackageHost = Box<dyn Fn(AccountPackageRequest) -> Result<(), String>>;
+
 pub struct MaterialCraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -150,6 +161,8 @@ pub struct MaterialCraftApp {
     pub(crate) levels_histograms: std::collections::HashMap<(u64, usize), Arc<craft_imaging::ui::histogram::HistogramData>>,
     /// What Copy or Cut put on the clipboard this frame, for the system clipboard
     pub(crate) system_clipboard: Option<String>,
+    ui_gesture_active: bool,
+    account_package_host: Option<AccountPackageHost>,
     /// The version this build names itself with: the Launcher's feed identity for a Nightly.
     pub build_version: String,
     /// The commit this build was made from, empty when the build could not tell.
@@ -339,6 +352,8 @@ impl MaterialCraftApp {
             build_version: materialcraft_engine::VERSION.to_owned(),
             build_commit: String::new(),
             at_exit: None,
+            ui_gesture_active: false,
+            account_package_host: None,
         };
         commands::menu_bar(&mut app, crate::shell::modality::Modality::Free);
         app.apply_prefs();
@@ -350,6 +365,45 @@ impl MaterialCraftApp {
             app.session.view3d = view.clone();
         }
         app
+    }
+
+    pub fn new_for_account(cc: &eframe::CreationContext<'_>, session: Session, host: impl Fn(AccountPackageRequest) -> Result<(), String> + 'static) -> Self {
+        let mut app = Self::new(cc, session, StartOptions { settings: craft_settings::Location::Memory, ..Default::default() });
+        app.account_package_host = Some(Box::new(host));
+        app.menu_inputs = None;
+        commands::menu_bar(&mut app, crate::shell::modality::Modality::Free);
+        app.ui.windows.home = false;
+        app
+    }
+
+    pub(crate) fn account_package(&self) -> bool {
+        self.account_package_host.is_some()
+    }
+
+    pub fn account_package_capturable(&self) -> bool {
+        self.session.account_package_capturable() && !self.ui_gesture_active && self.pending_text.is_none()
+    }
+
+    /// Service the package commands at their human entrypoints.
+    pub(crate) fn account_file_action(&mut self, command: &str) -> bool {
+        use AccountPackageRequest as Request;
+        if !self.account_package() {
+            return false;
+        }
+        let request = match command {
+            "file.newPackage" => Request::New,
+            "file.open" => Request::Open,
+            "file.save" => Request::Save,
+            "file.saveAs" => Request::SaveAs,
+            "package.close" | "package.closeAll" | "ui.closeAll" | "ui.quit" => Request::Close,
+            _ => return false,
+        };
+        crate::edit_commit::flush_pending_text(self);
+        let result = self.account_package_host.as_ref().map(|host| host(request));
+        if let Some(Err(error)) = result {
+            self.toast(error, true);
+        }
+        true
     }
 
     /// Push application preferences into the session
@@ -421,6 +475,12 @@ impl MaterialCraftApp {
 
     /// Run an engine command, reporting errors as toasts. Returns the result on success
     pub fn run(&mut self, id: &str, mut params: Value) -> Option<Value> {
+        if self.account_package()
+            && matches!(id, "file.newPackage" | "file.open" | "file.save" | "file.saveAs" | "file.reload" | "package.close" | "package.closeAll")
+        {
+            self.toast("Use the MaterialCraft File menu for account packages.", true);
+            return None;
+        }
         // What an agent's clicks and shortcuts start may not read or write files outside the agent
         // folders (File > Save to the package's own file, Open Recent, Send to TextureCraft): the same
         // rule as for its command_run
@@ -603,12 +663,19 @@ impl eframe::App for MaterialCraftApp {
     /// eframe's periodic and final save: the settings document takes the app's `UiState`. The window geometry stays
     /// eframe's own.
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        if self.account_package() {
+            return;
+        }
         if self.settings.get() != &self.ui {
             self.settings.update(|saved| saved.clone_from(&self.ui));
         }
         if let Err(error) = self.settings.flush() {
             log::warn!("could not save the settings: {error}");
         }
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        !self.account_package()
     }
 
     /// The one exit path macOS has: its quit ends the process before `run_native` returns.
@@ -644,6 +711,7 @@ impl eframe::App for MaterialCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         craft_ui::shell::embed::before_ui(ui.ctx(), frame);
         self.draw(ui);
+        self.ui_gesture_active = ui.ctx().input(|i| i.pointer.any_down());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(panels) = &mut self.file_panels {
             craft_ui::shell::WindowDialogs::of(ui.ctx(), &craft_ui::runtime::env::WindowKey::main()).with(|dialogs| panels.pump_with(dialogs, Some(&*frame)));

@@ -21,7 +21,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             has_graph,
             add
         ),
-        cmd!("graph.node.move", "Move nodes", [], None, "{ids?, by? [dx, dy], to? [x, y], snapToGrid? bool}", has_selection, move_nodes),
+        cmd!("graph.node.move", "Move nodes", [], None, "{ids?, by? [dx, dy], to? [x, y], snapToGrid? bool}", has_graph, move_nodes),
         cmd!("graph.node.rename", "Rename node", [], None, "{id?, label}", has_selection, rename),
         cmd!("graph.node.disable", "Disable selection", [], Some("Shift+D"), "{ids?, disabled? (default: toggle)}", has_selection, disable),
         cmd!(
@@ -114,6 +114,9 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
 
 fn move_nodes(s: &mut Session, p: &J) -> Result<J> {
     let ids = ids_param(s, "graph.node.move", p)?;
+    if ids.is_empty() {
+        return Err(bad("graph.node.move", "select a node or supply its id"));
+    }
     let by = point(p, "by");
     let to = point(p, "to");
     if by.is_none() && to.is_none() {

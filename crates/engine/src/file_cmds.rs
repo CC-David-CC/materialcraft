@@ -10,6 +10,29 @@ use crate::commands::{CommandSpec, always, bad, boolp, has_graph, has_package, s
 use crate::samples::{TEMPLATES, template};
 use crate::{ExportRequest, Result, Session, cmd};
 
+const ACCOUNT_PACKAGE_BYTES: usize = 128 << 20;
+
+/// The native editable package captured for one pending account write.
+pub struct PreparedAccountSave {
+    document: u64,
+    revision: u64,
+    generation: u64,
+    previous_path: Option<String>,
+    destination: String,
+    package: Package,
+}
+
+fn account_path(command: &str, path: &str) -> Result<()> {
+    if path.len() > 2048
+        || !is_mcraft(path)
+        || path.chars().any(|ch| ch == '\\' || ch.is_control())
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(bad(command, "Choose an account-relative .mcraft package path."));
+    }
+    Ok(())
+}
+
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -370,6 +393,77 @@ pub fn save_files_at(session: &Session, path: &str) -> Result<materialcraft_form
     }
 
     Ok(materialcraft_formats::project::ProjectFiles::build(&package, filename, false)?)
+}
+
+impl Session {
+    fn capture_account_package(&self, path: &str) -> Result<Vec<u8>> {
+        if !self.account_package_capturable() {
+            return Err(bad("file.save", "Finish the active package edit before saving."));
+        }
+        let bytes = save_files_at(self, path)?.zip()?;
+        if bytes.is_empty() || bytes.len() > ACCOUNT_PACKAGE_BYTES {
+            return Err(bad("file.save", "The native package exceeds the WebOS account file size limit."));
+        }
+        Ok(bytes)
+    }
+
+    /// Capture the native graph archive and its resources without binding a destination.
+    pub fn capture_account_draft(&self) -> Result<Vec<u8>> {
+        self.capture_account_package("Recovery.mcraft")
+    }
+
+    pub fn prepare_account_save(&self, path: &str) -> Result<(PreparedAccountSave, Vec<u8>)> {
+        account_path("file.save", path)?;
+        let bytes = self.capture_account_package(path)?;
+        let receipt = PreparedAccountSave {
+            document: self.document_id,
+            revision: self.account_revision(),
+            generation: self.account_save_generation,
+            previous_path: self.path.clone(),
+            destination: path.to_owned(),
+            package: self.pkg.clone(),
+        };
+        Ok((receipt, bytes))
+    }
+
+    /// Bind a confirmed write to its originating document. A later edit remains dirty.
+    pub fn adopt_account_save(&mut self, receipt: PreparedAccountSave) -> Result<()> {
+        if self.document_id != receipt.document
+            || self.account_save_generation != receipt.generation
+            || self.path != receipt.previous_path
+            || !self.has_package()
+        {
+            return Err(bad("file.save", "The confirmed account save belongs to a different package or save."));
+        }
+        self.path = Some(receipt.destination);
+        self.account_save_generation = self.account_save_generation.wrapping_add(1);
+        self.account_saved = Some((receipt.document, receipt.package));
+        self.modified = self.account_revision() != receipt.revision || !self.account_package_capturable();
+        Ok(())
+    }
+
+    /// Open a self-contained graph archive in a new account window. No adjacent file lookup is used.
+    pub fn open_account_package(path: Option<&str>, bytes: &[u8], recover: bool) -> Result<Self> {
+        if let Some(path) = path {
+            account_path("file.open", path)?;
+        } else if !recover {
+            return Err(bad("file.open", "Choose an account package."));
+        }
+        if bytes.is_empty() || bytes.len() > ACCOUNT_PACKAGE_BYTES || !materialcraft_formats::project::is_archive(bytes) {
+            return Err(bad("file.open", "The account file must be a valid MaterialCraft project archive."));
+        }
+        let read = materialcraft_formats::project::read(bytes, path.unwrap_or("Recovery.mcraft"))?;
+        if !read.warnings.is_empty() {
+            return Err(bad("file.open", format!("The account package contains unsupported content: {}", read.warnings.join("; "))));
+        }
+        let mut session = Self::new(read.pkg);
+        session.path = path.map(str::to_owned);
+        session.modified = recover;
+        if !recover {
+            session.account_saved = Some((session.document_id, session.pkg.clone()));
+        }
+        Ok(session)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

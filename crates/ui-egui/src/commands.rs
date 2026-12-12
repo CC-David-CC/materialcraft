@@ -490,7 +490,7 @@ pub(crate) fn menu_bar(app: &mut MaterialCraftApp, modality: Modality) {
         return;
     }
     app.menu_inputs = Some(MenuInputs { language, recent_paths: recent_paths.to_vec(), open_recent });
-    let rows: Vec<craft_menu::Row> = CATALOG.iter().map(crate::menu_item::Row::to_craft).collect();
+    let rows: Vec<craft_menu::Row> = CATALOG.iter().filter(|row| menus::menu_visible(app, row)).map(crate::menu_item::Row::to_craft).collect();
     let tops: Vec<&str> = TOP.iter().map(|top| tr(top)).collect();
     let mut wanted = craft_menu::from_items(&tops, &rows);
     // File > Exit runs the framework's Quit, which holds Ctrl+Q, so the row shows the chord as 0.4.1's did; the

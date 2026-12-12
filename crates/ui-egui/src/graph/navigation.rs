@@ -32,7 +32,9 @@ pub fn add_node_near_selection(app: &mut MaterialCraftApp, def: &str) {
         }
     };
 
-    app.run("graph.node.add", params);
+    if app.run("graph.node.add", params).is_some() && app.ui.dock.is_compact() {
+        app.ui.frame_all = true;
+    }
 }
 
 /// Import the resource and its graph node in one atomic undo entry
@@ -53,7 +55,12 @@ fn import_bitmap(app: &mut MaterialCraftApp, import: impl FnOnce(&mut materialcr
         Ok(resource)
     });
     match result {
-        Ok(resource) => app.toast(format!("{} {resource}", crate::i18n::tr("Imported")), false),
+        Ok(resource) => {
+            if app.ui.dock.is_compact() {
+                app.ui.frame_all = true;
+            }
+            app.toast(format!("{} {resource}", crate::i18n::tr("Imported")), false);
+        }
         Err(error) => app.toast(error.to_string(), true),
     }
 }

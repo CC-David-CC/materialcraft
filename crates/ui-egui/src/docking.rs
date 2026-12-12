@@ -163,6 +163,8 @@ pub struct Dock {
     workspace: Arc<Workspace>,
     /// A panel to bring in front of the other floating windows on the next pass.
     raise: Option<Panel>,
+    // A narrow window shows a single panel without changing the saved workspace.
+    compact_panel: Option<Panel>,
     /// A panel whose group takes key focus and shows its tab on the next pass.
     focus: Option<Panel>,
     /// What the dock reads of each panel; not saved.
@@ -196,7 +198,7 @@ impl PanelSpecs<Panel> for Specs {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { workspace: Arc::new(default_workspace()), raise: None, focus: None, specs: Tracked::default() }
+        Dock { workspace: Arc::new(default_workspace()), raise: None, compact_panel: None, focus: None, specs: Tracked::default() }
     }
 }
 
@@ -229,20 +231,24 @@ impl Dock {
         if validate(&workspace).is_err() {
             return Dock::default();
         }
-        Dock { workspace: Arc::new(workspace), raise: None, focus: None, specs: Tracked::default() }
+        Dock { workspace: Arc::new(workspace), raise: None, compact_panel: None, focus: None, specs: Tracked::default() }
     }
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
     }
 
+    pub(crate) fn is_compact(&self) -> bool {
+        self.compact_panel.is_some()
+    }
+
     pub fn is_open(&self, p: Panel) -> bool {
-        self.workspace.layout().contains(&p)
+        self.compact_panel.map_or_else(|| self.workspace.layout().contains(&p), |panel| panel == p)
     }
 
     /// Open and the front tab of its group.
     pub fn is_visible(&self, p: Panel) -> bool {
-        self.workspace.layout().panel_state(&p) == PanelState::Front
+        self.compact_panel.map_or_else(|| self.workspace.layout().panel_state(&p) == PanelState::Front, |panel| panel == p)
     }
 
     /// Puts the default layout back. It replaces the workspace instead of editing it, which ends a drag in progress.
@@ -260,6 +266,12 @@ impl Dock {
     }
 
     pub fn close(&mut self, p: Panel) {
+        if let Some(panel) = &mut self.compact_panel {
+            if *panel == p {
+                *panel = Panel::Graph;
+            }
+            return;
+        }
         let mut next = Workspace::clone(&self.workspace);
         match next.set_visible(p, false, None, false, permissions) {
             Ok(()) => self.workspace = Arc::new(next),
@@ -270,6 +282,10 @@ impl Dock {
     /// Open `p` (where it was when closed, else where it lives by default), bring it to the
     /// front and give its group key focus on the next pass.
     pub fn focus(&mut self, p: Panel) {
+        if self.compact_panel.is_some() {
+            self.compact_panel = Some(p);
+            return;
+        }
         let mut next = Workspace::clone(&self.workspace);
         match next.set_visible(p, true, None, false, permissions) {
             Ok(()) if validate(&next).is_ok() => {
@@ -310,6 +326,28 @@ fn logical_label(app: &MaterialCraftApp, panel: Panel) -> String {
 
 /// Draw the dock (graph and panels) into `ui`.
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    if ui.available_width() < 900.0 {
+        let first = app.ui.dock.compact_panel.is_none();
+        let mut selected = *app.ui.dock.compact_panel.get_or_insert(Panel::Graph);
+        if first {
+            app.ui.frame_all = true;
+        }
+        let blocked = crate::shell::modality::Modality::capture(app, &ctx).is_blocked();
+        ui.add_enabled_ui(!blocked, |ui| {
+            egui::ComboBox::from_label(tr("Panel")).selected_text(tr(selected.name())).show_ui(ui, |ui| {
+                for panel in Panel::ALL {
+                    ui.selectable_value(&mut selected, panel, tr(panel.name()));
+                }
+            });
+        });
+        app.ui.dock.focus(selected);
+        panel_body(app, &selected, ui);
+        return;
+    }
+    if app.ui.dock.compact_panel.take().is_some() {
+        app.ui.frame_all = true;
+    }
     let labels = Panel::ALL.map(|panel| logical_label(app, panel));
     if app.ui.dock.specs.labels != labels {
         app.ui.dock.specs.edit(|specs| specs.labels = labels);
@@ -360,17 +398,7 @@ struct Panels<'a> {
 
 impl DockPanels<Panel> for Panels<'_> {
     fn body(&mut self, panel: &Panel, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
-        let app = &mut *self.app;
-        match panel {
-            Panel::Graph => crate::graph::show(app, ui),
-            Panel::View3d => crate::view3d::show(app, ui),
-            Panel::View2d => crate::view2d::show(app, ui),
-            Panel::Explorer => crate::explorer::show(app, ui),
-            Panel::Library => crate::library::show(app, ui),
-            Panel::Properties => crate::properties::show(app, ui),
-            Panel::Console => crate::windows::console(app, ui),
-            Panel::History => crate::windows::history(app, ui),
-        }
+        panel_body(self.app, panel, ui);
     }
 
     fn footer(&mut self, panel: &Panel, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
@@ -383,6 +411,25 @@ impl DockPanels<Panel> for Panels<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_panel_navigation_preserves_the_desktop_workspace() {
+        let mut dock = Dock::default();
+        let layout = dock.workspace().clone();
+        dock.compact_panel = Some(Panel::Graph);
+        dock.toggle(Panel::Library);
+        assert!(dock.is_visible(Panel::Library));
+        assert!(!dock.is_open(Panel::Graph));
+        dock.toggle(Panel::Library);
+        assert!(dock.is_visible(Panel::Graph));
+        dock.focus(Panel::Console);
+        dock.close(Panel::Properties);
+        assert!(dock.is_visible(Panel::Console));
+        assert_eq!(dock.workspace(), &layout);
+        let restored = Dock::from_value(serde_json::to_value(&dock).unwrap());
+        assert_eq!(restored.workspace(), &layout);
+        assert!(restored.compact_panel.is_none());
+    }
 
     #[test]
     fn default_workspace_has_every_panel_and_is_valid() {
@@ -438,5 +485,18 @@ mod tests {
         dock.focus(Panel::Console);
         assert!(dock.is_visible(Panel::Console));
         assert_eq!(serde_json::from_value::<Dock>(serde_json::json!([1, 2])).unwrap(), Dock::default());
+    }
+}
+
+fn panel_body(app: &mut MaterialCraftApp, panel: &Panel, ui: &mut Ui) {
+    match panel {
+        Panel::Graph => crate::graph::show(app, ui),
+        Panel::View3d => crate::view3d::show(app, ui),
+        Panel::View2d => crate::view2d::show(app, ui),
+        Panel::Explorer => crate::explorer::show(app, ui),
+        Panel::Library => crate::library::show(app, ui),
+        Panel::Properties => crate::properties::show(app, ui),
+        Panel::Console => crate::windows::console(app, ui),
+        Panel::History => crate::windows::history(app, ui),
     }
 }

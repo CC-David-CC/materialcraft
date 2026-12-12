@@ -210,6 +210,15 @@ pub const CATALOG: &[Row] = &[
     it("Help", "About MaterialCraft...", "ui.about", None),
 ];
 
+/// The account desktop manages installation and provides its own support channels.
+fn workspace_help_action(id: &str) -> bool {
+    !id.is_empty() && crate::help_links::url(id).is_none() && id != "ui.help.checkForUpdates"
+}
+
+pub(crate) fn menu_visible(app: &MaterialCraftApp, item: &MenuItem) -> bool {
+    !app.account_package() || item.menu != "Help" || workspace_help_action(item.id)
+}
+
 fn is_ui(id: &str) -> bool {
     id.starts_with("ui.")
 }
@@ -296,6 +305,14 @@ pub fn invoke(app: &mut MaterialCraftApp, ctx: &egui::Context, id: &str) {
 pub(crate) fn dispatch(app: &mut MaterialCraftApp, ctx: &egui::Context, id: &str, params: &Value) {
     if let Some(target) = crate::explorer::row_target(params) {
         crate::explorer::fired(app, ctx, target, id, params);
+        return;
+    }
+
+    if app.account_package() && !workspace_help_action(id) {
+        return;
+    }
+
+    if app.account_file_action(id) {
         return;
     }
 
@@ -401,7 +418,7 @@ pub fn list(app: &MaterialCraftApp, ctx: &egui::Context) -> Value {
     Value::Array(
         CATALOG
             .iter()
-            .filter(|i| i.label != "-")
+            .filter(|i| i.label != "-" && menu_visible(app, i))
             .map(|i| {
                 serde_json::json!({"menu": i.menu, "submenu": i.sub, "label": i.label, "id": i.id, "shortcut": i.shortcut,
                     "implemented": implemented(i.id), "enabled": modality.allows(i.id) && enabled(app, i.id)})

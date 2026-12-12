@@ -75,6 +75,9 @@ fn about(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
     let blurb =
         format!("{} {}", tr("Node-based procedural materials, built in pure Rust."), tr("An open-source Crafting App by the ArtCraft team and community."));
+    if app.account_package() {
+        links.clear();
+    }
     let info = AboutInfo::new(crate::os_window::name_for(identity), blurb, version).links(links).built_with("MIT OR Apache-2.0");
 
     let mut open = true;
@@ -206,7 +209,10 @@ pub fn after_open(app: &mut MaterialCraftApp) {
 }
 
 /// File menu actions that need a file dialog. Returns true when handled
-pub fn file_action(app: &mut MaterialCraftApp, id: &str) -> bool {
+pub fn file_action(app: &mut MaterialCraftApp, ctx: &egui::Context, id: &str) -> bool {
+    if app.account_file_action(id) {
+        return true;
+    }
     if matches!(id, "file.save" | "file.saveAs" | "file.saveCopyAs" | "file.importBitmap" | "file.importVector") && !app.session.has_package() {
         return true;
     }

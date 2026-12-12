@@ -31,7 +31,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let link_rows = |rows: &[(&'static str, &'static str)]| -> Vec<StartLink> {
         rows.iter().map(|&(label, id)| StartLink::command(tr(label), None, CommandRef::new(id))).collect()
     };
-    let (links, footer_links) = (link_rows(learn), link_rows(community));
+    let (links, footer_links) = if app.account_package() { (vec![], vec![]) } else { (link_rows(learn), link_rows(community)) };
     // Production lists no recent packages in the browser, where a path cannot be opened again.
     #[cfg(not(target_arch = "wasm32"))]
     let recent: Vec<RecentFile> = app.ui.recent.iter().map(|path| RecentFile::new(path, file_name(path))).collect();
