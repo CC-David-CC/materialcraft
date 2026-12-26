@@ -485,9 +485,9 @@ fn material_resize_uses_overridden_size_expression_without_editing_the_document(
         label: "Axes".into(),
         default: Value::Int2([4, 5]),
         connectable: false,
-        min: 0.0,
-        max: 13.0,
-        clamp: false,
+        min: 4.0,
+        max: 6.0,
+        clamp: true,
         step: None,
         editor: None,
         description: String::new(),
@@ -504,6 +504,11 @@ fn material_resize_uses_overridden_size_expression_without_editing_the_document(
     let image = cooked.image(output.id, 0).unwrap();
 
     assert_eq!((image.width(), image.height()), (64, 16), "resize must preserve the overridden aspect ratio");
+
+    // Requested exponents [7, 3] would yield 64 by 4. The authored range limits them to [6, 4] before sizing.
+    let settings = json!({"size":64, "values":{"axes":[7,3]}});
+    let report = material_bake::cook(&session, &settings, material_bake::read_input).unwrap();
+    assert_eq!(report["outputs"][0]["size"], json!([image.width(), image.height()]));
     assert_eq!(session.pkg, before);
 }
 
