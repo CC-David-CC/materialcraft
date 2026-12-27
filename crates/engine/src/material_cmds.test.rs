@@ -131,11 +131,17 @@ fn material_overrides_follow_the_same_authored_limits_as_the_graph_editor() {
         let mut session = fixture();
         let input = json!({"id":"scale", "default":Value::Int(4), "min":1, "max":8, "clamp":clamp});
         execute(&mut session, "graph.exposed.add", &input).unwrap();
-        session.graph_mut().unwrap().presets[0].values.insert("scale".into(), Value::Int(2));
+        // A preset saved before the author narrowed the range keeps its stored value.
+        session.graph_mut().unwrap().presets[0].values.insert("scale".into(), Value::Int(12));
         let graph = session.graph().unwrap();
         let settings = json!({"preset":"Dark", "values":{"scale":requested}});
         let options = MaterialOptions::from_params(graph, &settings, material_bake::read_input).unwrap();
         assert_eq!(graph.input_value("scale"), Some(&Value::Int(4)));
+
+        let preset = MaterialOptions::from_params(graph, &json!({"preset":"Dark"}), material_bake::read_input).unwrap();
+        execute(&mut session, "graph.preset.apply", &json!({"name":"Dark"})).unwrap();
+        assert_eq!(session.graph().unwrap().input_value("scale"), Some(&Value::Int(12)));
+        assert_eq!(preset.values["scale"], Value::Int(12));
 
         execute(&mut session, "graph.exposed.set", &json!({"id":"scale", "value":requested})).unwrap();
         assert_eq!(session.graph().unwrap().input_value("scale"), Some(&Value::Int(expected)));
