@@ -57,7 +57,7 @@ impl GraphHeaderSegment {
         let tone = match owner {
             Some(node) => NodePalette::from_style(cx).tone(node),
             None if self.graph.get(session).is_ok_and(|graph| graph.function.is_some()) => Rgba::WHITE,
-            None => cx.tokens.color.line.outline,
+            None => cx.tokens.color.line.button_edge,
         };
         stroke(cx.tokens.stroke.medium, contrast(tone), egui::StrokeKind::Inside)
     }

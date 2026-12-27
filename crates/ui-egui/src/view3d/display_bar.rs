@@ -114,6 +114,6 @@ fn render_progress(ui: &mut Ui, height: f32, fraction: Option<f32>) {
     ui.painter().rect_filled(rect, 0.0, rgba_color(colors.surface.control));
     if let Some(done) = fraction {
         let filled = Rect::from_min_size(rect.min, vec2(rect.width() * done, rect.height()));
-        ui.painter().rect_filled(filled, 0.0, rgba_color(colors.accent.solid));
+        ui.painter().rect_filled(filled, 0.0, rgba_color(colors.accent.indicator));
     }
 }

@@ -98,7 +98,7 @@ pub(crate) fn apply_brightness(ui: &mut UiState, level: serde_json::Value) {
 
 fn apply_level(ui: &mut UiState, level: Brightness) {
     if let Some((theme, mode)) = crate::appearance::brightness_choices().get(level.index()).cloned() {
-        ui.prefs.appearance = craft_theme::AppChoice::new(Some(theme), Some(mode), ui.prefs.appearance.size);
+        ui.prefs.appearance = crate::state::AppearanceChoice::new(Some(theme), Some(mode), ui.prefs.appearance.size);
     }
 }
 

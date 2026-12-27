@@ -831,6 +831,14 @@ fn handle_inner(app: &mut MaterialCraftApp, ctx: &egui::Context, method: &str, p
                         return Some(err("graph camera pan exceeds the drawing coordinate range"));
                     }
 
+                    let click = ui
+                        .shortcut_overrides
+                        .iter()
+                        .find_map(|(command, keys)| Some((command, keys.iter().find(|key| crate::material_craft_app::is_click(key))?)));
+                    if let Some((command, key)) = click {
+                        return Some(err(format!("shortcutOverrides.{command}: `{key}` is a mouse press, and these shortcuts take keys")));
+                    }
+
                     ui.graph_camera = ui.graph_camera.sanitized();
                     ui.image_camera = ui.image_camera.sanitized();
                     if let Some(level) = brightness {
@@ -1209,6 +1217,27 @@ mod tests {
         assert_eq!(app.ui.prefs.autosave_minutes, 9);
     }
 
+    /// A mouse press among the shortcuts runs nothing, so it must not replace a command's keys.
+    #[test]
+    fn mouse_presses_stay_out_of_the_shortcuts() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let reply = handle(&mut app, &ctx, "ui.set", &json!({"shortcutOverrides": {"ui.newGraph": ["Cmd+Shift+K"]}}));
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        let reply = handle(&mut app, &ctx, "ui.set", &json!({"shortcutOverrides": {"ui.newGraph": ["Shift+MMB"]}, "prefs": {"autosaveMinutes": 7}}));
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains("ui.newGraph") && error.contains("Shift+MMB")), "{reply}");
+        assert_eq!(app.ui.shortcut_overrides.get("ui.newGraph"), Some(&["Cmd+Shift+K".to_owned()][..]));
+        assert_ne!(app.ui.prefs.autosave_minutes, 7);
+
+        // A settings file keeps its keys, and a command with only mouse presses gets its default keys
+        app.ui.shortcut_overrides.insert("ui.newGraph", vec!["Shift+MMB".into()]);
+        app.ui.shortcut_overrides.insert("ui.newFunctionGraph", vec!["Shift+MMB".into(), "Cmd+Shift+K".into()]);
+        app.ui.shortcut_overrides.insert("edit.paste", Vec::new());
+        app.apply_prefs();
+        let shortcuts: Vec<_> = app.ui.shortcut_overrides.iter().map(|(command, keys)| (command, keys.join(", "))).collect();
+        assert_eq!(shortcuts, [("edit.paste", String::new()), ("ui.newFunctionGraph", "Cmd+Shift+K".to_owned())]);
+    }
+
     #[test]
     fn ui_set_takes_the_old_brightness_levels() {
         let mut app = app();
@@ -1231,7 +1260,7 @@ mod tests {
             eframe::App::raw_input_hook(app, &ctx, &mut egui::RawInput::default());
             let mut seen = None;
             ctx.run_ui(egui::RawInput::default(), |ui| {
-                seen = Some(craft_ui::runtime::env::Env::of(ui).tokens.tokens().color(craft_theme::ColorToken::AccentSolid));
+                seen = Some(craft_ui::runtime::env::Env::of(ui).tokens.tokens().color(craft_theme::ColorToken::AccentIndicator));
             })
             .textures_delta
             .clear();

@@ -279,7 +279,8 @@ pub(crate) fn route_row_keys(app: &mut MaterialCraftApp, ctx: &egui::Context, ra
                 && keys
                     .iter()
                     .filter_map(|key| craft_keymap::Binding::parse(key).ok())
-                    .any(|binding| craft_keymap::egui::matches(&binding.trigger.chord, *key, modifiers, platform))
+                    .filter_map(|binding| binding.trigger.chord())
+                    .any(|chord| craft_keymap::egui::matches(&chord, *key, modifiers, platform))
             {
                 if !repeat {
                     crate::commands::run(app, ctx, &craft_keymap::CommandRef::new(id));

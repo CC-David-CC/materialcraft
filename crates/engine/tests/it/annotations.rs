@@ -96,6 +96,28 @@ fn navigation_pins_select_edit_delete_and_save() {
     }
 }
 
+/// A graph's nodes and annotations share one id counter, which continues with unused ids after its limit.
+#[test]
+fn ids_stay_unique_when_the_counter_reaches_its_limit() {
+    for pin in [u64::MAX - 2, u64::MAX] {
+        let mut session = new_session();
+        let graph = session.graph_mut().unwrap();
+        graph.next_id = u64::MAX - 1;
+        graph.pins.push(Pin { id: pin, name: "Last".into(), pos: [0.0; 2] });
+        let parameters = json!({"def": "uniform", "at": [0, 0], "text": "Note", "rect": [0, 0, 64, 64]});
+        for command in ["graph.node.add", "graph.pin.add", "graph.node.add", "graph.comment.add", "graph.frame.add", "graph.node.add"] {
+            execute(&mut session, command, &parameters).unwrap();
+            execute(&mut session, "graph.pin.edit", &json!({"id": pin, "description": command})).unwrap();
+        }
+
+        let graph = session.graph().unwrap();
+        let annotations = graph.frames.iter().map(|frame| frame.id).chain(graph.comments.iter().map(|comment| comment.id));
+        let ids: Vec<u64> = graph.nodes.iter().map(|node| node.id.0).chain(annotations).chain(graph.pins.iter().map(|pin| pin.id)).collect();
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    }
+}
+
 /// Every graph item edits its destination canvas and survives native SBS save/reload.
 #[test]
 fn library_graph_items_work_in_material_function_and_embedded_canvases() {
