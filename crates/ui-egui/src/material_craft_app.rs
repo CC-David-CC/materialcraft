@@ -1197,7 +1197,7 @@ fn title_bar(ui: &mut egui::Ui, system_frame: bool, menu: Option<&craft_tracked:
         craft_ui::shell::Title::new(name),
         |ui, _| {
             if !system_frame {
-                let _ = craft_ui::display::Picture::new(name, 0, &icon_image).show(ui);
+                let _ = craft_ui::display::Picture::new(name, 0, icon_image).show(ui);
             }
             if let Some(menu) = menu {
                 craft_menu::MenuBarUi::new(menu).show(ui);
