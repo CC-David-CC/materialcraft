@@ -39,21 +39,21 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Standard Base64 output; strict SBS decoding remains app-local
-craft-mime = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", version = "0.1.0" }
+craft-mime = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", version = "0.1.0" }
 # Read 3D meshes through craft-mesh; keep mesh processing app-local
-craft-mesh = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", default-features = false, features = ["obj", "gltf"] }
+craft-mesh = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", default-features = false, features = ["obj", "gltf"] }
 # Shared XML escaping and bounded XML parsing; SBS model and serialization policy stay app-local
-craft-xml = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-xml = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Shared SBS package/schema parsing, sniffing, embedded codec, and envelope writing (storytold/craft-libs#2496)
-craft-sbs = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-sbs = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Shared bounded ZIP archive reader and deterministic writer (storytold/craft-libs#2411)
-craft-zip = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-zip = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Bound SVG parsing and drawing through craft-svg
-craft-svg = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", features = ["tree-render"] }
+craft-svg = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", features = ["tree-render"] }
 # Shared raster image codecs
-craft-image-codecs = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-image-codecs = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Layered PSD writing for the graph toolbar's layered PSD export
-craft-psd = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-psd = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # internal
 materialcraft-core = { path = "crates/core" }
 materialcraft-geom = { path = "crates/geom" }
@@ -66,7 +66,7 @@ materialcraft-automation = { path = "crates/automation" }
 materialcraft-ui-egui = { path = "crates/ui-egui" }
 
 # Native normalized blur compute uses the existing wgpu stack and suite device recovery
-craft-gpu-device = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", default-features = false }
+craft-gpu-device = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", default-features = false }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan"] }
 bytemuck = "1"
 
@@ -105,42 +105,42 @@ getrandom = "0.3"
 # Shared Craft egui components from storytold/craft-libs
 # MIT OR Apache-2.0
 egui_kittest = "0.37"
-craft-material-graph = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-materialx = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-material-graph = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-materialx = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # MCMAT v3 uses its merged archive revision and the matching ZIP crate
-craft-mcmat = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-ui = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-mcmat = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-ui = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Keyboard bindings (chords, dispatch and display text): storytold/craft-libs, MIT OR Apache-2.0
-craft-keymap = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", features = ["egui"] }
+craft-keymap = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", features = ["egui"] }
 # Native dialogs that do not block the event loop: storytold/craft-libs, MIT OR Apache-2.0
-craft-dialogs = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-platform = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-dialogs = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-platform = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # The platform quit and the macOS Quit menu item: storytold/craft-libs, MIT OR Apache-2.0
-craft-quit = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", features = ["ui"] }
-craft-menu = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-quit = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", features = ["ui"] }
+craft-menu = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Who draws the window frame, and an app-drawn strip as the title bar: storytold/craft-libs, MIT OR Apache-2.0
-craft-window = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", features = ["ui"] }
+craft-window = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", features = ["ui"] }
 # Release checks and self-updates for the desktop app: storytold/craft-libs, MIT OR Apache-2.0
-craft-update = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", features = ["ui"] }
+craft-update = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", features = ["ui"] }
 # The framework crates the shell stubs name (contract sh.A*): storytold/craft-libs
-craft-behavior = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-host = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-i18n = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-behavior = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-host = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-i18n = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Embeds the translation catalogs at build time (crates/ui-egui/build.rs)
-craft-i18n-build = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-settings = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-theme = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-tracked = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-i18n-build = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-settings = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-theme = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-tracked = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Agents in the open window through the ArtCraft Launcher's switch: the link host (control server, token,
 # connection file) and the Agents page of Preferences (`craft-automation`), the switch, the agent settings and
 # the CLI's live client (`craft-control`).
-craft-automation = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-control = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-imaging = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-automation = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-control = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-imaging = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # PLAN: craft-ui has no `color-ui` feature; `ColorPopover` and `PickedColor` are craft-color-ui's, added as its own crate
-craft-color-ui = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-color-ui = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Text node shaping (crates/nodes): the shared font catalog, shaping, font tables and bidi order
-craft-font-catalog = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", default-features = false }
+craft-font-catalog = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", default-features = false }
 harfrust = "0.13"
 read-fonts = { version = "0.43", default-features = false }
 unicode-bidi = "0.3.18"
@@ -148,29 +148,29 @@ vello_common = { version = "0.2", default-features = false, features = ["std"] }
 # eframe's old storage file is RON (settings::eframe_legacy); the version eframe's `persistence` already resolves. MIT OR Apache-2.0
 ron = "0.12"
 # Atomic persistence, at the suite's current revision
-craft-atomic = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-atomic = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Nightly profile isolation, launch protocol, and security fence: storytold/craft-libs, MIT OR Apache-2.0
-craft-nightly = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-craft-png = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-nightly = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+craft-png = { version = "0.1.0", git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Parse the optional shared font catalog at build time; the font repository is not a dependency
-craft-fonts-build = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+craft-fonts-build = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 # Float image planes and texture sampling for node cooking: storytold/craft-libs, MIT OR Apache-2.0
-craft-texture = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824", features = ["parallel"] }
+craft-texture = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609", features = ["parallel"] }
 
 # egui 0.37 and winit: the suite's forks (storytold/egui, storytold/winit), as craft-libs pins them.
 [patch.crates-io]
 # BEGIN port-kit framework overrides
-krilla = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-hayro = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-hayro-interpret = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-hayro-syntax = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-hayro-jbig2 = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-hayro-cmap = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-hayro-postscript = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-linesweeper = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-vello_common = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-vello_cpu = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
-kurbo = { git = "https://github.com/chasse20/craft-libs", rev = "732025f50b09a42a4ac047c78e8a2a9190378824" }
+krilla = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+hayro = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+hayro-interpret = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+hayro-syntax = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+hayro-jbig2 = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+hayro-cmap = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+hayro-postscript = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+linesweeper = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+vello_common = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+vello_cpu = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
+kurbo = { git = "https://github.com/chasse20/craft-libs", rev = "5754fe4082683b8ba1f7a21416d1d0327317c609" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
