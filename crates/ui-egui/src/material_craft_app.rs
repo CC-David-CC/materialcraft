@@ -316,7 +316,7 @@ impl MaterialCraftApp {
     /// translation catalog in the current language.
     fn host_builder() -> craft_host::HostBuilder {
         craft_host::Host::builder(craft_host::AppInfo { id: "materialcraft", name: "MaterialCraft", version: materialcraft_engine::VERSION })
-            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.materialcraft.png"))
+            .app_icon(craft_host::AppIconSource::new(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.materialcraft.png")))
             .i18n(i18n::host_i18n())
             .lang(i18n::lang())
     }
@@ -1171,7 +1171,7 @@ fn title_bar(ui: &mut egui::Ui, system_frame: bool, menu: Option<&craft_tracked:
         craft_ui::shell::Title::new(name),
         |ui, _| {
             if !system_frame {
-                let _ = craft_ui::display::Picture::new(name, 0, &icon_image).show(ui);
+                let _ = craft_ui::display::Picture::new(name, 0, icon_image).show(ui);
             }
             if let Some(menu) = menu {
                 craft_menu::MenuBarUi::new(menu).show(ui);

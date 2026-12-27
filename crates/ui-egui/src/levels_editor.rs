@@ -1,8 +1,9 @@
 use craft_behavior::value::{EditEvent, EditEvents, Mixed};
-use craft_imaging::ui::adjust::{Levels, LevelsEditor, LevelsPart};
+use craft_imaging::ui::adjust::{Levels, LevelsEditor, LevelsFields, LevelsPart};
 use craft_imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::{Shade, Text};
+use craft_ui::style::DataChannel;
 use egui::Ui;
 use materialcraft_engine::HistogramChannel;
 use materialcraft_engine::core::{Node, NodeId, Value};
@@ -97,12 +98,12 @@ fn input_histogram(app: &mut MaterialCraftApp, ui: &Ui, node: NodeId, channel: H
         return Some(data.clone());
     }
 
-    let ink = match channel {
-        HistogramChannel::Red => ChannelColor::Red,
-        HistogramChannel::Green => ChannelColor::Green,
-        HistogramChannel::Blue => ChannelColor::Blue,
-        _ => ChannelColor::Neutral,
-    };
+    let ink = ChannelColor::Channel(match channel {
+        HistogramChannel::Red => DataChannel::Red,
+        HistogramChannel::Green => DataChannel::Green,
+        HistogramChannel::Blue => DataChannel::Blue,
+        _ => DataChannel::Luma,
+    });
     let host = |image: &Image| {
         let bins = crate::view2d::channel_bins(image, channel);
         bins.first().map(|bins| HistogramData::tone(&bins[..], ink))
@@ -180,7 +181,7 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui, n: &Node) {
         // Four steps of 0.001 keep the input ends 0.004 apart
         .min_gap(4.0)
         .gamma_range(gamma_of(MID_RANGE.1)..=gamma_of(MID_RANGE.0))
-        .fields(false)
+        .fields(LevelsFields::Never)
         .transfer();
 
     // Handles of parameters driven by an input or a function are left alone

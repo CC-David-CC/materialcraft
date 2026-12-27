@@ -107,7 +107,7 @@ fn node(map: Option<&craft_keymap::Keymap>, target: &ExplorerTarget, row: &Row, 
         _ => None,
     };
     let chord = match (map, shortcut) {
-        (Some(map), Some(id)) => map.bindings(&CommandRef::new(id)).first().map(|binding| binding.trigger.chord),
+        (Some(map), Some(id)) => map.bindings(&CommandRef::new(id)).iter().find_map(|binding| binding.trigger.chord()),
         _ => row.shortcut.and_then(menus::parse_shortcut),
     };
     if let Some(chord) = chord {

@@ -1231,7 +1231,7 @@ mod tests {
             eframe::App::raw_input_hook(app, &ctx, &mut egui::RawInput::default());
             let mut seen = None;
             ctx.run_ui(egui::RawInput::default(), |ui| {
-                seen = Some(craft_ui::runtime::env::Env::of(ui).tokens.tokens().color(craft_theme::ColorToken::AccentSolid));
+                seen = Some(craft_ui::runtime::env::Env::of(ui).tokens.tokens().color(craft_theme::ColorToken::AccentIndicator));
             })
             .textures_delta
             .clear();

@@ -1,5 +1,5 @@
 mod prefs;
-pub use prefs::Prefs;
+pub use prefs::{AppearancePrefs, Prefs};
 mod library_icons;
 pub use library_icons::LibraryIcons;
 mod windows;

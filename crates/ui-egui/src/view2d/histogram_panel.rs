@@ -8,7 +8,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::sections::{HeaderAction, Panel};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{DataChannel, TypeRole};
 use egui::Ui;
 use materialcraft_engine::HistogramChannel;
 use serde_json::{Value, json};
@@ -34,9 +34,9 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weigh
     let selection = app.session.view2d.histogram_selection;
 
     let data = match &histogram.series[..] {
-        [one] => HistogramData::tone(&one[..], ChannelColor::Neutral),
+        [one] => HistogramData::tone(&one[..], ChannelColor::Channel(DataChannel::Luma)),
         [red, green, blue] => HistogramData::rgb([&red[..], &green[..], &blue[..]]),
-        _ => HistogramData::tone(&[0_u32; 0][..], ChannelColor::Neutral),
+        _ => HistogramData::tone(&[0_u32; 0][..], ChannelColor::Channel(DataChannel::Luma)),
     };
     let data = if sqrt { data.scale(HistogramScale::Sqrt) } else { data };
 

@@ -43,7 +43,10 @@ const CLEAR_GLYPH: &str = "rotate_ccw";
 fn shortcut_label(ctx: &egui::Context, platform: Platform, trigger: &Trigger) -> String {
     let text = trigger.display(platform);
     if platform.is_mac() && !text.is_ascii() && !ctx.fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::default(), &text)) {
-        return text.replace(&trigger.chord.display(platform), &trigger.chord.spoken(platform));
+        return match trigger {
+            Trigger::Keys { chord, .. } => text.replace(&chord.display(platform), &chord.spoken(platform)),
+            Trigger::Click(click) => click.spoken(platform),
+        };
     }
 
     text
@@ -416,7 +419,7 @@ fn take_chord(app: &mut MaterialCraftApp, ctx: &egui::Context, command: &Command
         keys = keymap.default_bindings(command);
         pointers.clear();
     } else if let Some(key) = chord {
-        if !keys.iter().any(|binding| binding.trigger.chord == key) {
+        if !keys.iter().any(|binding| binding.trigger.chord() == Some(key)) {
             keys.insert(slot.min(keys.len()), Binding::new(key));
         }
     } else if let Edit::Pointer(input) = edit
@@ -428,7 +431,9 @@ fn take_chord(app: &mut MaterialCraftApp, ctx: &egui::Context, command: &Command
     // A global or shared graph binding would hide a node key on at least one canvas
     if !node && keymap.bindable(command).is_some_and(|def| def.scope.is_app() || def.scope.as_str() == GRAPH_SCOPE.name()) {
         for key in &keys {
-            if let Some(holder) = keymap.holders(&key.trigger.chord).into_iter().find(|holder| creation(&holder.id).is_some()) {
+            if let Some(chord) = key.trigger.chord()
+                && let Some(holder) = keymap.holders(&chord).into_iter().find(|holder| creation(&holder.id).is_some())
+            {
                 taken(app, &keymap, &holder, shortcut_label(ctx, keymap.platform(), &key.trigger));
                 return false;
             }
