@@ -51,6 +51,7 @@ fn versions_range() -> std::ops::RangeInclusive<i64> {
     1..=i64::from(Prefs::MAX_AUTOSAVE_VERSIONS)
 }
 
+/// Give `appearance` the theme and mode of the Brightness entry at `at`. An index past the last entry changes nothing.
 pub(crate) fn set_brightness(appearance: &mut AppearanceChoice, at: usize) {
     if let Some((theme, mode)) = crate::appearance::brightness_choices().get(at).cloned() {
         appearance.theme = Some(theme);

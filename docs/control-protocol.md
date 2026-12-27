@@ -768,9 +768,13 @@ page also sets the folders and what happens while MaterialCraft is closed. In th
 `session_inspect`, `command_list`, `command_run`, `command_batch`, `library_list`, `graph_new`,
 `node_add`, `node_connect`, `node_param`, `package_open`, `package_save`, `bitmap_import`,
 `outputs_export`, `material_export`, `view_render` (headless), `agent_folders` and, in the open
-window (or bridged to the app), `view_screenshot`, `ui_screenshot`, `ui_inspect` (with `agents`:
-`port`, `starting` while the connection is being started, `launchFlags`, `problem`, `mcpFlag`,
-`allowed`), `ui_menu_invoke`, `ui_input`.
+window (or bridged to the app), `view_screenshot`, `ui_screenshot`, `ui_inspect` (with `agents`),
+`ui_menu_invoke`, `ui_input`.
+
+The `agents` object has `port`, `launchFlags`, `error` (a message or `null`), `mcpFlag`, and
+`allowed`. It also has `starting: true` while the connection is starting and omits the field
+otherwise.
+
 `agent_folders` answers where the session opens and saves files: `{read_folder, write_folder,
 confined}`, each folder a path or `null`. Bridged to the app, `package_save` without a path runs
 File > Save through `ui.menu.invoke`, so it returns that call's error when a dialog or prompt

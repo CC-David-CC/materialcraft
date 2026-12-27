@@ -11,13 +11,13 @@ pub struct AppearanceChoice {
     pub mode: Option<ModeChoice>,
     /// The size set.
     pub size: Option<Size>,
-    /// The component set. Settings files hold this field, and no preference sets it.
+    /// The component set. The app keeps the value of a settings file and does not use it.
     #[serde(default)]
     pub set: Option<ComponentSet>,
 }
 
 impl AppearanceChoice {
-    /// A choice of theme, mode and size. The component set follows the app's default.
+    /// A choice of theme, mode and size, without a component set.
     pub const fn new(theme: Option<ThemePair>, mode: Option<ModeChoice>, size: Option<Size>) -> Self {
         Self { theme, mode, size, set: None }
     }

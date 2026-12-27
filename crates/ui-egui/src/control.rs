@@ -378,7 +378,7 @@ fn relative_in(folder: Option<&std::path::Path>, path: &std::path::Path) -> Opti
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Agents in the open window: where the link stands (`port`, `launchFlags`, `problem`), the suite's
+/// Agents in the open window: where the link stands (`port`, `starting`, `launchFlags`, `error`), the suite's
 /// `AI-MCP` flag and whether agents may use the window now (the launcher's switch, or Let AI agents use this window
 /// without the flag); `null` without a link.
 #[cfg(not(target_arch = "wasm32"))]
@@ -827,6 +827,10 @@ fn handle_inner(app: &mut MaterialCraftApp, ctx: &egui::Context, method: &str, p
 
             match serde_json::from_value::<crate::state::UiState>(cur) {
                 Ok(mut ui) => {
+                    if patch.get("shortcutOverrides").is_some() && !ui.shortcut_overrides.load_notes().is_empty() {
+                        return Some(err("shortcutOverrides contains entries that could not be loaded"));
+                    }
+
                     if !ui.graph_camera.projects() {
                         return Some(err("graph camera pan exceeds the drawing coordinate range"));
                     }
@@ -1236,6 +1240,23 @@ mod tests {
         app.apply_prefs();
         let shortcuts: Vec<_> = app.ui.shortcut_overrides.iter().map(|(command, keys)| (command, keys.join(", "))).collect();
         assert_eq!(shortcuts, [("edit.paste", String::new()), ("ui.newFunctionGraph", "Cmd+Shift+K".to_owned())]);
+    }
+
+    #[test]
+    fn ui_set_refuses_shortcut_patches_with_dropped_bindings() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.ui.shortcut_overrides.insert("ui.newGraph", vec!["Cmd+Shift+K".into()]);
+        app.ui.prefs.autosave_minutes = 9;
+        let original = serde_json::to_value(&app.ui).unwrap();
+        let mut keys = vec!["Cmd+N"; craft_keymap::MAX_BINDINGS];
+        keys.push("Shift+MMB");
+
+        for overrides in [json!({"ui.newGraph": keys}), json!([{"command": "ui.newGraph", "keys": keys}])] {
+            let reply = handle(&mut app, &ctx, "ui.set", &json!({"shortcutOverrides": overrides, "prefs": {"autosaveMinutes": 7}}));
+            assert!(reply["error"].as_str().is_some_and(|error| error.contains("shortcutOverrides")), "{reply}");
+            assert_eq!(serde_json::to_value(&app.ui).unwrap(), original);
+        }
     }
 
     #[test]

@@ -310,15 +310,21 @@ mod tests {
     fn a_starting_link_is_not_shown_as_off() {
         let ctx = egui::Context::default();
         crate::MaterialCraftApp::install_headless_runtime(&ctx, None).expect("runtime");
-        let shows_off = |starting| {
+        let status_shapes = |starting| {
             let mut status = AgentLinkStatus::default();
             status.starting = starting;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| status_line(ui, &status));
             output.textures_delta.clear();
-            output.shapes.iter().any(|shape| format!("{:?}", shape.shape).contains(crate::i18n::tr("Off: agents can't use this window.")))
+            output.shapes
         };
-        assert!(shows_off(false));
-        assert!(!shows_off(true));
+        let shows = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+            shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label))
+        };
+        let off = crate::i18n::tr("Off: agents can't use this window.");
+        let starting = status_shapes(true);
+        assert!(shows(&status_shapes(false), off));
+        assert!(!shows(&starting, off));
+        assert!(shows(&starting, "Starting the connection for agents…"));
     }
 
     /// Guards the agent rule for the commands an agent's last input step fired (review on #347): they run a frame after

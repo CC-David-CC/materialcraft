@@ -67,6 +67,25 @@ fn annotation_properties_and_selection_survive_edits_undo_and_native_save() {
     assert_eq!(session.graph().unwrap().comments.len(), 1);
 }
 
+#[test]
+fn invalid_frame_colors_leave_the_graph_unchanged() {
+    let mut session = new_session();
+    let id = execute(&mut session, "graph.frame.add", &json!({"color": null})).unwrap()["id"].as_u64().unwrap();
+    let original = session.pkg.clone();
+
+    execute(&mut session, "graph.frame.edit", &json!({"id": id, "color": null})).unwrap();
+    assert_eq!(session.pkg, original);
+
+    for (command, parameters) in [
+        ("graph.frame.add", json!({"color": [1, 0, 0, null]})),
+        ("graph.frame.edit", json!({"id": id, "title": "Changed", "rect": [8, 16, 64, 64], "color": [1, 0, 0, null]})),
+    ] {
+        let error = execute(&mut session, command, &parameters).unwrap_err();
+        assert!(error.to_string().contains("color"), "{error}");
+        assert_eq!(session.pkg, original);
+    }
+}
+
 /// Pins share annotation selection, properties, deletion and undo.
 #[test]
 fn navigation_pins_select_edit_delete_and_save() {
@@ -115,6 +134,44 @@ fn ids_stay_unique_when_the_counter_reaches_its_limit() {
         let ids: Vec<u64> = graph.nodes.iter().map(|node| node.id.0).chain(annotations).chain(graph.pins.iter().map(|pin| pin.id)).collect();
         let unique: std::collections::BTreeSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    }
+}
+
+#[test]
+fn exhausted_embedded_annotation_ids_leave_the_outer_counter_unchanged() {
+    use materialcraft_engine::{
+        AnnotationTarget, FunctionGraphTarget,
+        core::{CanvasAnnotations, FunctionGraph, PatternGraph, Value},
+    };
+
+    for definition in ["pixel_processor", "fx_map"] {
+        let mut session = new_session();
+        let owner = NodeId(execute(&mut session, "graph.node.add", &json!({"def": definition})).unwrap()["id"].as_u64().unwrap());
+        let graph = session.graph_mut().unwrap();
+        let outer_next_id = graph.next_id;
+        let node = graph.node_mut(owner).unwrap();
+        let pins = [1, u64::MAX].map(|id| Pin { id, name: "Checkpoint".into(), pos: [0.0; 2] }).to_vec();
+        let annotations = CanvasAnnotations { pins, ..Default::default() };
+        let target = if definition == "fx_map" {
+            let pattern = PatternGraph { annotations, ..Default::default() };
+            node.params.insert("pattern".into(), Value::PatternGraph(Box::new(pattern)));
+            AnnotationTarget::Pattern { owner }
+        } else {
+            let function = FunctionGraph { annotations, ..Default::default() };
+            node.params.insert("function".into(), Value::Function(Box::new(function)));
+            AnnotationTarget::Function { target: FunctionGraphTarget::Parameter { node: owner, parameter: "function".into() } }
+        };
+
+        let parameters = target.parameters();
+        for command in ["graph.frame.add", "graph.comment.add", "graph.pin.add"] {
+            execute(&mut session, command, &parameters).unwrap();
+            assert_eq!(session.graph().unwrap().next_id, outer_next_id, "{definition}: {command}");
+        }
+
+        let items = target.items(&session).unwrap();
+        let ids = items.frames.iter().map(|frame| frame.id).chain(items.comments.iter().map(|comment| comment.id)).chain(items.pins.iter().map(|pin| pin.id));
+        let unique: std::collections::BTreeSet<_> = ids.collect();
+        assert_eq!(unique.len(), 5, "{definition}: {unique:?}");
     }
 }
 

@@ -29,8 +29,12 @@ fn rect_of(parameters: &J) -> Option<[f32; 4]> {
     ((x + width).is_finite() && (y + height).is_finite()).then_some([x, y, width, height])
 }
 
-fn color_of(parameters: &J) -> Option<[f32; 4]> {
-    materialcraft_core::parse_color(parameters.get("color")?)
+fn color_of(command: &str, parameters: &J) -> Result<Option<[f32; 4]>> {
+    parameters
+        .get("color")
+        .filter(|color| !color.is_null())
+        .map(|color| materialcraft_core::parse_color(color).ok_or_else(|| bad(command, "invalid `color`")))
+        .transpose()
 }
 
 /// The colour of a new frame without one given: a light, translucent colour whose hue follows the frame's id, so
@@ -66,7 +70,7 @@ fn frame_add(session: &mut Session, parameters: &J) -> Result<J> {
     };
 
     let title = strp(parameters, "title").unwrap_or("Frame").to_string();
-    let color = color_of(parameters);
+    let color = color_of("graph.frame.add", parameters)?;
     let title_visible = boolp(parameters, "titleVisible").unwrap_or(true);
     let description = strp(parameters, "description").unwrap_or("").to_string();
 
@@ -86,6 +90,7 @@ fn frame_add(session: &mut Session, parameters: &J) -> Result<J> {
 fn frame_edit(session: &mut Session, parameters: &J) -> Result<J> {
     let target = crate::AnnotationTarget::resolve(session, parameters)?;
     let id = u64p(parameters, "id").ok_or_else(|| bad("graph.frame.edit", "`id` is required"))?;
+    let color = color_of("graph.frame.edit", parameters)?;
 
     session.edit_merged(&format!("frame:{target:?}:{id}"), "Edit frame", |session| {
         let mut items = target.items(session)?;
@@ -102,7 +107,7 @@ fn frame_edit(session: &mut Session, parameters: &J) -> Result<J> {
         if let Some(rect) = rect_of(parameters) {
             frame.rect = rect;
         }
-        if let Some(color) = color_of(parameters) {
+        if let Some(color) = color {
             frame.color = color;
         }
 
