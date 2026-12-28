@@ -86,6 +86,8 @@ jobs:
       markdown-only-skips-tests: true
       timeout-minutes: 100
       gate-timeout-minutes: 90
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
 
   # One aggregate result for the whole gate call: the shared workflow's `gate (<os>)` checks cover
   # the test shards, but the lint legs report separately, so a lint failure would not turn any

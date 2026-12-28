@@ -38,3 +38,5 @@ jobs:
       # The signer requires every listed platform from the same producer run
       platforms: '["windows-x86_64","linux-x86_64","macos-aarch64","macos-x86_64"]'
       linux-package-formats: '["deb","rpm","appimage","flatpak","oci","arch"]'
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
