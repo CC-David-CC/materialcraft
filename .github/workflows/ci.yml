@@ -86,3 +86,26 @@ jobs:
       markdown-only-skips-tests: true
       timeout-minutes: 100
       gate-timeout-minutes: 90
+
+  # One aggregate result for the whole gate call: the shared workflow's `gate (<os>)` checks cover
+  # the test shards, but the lint legs report separately, so a lint failure would not turn any
+  # aggregate check red. This job fails unless every job in the gate call succeeded.
+  result:
+    name: ci result
+    needs: gate
+    if: ${{ always() && needs.gate.result != 'skipped' && needs.gate.result != 'cancelled' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gate job passed
+        shell: bash
+        env:
+          RESULT: ${{ needs.gate.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::the gate call did not pass (result: $RESULT); a lint leg or a test shard failed"
+            exit 1
+          fi
+          echo "Every lint leg and test shard passed."
