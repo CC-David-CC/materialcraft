@@ -1,23 +1,37 @@
 name: CI
 
 # Quality gates for every push to main and every pull request (`cargo xtask ci`), through the
-# suite's shared gate workflow in craft-common-actions.
+# suite's shared gate workflow in craft-common-actions. Test builds are stripped, and main runs save
+# a rolling cache of the compiled workspace crates that pull requests restore; the nightly schedule
+# builds cold from source instead, as a check on the restored state.
 on:
   push:
     branches: [main]
   pull_request:
+    # `labeled` so adding `full-ci` reruns the gate in full; the job skips other labels.
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    # Daily at 03:41 UTC.
+    - cron: "41 3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+# A newer push to a PR branch cancels its older run; every push to main runs to the end. A label other
+# than `full-ci` gets a group of its own, so it cancels nothing.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
+    # cache-replace deletes the rolling cache entries the new one replaces, which needs actions: write.
+    # A job-level block replaces the defaults, so contents: read is repeated.
+    permissions:
+      contents: read
+      actions: write
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -37,6 +51,28 @@ jobs:
         .github/nightly-linux-signing-key.asc
       # xtask ci runs cargo test (including doctests), not cargo nextest.
       tools: ""
+      # The dependency cache also keeps the compiled workspace crates as one rolling entry, saved on
+      # main pushes and restored by every leg, so a PR rebuilds only the crates its diff touches. The
+      # gate's cache entries were 4.6 GB on Windows and 2.1 GB on Linux, and the repository's cache
+      # total reached 14.7 GB against the 10 GB budget, where GitHub evicts entries a run still needs.
+      cache-workspace-crates: true
+      # GB cap on the saved entry before compression (the gate's default is 15); over it, the largest
+      # test executables are dropped first.
+      cache-max-size: "4"
+      # The app binaries depend on nearly the whole workspace, so a cached copy is stale on any change.
+      # Not materialcraft-ui-egui: dropping it made every PR leg in EffectCraft relink it.
+      cache-drop-executables: materialcraft materialcraft-cli materialcraft-web
+      # The saving leg deletes the rolling entries its new one replaces, so old ones don't fill the
+      # 10 GB budget between cache-prune runs.
+      cache-replace: true
+      # Stripped test builds: binaries about a third the size, which keeps each entry smaller. Panics
+      # keep file:line; backtraces lose function names.
+      dev-strip: true
+      # CI only: drops Cargo.toml's line tables for the dev profile's workspace crates.
+      dev-debug: "0"
+      # The scheduled run restores no cache and builds from source: a safety net for restored source
+      # mtimes, which the rolling entry relies on.
+      cold-build: ${{ github.event_name == 'schedule' }}
       packages: >-
         libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
         libgtk-3-dev
