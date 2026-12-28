@@ -484,8 +484,7 @@ fn view2d_panel() {
         let mut app = app(true);
         if name == "dark" {
             let pro = craft_theme::ThemePair::same(craft_theme::ThemeId::parse("craft.pro").unwrap());
-            app.ui.prefs.appearance.theme = Some(pro);
-            app.ui.prefs.appearance.mode = Some(craft_theme::ModeChoice::Dark);
+            app.ui.prefs.appearance = materialcraft_ui_egui::state::AppearanceChoice::new(Some(pro), Some(craft_theme::ModeChoice::Dark), None);
         }
 
         let mut harness = Harness::builder().with_size(vec2(1500.0, 1100.0)).wgpu().build_eframe(|cc| {

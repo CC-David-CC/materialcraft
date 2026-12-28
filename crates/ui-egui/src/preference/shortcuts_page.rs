@@ -42,11 +42,12 @@ const CLEAR_GLYPH: &str = "rotate_ccw";
 // Some font stacks lack Mac key symbols. Keep the keymap's names and press count in that case
 fn shortcut_label(ctx: &egui::Context, platform: Platform, trigger: &Trigger) -> String {
     let text = trigger.display(platform);
-    if platform.is_mac() && !text.is_ascii() && !ctx.fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::default(), &text)) {
-        return match trigger {
-            Trigger::Keys { chord, .. } => text.replace(&chord.display(platform), &chord.spoken(platform)),
-            Trigger::Click(click) => click.spoken(platform),
-        };
+    if let Some(chord) = trigger.chord()
+        && platform.is_mac()
+        && !text.is_ascii()
+        && !ctx.fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::default(), &text))
+    {
+        return text.replace(&chord.display(platform), &chord.spoken(platform));
     }
 
     text
@@ -431,9 +432,8 @@ fn take_chord(app: &mut MaterialCraftApp, ctx: &egui::Context, command: &Command
     // A global or shared graph binding would hide a node key on at least one canvas
     if !node && keymap.bindable(command).is_some_and(|def| def.scope.is_app() || def.scope.as_str() == GRAPH_SCOPE.name()) {
         for key in &keys {
-            if let Some(chord) = key.trigger.chord()
-                && let Some(holder) = keymap.holders(&chord).into_iter().find(|holder| creation(&holder.id).is_some())
-            {
+            let Some(chord) = key.trigger.chord() else { continue };
+            if let Some(holder) = keymap.holders(&chord).into_iter().find(|holder| creation(&holder.id).is_some()) {
                 taken(app, &keymap, &holder, shortcut_label(ctx, keymap.platform(), &key.trigger));
                 return false;
             }

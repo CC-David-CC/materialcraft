@@ -1,5 +1,7 @@
+mod appearance_choice;
+pub use appearance_choice::AppearanceChoice;
 mod prefs;
-pub use prefs::{AppearancePrefs, Prefs};
+pub use prefs::Prefs;
 mod library_icons;
 pub use library_icons::LibraryIcons;
 mod windows;

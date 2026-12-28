@@ -79,8 +79,7 @@ mod tests {
         let mut keys = Vec::new();
         for (pair, mode) in crate::appearance::brightness_choices() {
             let mut ui_state = crate::UiState::default();
-            ui_state.prefs.appearance.theme = Some(pair.clone());
-            ui_state.prefs.appearance.mode = Some(mode);
+            ui_state.prefs.appearance = crate::state::AppearanceChoice::new(Some(pair.clone()), Some(mode), None);
             let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::sample_session(), ui_state);
             eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
 

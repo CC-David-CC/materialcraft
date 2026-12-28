@@ -2,18 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use materialcraft_engine::{CameraPrefs, CookResources, HistoryPrefs, LibraryCachePrefs};
 
-use super::LibraryIcons;
-
-/// MaterialCraft's saved appearance. Keep the original paired theme and optional component set
-/// so preferences round-trip across versions. The shared suite stores each theme slot separately.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AppearancePrefs {
-    pub theme: Option<craft_theme::ThemePair>,
-    pub mode: Option<craft_theme::ModeChoice>,
-    pub size: Option<craft_theme::Size>,
-    pub set: Option<craft_theme::ComponentSet>,
-}
+use super::{AppearanceChoice, LibraryIcons};
 
 /// Preferences (Edit ▸ Preferences)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,7 +70,7 @@ pub struct Prefs {
     pub display_timings: bool,
     /// The app's own theme, mode and size choice over the app's defaults (`appearance::root_env`). A file without it
     /// loads the fresh-install choice, which follows the defaults; the old `brightness` value is the migration's.
-    pub appearance: AppearancePrefs,
+    pub appearance: AppearanceChoice,
     /// The accent laid over the theme (`appearance::root_env`), under the key production's files used.
     pub accent: crate::theme::Accent,
 }
@@ -136,7 +125,7 @@ impl Default for Prefs {
             display_connector_names: true,
             display_node_format: true,
             display_timings: false,
-            appearance: AppearancePrefs::default(),
+            appearance: AppearanceChoice::new(None, None, None),
             accent: crate::theme::Accent::default(),
         }
     }
@@ -162,7 +151,7 @@ mod tests {
         assert_eq!(old.appearance, Prefs::default().appearance);
 
         let (theme, mode) = crate::appearance::brightness_choices()[3].clone();
-        let appearance = AppearancePrefs { theme: Some(theme), mode: Some(mode), size: Some(craft_theme::Size::Comfortable), ..Default::default() };
+        let appearance = AppearanceChoice::new(Some(theme), Some(mode), Some(craft_theme::Size::Comfortable));
         assert_ne!(appearance, old.appearance);
         let p = Prefs {
             camera: CameraPrefs { pan_limit: 8.0, pan_speed: 0.5 },

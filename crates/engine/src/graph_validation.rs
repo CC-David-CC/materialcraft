@@ -1,6 +1,11 @@
 use materialcraft_core::{FunctionGraph, PatternGraph, Value};
 
 fn function_structure(graph: &FunctionGraph) -> Result<(), String> {
+    // SBS stores function choice constants as signed integers
+    if graph.nodes.iter().any(|node| matches!(node.value, Some(Value::Enum(index)) if i32::try_from(index).is_err())) {
+        return Err("function choice constant exceeds the signed 32-bit integer range".into());
+    }
+
     materialcraft_nodes::function::node_types(graph)?;
     if graph.output.is_some() && materialcraft_nodes::function::output_node(graph).is_none() {
         return Err("Dot nodes cannot be function outputs".into());
