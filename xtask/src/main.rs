@@ -203,6 +203,7 @@ fn cmd_ci_lint() -> Result<(), String> {
 /// One test shard of the CI gate, chosen by the gate's `GATE_SHARD` and `GATE_SHARDS`.
 fn cmd_ci_shard() -> Result<(), String> {
     let index = shards::parse_shard(std::env::var("GATE_SHARD").ok().as_deref(), std::env::var("GATE_SHARDS").ok().as_deref())?;
+    shards::check_ui_targets(&root())?;
     eprintln!("ci --shard: shard {index}/{}, full suite", shards::SHARD_COUNT);
     let steps: Vec<Step> = shards::shard_commands(index)?
         .iter()

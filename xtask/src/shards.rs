@@ -5,12 +5,17 @@
 //! ui crate's tests by module filter; shards 4 and 5 split the other members by package. Every
 //! shard runs on both Linux and Windows.
 
+use std::collections::BTreeSet;
+use std::path::Path;
 
 /// Shards in the map. The gate's `test-shards` input must be the same number.
 pub const SHARD_COUNT: usize = 5;
 
 /// The ui crate, whose lib and `tests/it` binaries are split across shards 1 to 3.
 pub const UI_CRATE: &str = "materialcraft-ui-egui";
+
+/// The ui crate's directory, relative to the workspace root.
+pub const UI_CRATE_DIR: &str = "crates/ui-egui";
 
 // A filter is a libtest substring of a test path, so `view3d::` matches every test in the `view3d`
 // module of both the lib and `tests/it` binaries. Shard 3 runs every ui test the two lists miss,
@@ -88,6 +93,113 @@ pub fn shard_commands(index: usize) -> Result<Vec<Vec<String>>, String> {
     }
 }
 
+/// Fails when a test target of the ui crate runs in no shard. Shards 1 to 3 name their ui targets
+/// explicitly, so a new `tests/` target would otherwise pass CI without ever running.
+pub fn check_ui_targets(root: &Path) -> Result<(), String> {
+    let discovered = ui_test_targets(&root.join(UI_CRATE_DIR))?;
+    let commands = (1..=SHARD_COUNT).map(shard_commands).collect::<Result<Vec<_>, _>>()?.concat();
+    let missing = uncovered_ui_targets(&discovered, &commands);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("ui test target(s) run in no shard: {}; assign them to a shard in xtask/src/shards.rs", missing.join(", ")))
+    }
+}
+
+/// The ui crate's test targets that no command in `commands` runs, sorted and without duplicates.
+///
+/// Only commands for the ui crate count. A command with no target selector, or with `--tests` or
+/// `--all-targets`, runs every target of its package, so nothing is uncovered. Otherwise `--lib`
+/// covers `lib`, `--doc` covers `doc` and `--test <name>` covers `<name>`. Other selectors cover
+/// nothing, so their targets are reported; that errs on the side of failing.
+pub fn uncovered_ui_targets(discovered: &[String], commands: &[Vec<String>]) -> Vec<String> {
+    const TARGET_FLAGS: &[&str] = &["--lib", "--doc", "--test", "--tests", "--bin", "--bins", "--example", "--examples", "--all-targets"];
+
+    let mut covered: BTreeSet<&str> = BTreeSet::new();
+    for command in commands.iter().filter(|command| targets_ui(command)) {
+        let args = cargo_args(command);
+        let selects_all = !args.iter().any(|arg| TARGET_FLAGS.contains(&arg.as_str())) || args.iter().any(|arg| arg == "--tests" || arg == "--all-targets");
+        if selects_all {
+            return Vec::new();
+        }
+        for (i, arg) in args.iter().enumerate() {
+            match arg.as_str() {
+                "--lib" => {
+                    covered.insert("lib");
+                }
+                "--doc" => {
+                    covered.insert("doc");
+                }
+                "--test" => {
+                    if let Some(name) = args.get(i + 1) {
+                        covered.insert(name.as_str());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut missing: Vec<String> = discovered.iter().filter(|target| !covered.contains(target.as_str())).cloned().collect();
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+/// The ui crate's test targets by name, read from its directory: `lib` and `doc`, each `tests/<name>.rs`
+/// file, each `tests/<name>/main.rs` directory, and every explicit `[[test]] name`. With
+/// `autotests = false` cargo finds no targets in `tests/`, so only the explicit names count.
+pub fn ui_test_targets(crate_dir: &Path) -> Result<Vec<String>, String> {
+    let manifest_path = crate_dir.join("Cargo.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let mut targets = vec!["lib".to_string(), "doc".to_string()];
+    targets.extend(explicit_test_names(&manifest));
+
+    let autotests_off = manifest.lines().any(|line| line.split_whitespace().collect::<String>() == "autotests=false");
+    if !autotests_off {
+        let tests_dir = crate_dir.join("tests");
+        let entries = std::fs::read_dir(&tests_dir).map_err(|e| format!("{}: {e}", tests_dir.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| format!("{}: {e}", tests_dir.display()))?.path();
+            if path.is_dir() && path.join("main.rs").is_file() {
+                targets.extend(path.file_name().and_then(|name| name.to_str()).map(str::to_string));
+            } else if path.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+                targets.extend(path.file_stem().and_then(|stem| stem.to_str()).map(str::to_string));
+            }
+        }
+    }
+
+    targets.sort();
+    targets.dedup();
+    Ok(targets)
+}
+
+/// The `name` of each `[[test]]` table in a manifest.
+fn explicit_test_names(manifest: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut in_test_table = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_test_table = line == "[[test]]";
+        } else if in_test_table {
+            let value = line.split_once('=').filter(|(key, _)| key.trim() == "name").map(|(_, value)| value.trim());
+            names.extend(value.and_then(|value| value.strip_prefix('"')).and_then(|rest| rest.strip_suffix('"')).map(str::to_string));
+        }
+    }
+    names
+}
+
+/// The arguments of a cargo command before its `--` separator, where the target selectors are.
+fn cargo_args(command: &[String]) -> &[String] {
+    let end = command.iter().position(|arg| arg == "--").unwrap_or(command.len());
+    &command[..end]
+}
+
+/// Whether a cargo command selects the ui crate.
+fn targets_ui(command: &[String]) -> bool {
+    cargo_args(command).windows(2).any(|pair| pair[0] == "-p" && pair[1] == UI_CRATE)
+}
+
 fn words(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_string()).collect()
 }
@@ -125,6 +237,10 @@ mod tests {
 
     fn args_of(index: usize) -> Vec<String> {
         shard_commands(index).expect("valid shard").concat()
+    }
+
+    fn all_commands() -> Vec<Vec<String>> {
+        (1..=SHARD_COUNT).flat_map(|index| shard_commands(index).expect("valid shard")).collect()
     }
 
     /// The workspace members' package names, from the root manifest and each member's `Cargo.toml`.
@@ -238,5 +354,49 @@ mod tests {
         assert!(parse_shard(Some("two"), Some(&count)).is_err());
         assert!(parse_shard(Some("1"), Some("3")).is_err());
         assert!(parse_shard(Some("1"), Some("many")).is_err());
+    }
+
+    #[test]
+    fn every_real_ui_test_target_runs_in_a_shard() {
+        let discovered = ui_test_targets(&crate::root().join(UI_CRATE_DIR)).expect("ui test targets");
+        assert!(discovered.iter().any(|target| target == "it"), "discovery missed tests/it: {discovered:?}");
+
+        let missing = uncovered_ui_targets(&discovered, &all_commands());
+        assert!(missing.is_empty(), "ui test targets run in no shard: {missing:?}");
+    }
+
+    #[test]
+    fn an_omitted_ui_target_is_reported() {
+        let discovered: Vec<String> = ["lib", "it", "brand_new_target"].iter().map(|target| target.to_string()).collect();
+
+        assert_eq!(uncovered_ui_targets(&discovered, &all_commands()), vec!["brand_new_target".to_string()]);
+    }
+
+    #[test]
+    fn an_unrestricted_ui_command_covers_every_target() {
+        let discovered: Vec<String> = ["lib", "it", "brand_new_target"].iter().map(|target| target.to_string()).collect();
+        let commands = vec![words(&["test", "--locked", "-p", UI_CRATE, "--"])];
+
+        assert!(uncovered_ui_targets(&discovered, &commands).is_empty());
+    }
+
+    #[test]
+    fn shards_four_and_five_run_whole_packages() {
+        for index in [4, 5] {
+            for command in shard_commands(index).expect("valid shard") {
+                assert!(
+                    !command.iter().any(|arg| matches!(arg.as_str(), "--lib" | "--test" | "--doc")),
+                    "shard {index} restricts `{}` to named targets",
+                    command.join(" ")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reads_explicit_test_names_from_the_manifest() {
+        let manifest = "[package]\nname = \"x\"\n\n[[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n\n[dependencies]\nname = \"not-a-target\"\n";
+
+        assert_eq!(explicit_test_names(manifest), vec!["smoke".to_string()]);
     }
 }
