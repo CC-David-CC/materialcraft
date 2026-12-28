@@ -71,8 +71,9 @@ The [catalog status](node-catalog-parity.md) records the current 25 primitives p
 input/output entries.
 
 Image primitives have individual files in `crates/nodes/src/atomic/`. Function evaluation and
-pattern traversal have separate modules. Document types each live in their own file under
-`crates/core/src/`. SBS parsing and writing live under `crates/formats/src/sbs/`.
+pattern traversal have separate modules. Document types come from
+[`craft-material-document`](https://github.com/storytold/craft-libs/tree/main/crates/material-document),
+which the code imports as `materialcraft_core`. SBS parsing and writing live under `crates/formats/src/sbs/`.
 
 ## Files and execution
 

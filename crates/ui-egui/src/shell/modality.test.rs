@@ -184,6 +184,27 @@ fn a_file_dropped_behind_a_prompt_does_not_reach_the_package() {
     assert_eq!(harness.state().session.graph().unwrap().nodes.len(), nodes + 1, "the drop works once the prompt is answered");
 }
 
+/// The shell's own file target covers the window too, and must not hide the card.
+#[test]
+fn files_held_over_the_window_show_the_drop_card() {
+    let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
+        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
+        app()
+    });
+    harness.run_steps(2);
+    let shows_card = |harness: &egui_kittest::Harness<'_, MaterialCraftApp>| {
+        let shapes = &harness.output().shapes;
+        shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Drop files to open"))
+    };
+    assert!(!shows_card(&harness));
+    harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(400.0, 300.0)));
+    for _ in 0..3 {
+        harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("dropped.png".into()), mime: String::new() }];
+        harness.step();
+    }
+    assert!(shows_card(&harness));
+}
+
 /// Guards a drop refused when it arrives (review on #347): the web reads a dropped file after the drop, so its files can
 /// be delivered after the prompt open at the drop has closed; they stay refused, and a fresh drop then works.
 #[test]

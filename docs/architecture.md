@@ -7,7 +7,8 @@ them). Everything below the UI is plain Rust with no UI toolkit and builds for
 `wasm32-unknown-unknown`.
 
 ```text
-L0  core      document model: Package → Graph → Node / Connection / Frame / Comment / Pin / ExposedParameter;
+L0  core      the craft-material-document crate from storytold/craft-libs, imported as materialcraft_core:
+              Package → Graph → Node / Connection / Frame / Comment / Pin / ExposedParameter;
               Value (float, vectors, int, bool, color, enum, text, curve, gradient, function graph)
 L0  image     the craft-texture crate from storytold/craft-libs: grayscale or RGBA f32 planes behind an
               Arc (free to share); repeat/clamp sampling, bilinear, box/bilinear resampling, sRGB, 8-bit display

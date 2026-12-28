@@ -48,7 +48,7 @@ impl ViewportInk {
             selection: Rgba::rgb(0xff, 0x9a, 0x2e),
             light: Rgba::rgb(0xff, 0xff, 0xff),
             grid: Rgba([0xa0, 0xa0, 0xa0, 96]),
-            accent: tokens.color.accent.solid,
+            accent: tokens.color.accent.indicator,
             frame: Rgba::rgb(0x00, 0x00, 0x00),
             pasteboard: Rgba::rgb(0x20, 0x20, 0x20),
         }
@@ -79,7 +79,7 @@ mod tests {
         let mut keys = Vec::new();
         for (pair, mode) in crate::appearance::brightness_choices() {
             let mut ui_state = crate::UiState::default();
-            ui_state.prefs.appearance = craft_theme::AppChoice::new(Some(pair.clone()), Some(mode), None);
+            ui_state.prefs.appearance = crate::state::AppearanceChoice::new(Some(pair.clone()), Some(mode), None);
             let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::sample_session(), ui_state);
             eframe::App::raw_input_hook(&mut app, &ctx, &mut egui::RawInput::default());
 

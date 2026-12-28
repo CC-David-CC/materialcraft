@@ -62,7 +62,7 @@ pub(super) fn read(node: &mut Node, implementation: XmlNode<'_, '_>) {
         if let Some(key) = key
             && !curve.points.is_empty()
         {
-            curve.points.sort_by(|left, right| left.x.total_cmp(&right.x));
+            curve.sort();
             node.params.insert(key.into(), Value::Curve(curve));
         }
         if !gradient.keys.is_empty() {

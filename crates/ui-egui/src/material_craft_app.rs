@@ -316,7 +316,7 @@ impl MaterialCraftApp {
     /// translation catalog in the current language.
     fn host_builder() -> craft_host::HostBuilder {
         craft_host::Host::builder(craft_host::AppInfo { id: "materialcraft", name: "MaterialCraft", version: materialcraft_engine::VERSION })
-            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.materialcraft.png"))
+            .app_icon(craft_host::AppIconSource::new(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.materialcraft.png")))
             .i18n(i18n::host_i18n())
             .lang(i18n::lang())
     }
@@ -478,6 +478,7 @@ impl MaterialCraftApp {
 
         // A new `Arc` rebuilds the runtime's keymap, so only a change replaces it.
         if *self.overrides != self.ui.shortcut_overrides {
+            drop_clicks(&mut self.ui.shortcut_overrides);
             self.overrides = Arc::new(self.ui.shortcut_overrides.clone());
         }
     }
@@ -1100,6 +1101,8 @@ impl MaterialCraftApp {
     /// Draw the whole window into `ui`, once per pass: the title bar with the menus, the toolbar, the dock, the status
     /// bar and the app's windows, under the drop veil. Files dropped in this pass are opened in this pass.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        use craft_ui::contract::ShowContainer as _;
+
         crate::annotation::activate(self, crate::annotation::target(self));
         let t0 = now_ms();
         let show_toolbar = self.ui.prefs.show_toolbar;
@@ -1112,22 +1115,24 @@ impl MaterialCraftApp {
         if ui.ctx().input(|i| !i.raw.dropped_files.is_empty()) {
             self.drop_refused = crate::shell::modality::Modality::capture(self, ui.ctx()).is_blocked();
         }
-        let veil = craft_ui::popover::DropVeil::new(i18n::tr("Drop files to open")).show_with_files(ui, |ui, _| {
-            craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
-                // The bars read session state that has no version of its own, so they run every pass.
-                .title_bar_if(
-                    !system_frame || in_window,
-                    |app: &MaterialCraftApp| Some(app.menu.revision().count),
-                    |ui, _, app| {
-                        title_bar(ui, system_frame, in_window.then_some(&app.menu));
-                    },
-                )
-                .options_bar(show_toolbar, |_: &MaterialCraftApp| Some(0), |ui, cx, app: &mut MaterialCraftApp| toolbar::main_toolbar(app, ui, cx))
-                .status(true, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::status_bar(app, ui, cx))
-                .body(|ui, _, app: &mut MaterialCraftApp| docking::show(app, ui))
-                .show(ui, &mut *self);
-            windows::show(self, ui);
-        });
+        let window = ui.max_rect();
+        craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
+            // The bars read session state that has no version of its own, so they run every pass.
+            .title_bar_if(
+                !system_frame || in_window,
+                |app: &MaterialCraftApp| Some(app.menu.revision().count),
+                |ui, _, app| {
+                    title_bar(ui, system_frame, in_window.then_some(&app.menu));
+                },
+            )
+            .options_bar(show_toolbar, |_: &MaterialCraftApp| Some(0), |ui, cx, app: &mut MaterialCraftApp| toolbar::main_toolbar(app, ui, cx))
+            .status(true, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::status_bar(app, ui, cx))
+            .body(|ui, _, app: &mut MaterialCraftApp| docking::show(app, ui))
+            .show(ui, &mut *self);
+        windows::show(self, ui);
+        // The shell takes the files its window's other targets leave, and of two window targets the last shown wins, so the
+        // veil comes after the shell.
+        let veil = craft_ui::popover::DropVeil::new(i18n::tr("Drop files to open")).show_at(ui, window, |_, _| ());
         #[cfg(any(target_os = "macos", test))]
         crate::native_menu::sync(self, ui.ctx());
         if let Some(files) = veil.output.dropped
@@ -1147,6 +1152,27 @@ impl MaterialCraftApp {
 
 /// The app icon the title bar's mark shows (the window and update dialogs use the same file).
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.materialcraft.png");
+
+/// Whether `text` is a mouse press. Only keys run a command from `shortcut_overrides`; `prefs.pointer_shortcuts` holds
+/// the mouse presses.
+pub(crate) fn is_click(text: &str) -> bool {
+    craft_keymap::Binding::parse(text).is_ok_and(|binding| binding.trigger.is_click())
+}
+
+/// Removes mouse presses from the `overrides` of a settings file. A command left without a text gets its default keys
+/// back.
+fn drop_clicks(overrides: &mut craft_keymap::Overrides) {
+    let entries: Vec<_> =
+        overrides.iter().filter(|(_, texts)| texts.iter().any(|text| is_click(text))).map(|(key, texts)| (key.to_owned(), texts.to_vec())).collect();
+    for (key, mut texts) in entries {
+        texts.retain(|text| !is_click(text));
+        if texts.is_empty() {
+            overrides.remove(&key);
+        } else {
+            overrides.insert(key, texts);
+        }
+    }
+}
 
 /// The icon's pixels; one transparent pixel if it can't be decoded, which a test rules out.
 fn icon_image() -> egui::ColorImage {
@@ -1171,7 +1197,7 @@ fn title_bar(ui: &mut egui::Ui, system_frame: bool, menu: Option<&craft_tracked:
         craft_ui::shell::Title::new(name),
         |ui, _| {
             if !system_frame {
-                let _ = craft_ui::display::Picture::new(name, 0, &icon_image).show(ui);
+                let _ = craft_ui::display::Picture::new(name, 0, icon_image).show(ui);
             }
             if let Some(menu) = menu {
                 craft_menu::MenuBarUi::new(menu).show(ui);

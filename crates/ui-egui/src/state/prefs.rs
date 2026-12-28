@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use materialcraft_engine::{CameraPrefs, CookResources, HistoryPrefs, LibraryCachePrefs};
 
-use super::LibraryIcons;
+use super::{AppearanceChoice, LibraryIcons};
 
 /// Preferences (Edit ▸ Preferences)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,7 +70,7 @@ pub struct Prefs {
     pub display_timings: bool,
     /// The app's own theme, mode and size choice over the app's defaults (`appearance::root_env`). A file without it
     /// loads the fresh-install choice, which follows the defaults; the old `brightness` value is the migration's.
-    pub appearance: craft_theme::AppChoice,
+    pub appearance: AppearanceChoice,
     /// The accent laid over the theme (`appearance::root_env`), under the key production's files used.
     pub accent: crate::theme::Accent,
 }
@@ -125,7 +125,7 @@ impl Default for Prefs {
             display_connector_names: true,
             display_node_format: true,
             display_timings: false,
-            appearance: craft_theme::AppChoice::new(None, None, None),
+            appearance: AppearanceChoice::new(None, None, None),
             accent: crate::theme::Accent::default(),
         }
     }
@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(old.appearance, Prefs::default().appearance);
 
         let (theme, mode) = crate::appearance::brightness_choices()[3].clone();
-        let appearance = craft_theme::AppChoice::new(Some(theme), Some(mode), Some(craft_theme::Size::Comfortable));
+        let appearance = AppearanceChoice::new(Some(theme), Some(mode), Some(craft_theme::Size::Comfortable));
         assert_ne!(appearance, old.appearance);
         let p = Prefs {
             camera: CameraPrefs { pan_limit: 8.0, pan_speed: 0.5 },

@@ -211,7 +211,8 @@ Methods that drive the app into a state a capture shows, or report what is on sc
 `ui.set` keys: `preferencesPage`, `cookHold` (holds cooking and thumbnails), `view3d
 {sceneBrowser, tool, navigationTool, selectionTool, displayToolsHidden, selected, inspected}`.
 `navigationTool` chooses the camera or light for dragging. `selectionTool` enables mesh picking
-on click. The legacy `tool` field also accepts `select`. `ui.inspect` adds `wires`,
+on click. The legacy `tool` field also accepts `select`. `shortcutOverrides` takes keys; a mouse
+press in it, such as `Shift+MMB`, is an error and nothing changes. `ui.inspect` adds `wires`,
 `nodeSearch`, `view3d`, `view2dImage`, `view3dPicture`, `cookProgress` (parent dimensions, completed and total nodes during a native editor cook), `preferencesPage`, `cookHold`,
 `librarySelected`, `explorerRows`, `drag` and `hookErrors` (requests no panel served, drained by
 the read).
@@ -767,8 +768,13 @@ page also sets the folders and what happens while MaterialCraft is closed. In th
 `session_inspect`, `command_list`, `command_run`, `command_batch`, `library_list`, `graph_new`,
 `node_add`, `node_connect`, `node_param`, `package_open`, `package_save`, `bitmap_import`,
 `outputs_export`, `material_export`, `view_render` (headless), `agent_folders` and, in the open
-window (or bridged to the app), `view_screenshot`, `ui_screenshot`, `ui_inspect` (with `agents`:
-`port`, `launchFlags`, `problem`, `mcpFlag`, `allowed`), `ui_menu_invoke`, `ui_input`.
+window (or bridged to the app), `view_screenshot`, `ui_screenshot`, `ui_inspect` (with `agents`),
+`ui_menu_invoke`, `ui_input`.
+
+The `agents` object has `port`, `launchFlags`, `error` (a message or `null`), `mcpFlag`, and
+`allowed`. It also has `starting: true` while the connection is starting and omits the field
+otherwise.
+
 `agent_folders` answers where the session opens and saves files: `{read_folder, write_folder,
 confined}`, each folder a path or `null`. Bridged to the app, `package_save` without a path runs
 File > Save through `ui.menu.invoke`, so it returns that call's error when a dialog or prompt

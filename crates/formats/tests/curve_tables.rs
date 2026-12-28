@@ -51,6 +51,18 @@ fn curve_tables_preserve_dormant_handles_and_their_flags_on_save() {
 }
 
 #[test]
+fn curve_points_with_signed_zero_keep_their_order_after_save_and_reopen() {
+    let points = [[0.0, 0.25], [-0.0, 0.75]];
+    let xml = curve_package(points.map(|point| cell(point, point, point, [false; 3])));
+    let package = read_sbs(xml.as_bytes(), "curve.sbs", &|_| None).unwrap().pkg;
+    let saved = write_sbs(&package).unwrap();
+    let reopened = read_sbs(&saved, "curve.sbs", &|_| None).unwrap().pkg;
+
+    let Value::Curve(curve) = &reopened.graphs[0].nodes[0].params["curve"] else { panic!("missing curve") };
+    assert_eq!(curve.points.iter().map(|point| [point.x.to_bits(), point.y.to_bits()]).collect::<Vec<_>>(), points.map(|point| point.map(f32::to_bits)));
+}
+
+#[test]
 fn curve_tables_sample_each_segment_even_when_anchors_share_a_texel() {
     let points = [[0.0, 0.75], [0.41031, 0.25], [0.41036, 1.125], [0.4104, -0.0625], [1.0, 0.875]];
     let xml = curve_package(points.map(|[x, y]| cell([x, y], [x - 0.03125, y], [x + 0.046875, y], [true, true, false])));
