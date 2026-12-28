@@ -91,13 +91,14 @@ jobs:
 
   # One aggregate result for the whole gate call: the shared workflow's `gate (<os>)` checks cover
   # the test shards, but the lint legs report separately, so a lint failure would not turn any
-  # aggregate check red. This job always reports: it fails unless every job in the gate call
-  # succeeded, except that a gate skipped for a label event other than full-ci passes explicitly
-  # here instead of leaving this check skipped and ambiguous.
+  # aggregate check red. Fail-closed: `ci result` reports success only when every job in the gate
+  # call succeeded. When the gate is skipped for a label event other than full-ci, `ci result`
+  # does not report at all; the separate label check below reports instead, under its own name,
+  # so a skipped validation can never present as a successful `ci result`.
   result:
     name: ci result
     needs: gate
-    if: ${{ always() }}
+    if: ${{ always() && needs.gate.result != 'skipped' }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -108,12 +109,24 @@ jobs:
         env:
           RESULT: ${{ needs.gate.result }}
         run: |
-          if [ "$RESULT" = skipped ]; then
-            echo "The gate was skipped for this event (a label other than full-ci); nothing to aggregate."
-            exit 0
-          fi
           if [ "$RESULT" != success ]; then
             echo "::error::the gate call did not pass (result: $RESULT); a lint leg or a test shard failed"
             exit 1
           fi
           echo "Every lint leg and test shard passed."
+
+  # The label-event counterpart of `ci result`, under a distinct name: it reports only when the
+  # gate was skipped because a label other than full-ci was added, and says so. It is not a
+  # validation result and must never be required in place of `ci result`.
+  label-result:
+    name: ci label check (gate skipped)
+    needs: gate
+    if: ${{ always() && needs.gate.result == 'skipped' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Gate skipped for a label event
+        shell: bash
+        run: echo "The gate was skipped for this event (a label other than full-ci); no validation ran."
