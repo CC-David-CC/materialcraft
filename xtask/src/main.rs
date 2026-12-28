@@ -203,22 +203,8 @@ fn cmd_ci_lint() -> Result<(), String> {
 /// One test shard of the CI gate, chosen by the gate's `GATE_SHARD` and `GATE_SHARDS`.
 fn cmd_ci_shard() -> Result<(), String> {
     let index = shards::parse_shard(std::env::var("GATE_SHARD").ok().as_deref(), std::env::var("GATE_SHARDS").ok().as_deref())?;
-    let full = shards::full_tests(std::env::var("CRAFT_CI_FULL_TESTS").ok().as_deref());
-    let windows = cfg!(windows);
-    let (commands, applied) = shards::apply_portable(index, shards::shard_commands(index)?, windows, full);
-    if !windows {
-        eprintln!("ci --shard: Linux runs the full suite");
-    } else if full {
-        eprintln!("ci --shard: full run (CRAFT_CI_FULL_TESTS), no Windows allowlist applied");
-    } else if applied.is_empty() {
-        eprintln!("ci --shard: Windows allowlist applies to no test in shard {index}");
-    } else {
-        eprintln!("ci --shard: Windows allowlist applied in shard {index}:");
-        for entry in &applied {
-            eprintln!("  skip {} `{}` in {} ({})", entry.package, entry.prefix, entry.binary, entry.why);
-        }
-    }
-    let steps: Vec<Step> = commands
+    eprintln!("ci --shard: shard {index}/{}, full suite", shards::SHARD_COUNT);
+    let steps: Vec<Step> = shards::shard_commands(index)?
         .iter()
         .map(|args| {
             let words: Vec<&str> = args.iter().map(String::as_str).collect();

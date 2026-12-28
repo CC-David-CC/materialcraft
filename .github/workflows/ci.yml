@@ -82,9 +82,8 @@ jobs:
       lint-command: cargo xtask ci --lint
       lint-cache: false
       test-shards: 5
-      # Windows skips the portable allowlist (xtask/src/shards.rs) unless this is a full run: the
-      # nightly schedule or a pull request labelled full-ci runs every test on both platforms.
-      shard-command: CRAFT_CI_FULL_TESTS=${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') }} cargo xtask ci --shard
+      # Every shard runs the full suite on both Linux and Windows; no test is skipped on either platform.
+      shard-command: cargo xtask ci --shard
       # A Markdown-only pull request runs no test shards; the gate reports them as passed.
       markdown-only-skips-tests: true
       timeout-minutes: 100
