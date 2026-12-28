@@ -91,11 +91,13 @@ jobs:
 
   # One aggregate result for the whole gate call: the shared workflow's `gate (<os>)` checks cover
   # the test shards, but the lint legs report separately, so a lint failure would not turn any
-  # aggregate check red. This job fails unless every job in the gate call succeeded.
+  # aggregate check red. This job always reports: it fails unless every job in the gate call
+  # succeeded, except that a gate skipped for a label event other than full-ci passes explicitly
+  # here instead of leaving this check skipped and ambiguous.
   result:
     name: ci result
     needs: gate
-    if: ${{ always() && needs.gate.result != 'skipped' && needs.gate.result != 'cancelled' }}
+    if: ${{ always() }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -106,6 +108,10 @@ jobs:
         env:
           RESULT: ${{ needs.gate.result }}
         run: |
+          if [ "$RESULT" = skipped ]; then
+            echo "The gate was skipped for this event (a label other than full-ci); nothing to aggregate."
+            exit 0
+          fi
           if [ "$RESULT" != success ]; then
             echo "::error::the gate call did not pass (result: $RESULT); a lint leg or a test shard failed"
             exit 1
