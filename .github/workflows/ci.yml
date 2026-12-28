@@ -76,3 +76,16 @@ jobs:
       packages: >-
         libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
         libgtk-3-dev
+      # Sharding (issue #571): the lint leg runs fmt, layers, clippy and wasm; the tests run as
+      # five shard legs (`cargo xtask ci --shard`, map in xtask/src/shards.rs). The lint leg has no
+      # dependency cache, to free cache budget for the shard legs.
+      lint-command: cargo xtask ci --lint
+      lint-cache: false
+      test-shards: 5
+      # Windows skips the portable allowlist (xtask/src/shards.rs) unless this is a full run: the
+      # nightly schedule or a pull request labelled full-ci runs every test on both platforms.
+      shard-command: CRAFT_CI_FULL_TESTS=${{ github.event_name == 'schedule' || contains(github.event.pull_request.labels.*.name, 'full-ci') }} cargo xtask ci --shard
+      # A Markdown-only pull request runs no test shards; the gate reports them as passed.
+      markdown-only-skips-tests: true
+      timeout-minutes: 100
+      gate-timeout-minutes: 90
