@@ -27,11 +27,10 @@ concurrency:
 jobs:
   gate:
     if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
-    # cache-replace deletes the rolling cache entries the new one replaces, which needs actions: write.
-    # A job-level block replaces the defaults, so contents: read is repeated.
+    # Read-only: cache mutation stays in the cache-prune workflow, which runs only after a push to
+    # main in this repository and holds the only actions: write grant.
     permissions:
       contents: read
-      actions: write
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -62,9 +61,8 @@ jobs:
       # The app binaries depend on nearly the whole workspace, so a cached copy is stale on any change.
       # Not materialcraft-ui-egui: dropping it made every PR leg in EffectCraft relink it.
       cache-drop-executables: materialcraft materialcraft-cli materialcraft-web
-      # The saving leg deletes the rolling entries its new one replaces, so old ones don't fill the
-      # 10 GB budget between cache-prune runs.
-      cache-replace: true
+      # No cache-replace: it would need actions: write on this validation call. The cache-prune
+      # workflow deletes replaced rolling entries after each main run instead.
       # Stripped test builds: binaries about a third the size, which keeps each entry smaller. Panics
       # keep file:line; backtraces lose function names.
       dev-strip: true
