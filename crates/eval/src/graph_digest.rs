@@ -64,6 +64,8 @@ pub fn write_graph_cook_content(graph: &Graph, bytes: &mut impl std::io::Write) 
         seed,
         seed_mode,
         seed_function,
+        pixel_size,
+        pixel_size_mode,
         pixel_ratio,
         pixel_ratio_mode,
         tiling,
@@ -87,7 +89,7 @@ pub fn write_graph_cook_content(graph: &Graph, bytes: &mut impl std::io::Write) 
         &(
             (name, folder, function, function_type, connections),
             (size, absolute_output_size, relative_output_size, output_size_function, format),
-            (seed, seed_mode, seed_function, pixel_ratio, pixel_ratio_mode, tiling, tiling_mode, physical_size),
+            (seed, seed_mode, seed_function, pixel_size, pixel_size_mode, pixel_ratio, pixel_ratio_mode, tiling, tiling_mode, physical_size),
             (exposed, inputs, presets, input_images, input_images_linear, input_images_from_file, attributes),
         ),
     )?;
