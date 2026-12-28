@@ -5,17 +5,13 @@
 //! ui crate's tests by module filter; shards 4 and 5 split the other members by package. Every
 //! shard runs on both Linux and Windows.
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use serde_json::Value;
 
 /// Shards in the map. The gate's `test-shards` input must be the same number.
 pub const SHARD_COUNT: usize = 5;
 
 /// The ui crate, whose lib and `tests/it` binaries are split across shards 1 to 3.
 pub const UI_CRATE: &str = "materialcraft-ui-egui";
-
-/// The ui crate's directory, relative to the workspace root.
-pub const UI_CRATE_DIR: &str = "crates/ui-egui";
 
 // A filter is a libtest substring of a test path, so `view3d::` matches every test in the `view3d`
 // module of both the lib and `tests/it` binaries. Shard 3 runs every ui test the two lists miss,
@@ -93,100 +89,201 @@ pub fn shard_commands(index: usize) -> Result<Vec<Vec<String>>, String> {
     }
 }
 
-/// Fails when a test target of the ui crate runs in no shard. Shards 1 to 3 name their ui targets
-/// explicitly, so a new `tests/` target would otherwise pass CI without ever running.
-pub fn check_ui_targets(root: &Path) -> Result<(), String> {
-    let discovered = ui_test_targets(&root.join(UI_CRATE_DIR))?;
-    let commands = (1..=SHARD_COUNT).map(shard_commands).collect::<Result<Vec<_>, _>>()?.concat();
-    let missing = uncovered_ui_targets(&discovered, &commands);
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("ui test target(s) run in no shard: {}; assign them to a shard in xtask/src/shards.rs", missing.join(", ")))
+/// Every shard's cargo arguments, in shard order.
+pub fn all_shard_commands() -> Result<Vec<Vec<String>>, String> {
+    Ok((1..=SHARD_COUNT).map(shard_commands).collect::<Result<Vec<_>, _>>()?.concat())
+}
+
+/// A kind of test a target runs as. Each class is run by its own cargo selectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// `tests/<name>.rs` or `tests/<name>/main.rs`, whatever its path: `--test <name>` or `--tests`.
+    Integration,
+    /// The unit tests of a library: `--lib`, `--all-targets`, or no selector.
+    LibUnit,
+    /// The doc tests of a library: `--doc`, or no selector. `--all-targets` does not run them.
+    Doctest,
+    /// The unit tests of a binary: `--bin <name>`, `--bins`, `--all-targets`, or no selector.
+    BinUnit,
+    /// A bench target that runs as a test: `--bench <name>`, `--benches`, `--all-targets`, or no selector.
+    Bench,
+}
+
+impl Class {
+    fn label(self) -> &'static str {
+        match self {
+            Class::Integration => "integration test",
+            Class::LibUnit => "library unit tests",
+            Class::Doctest => "doctest",
+            Class::BinUnit => "binary unit tests",
+            Class::Bench => "bench run as a test",
+        }
     }
 }
 
-/// The ui crate's test targets that no command in `commands` runs, sorted and without duplicates.
-///
-/// Only commands for the ui crate count. A command with no target selector, or with `--tests` or
-/// `--all-targets`, runs every target of its package, so nothing is uncovered. Otherwise `--lib`
-/// covers `lib`, `--doc` covers `doc` and `--test <name>` covers `<name>`. Other selectors cover
-/// nothing, so their targets are reported; that errs on the side of failing.
-pub fn uncovered_ui_targets(discovered: &[String], commands: &[Vec<String>]) -> Vec<String> {
-    const TARGET_FLAGS: &[&str] = &["--lib", "--doc", "--test", "--tests", "--bin", "--bins", "--example", "--examples", "--all-targets"];
-
-    let mut covered: BTreeSet<&str> = BTreeSet::new();
-    for command in commands.iter().filter(|command| targets_ui(command)) {
-        let args = cargo_args(command);
-        let selects_all = !args.iter().any(|arg| TARGET_FLAGS.contains(&arg.as_str())) || args.iter().any(|arg| arg == "--tests" || arg == "--all-targets");
-        if selects_all {
-            return Vec::new();
-        }
-        for (i, arg) in args.iter().enumerate() {
-            match arg.as_str() {
-                "--lib" => {
-                    covered.insert("lib");
-                }
-                "--doc" => {
-                    covered.insert("doc");
-                }
-                "--test" => {
-                    if let Some(name) = args.get(i + 1) {
-                        covered.insert(name.as_str());
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut missing: Vec<String> = discovered.iter().filter(|target| !covered.contains(target.as_str())).cloned().collect();
-    missing.sort();
-    missing.dedup();
-    missing
+/// The fields of one `cargo metadata` target that the classification reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetRecord {
+    pub package: String,
+    pub name: String,
+    pub kinds: Vec<String>,
+    pub test: bool,
+    pub doctest: bool,
 }
 
-/// The ui crate's test targets by name, read from its directory: `lib` and `doc`, each `tests/<name>.rs`
-/// file, each `tests/<name>/main.rs` directory, and every explicit `[[test]] name`. With
-/// `autotests = false` cargo finds no targets in `tests/`, so only the explicit names count.
-pub fn ui_test_targets(crate_dir: &Path) -> Result<Vec<String>, String> {
-    let manifest_path = crate_dir.join("Cargo.toml");
-    let manifest = std::fs::read_to_string(&manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-    let mut targets = vec!["lib".to_string(), "doc".to_string()];
-    targets.extend(explicit_test_names(&manifest));
+/// A target that runs tests, and the class it runs as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub package: String,
+    pub name: String,
+    pub class: Class,
+}
 
-    let autotests_off = manifest.lines().any(|line| line.split_whitespace().collect::<String>() == "autotests=false");
-    if !autotests_off {
-        let tests_dir = crate_dir.join("tests");
-        let entries = std::fs::read_dir(&tests_dir).map_err(|e| format!("{}: {e}", tests_dir.display()))?;
-        for entry in entries {
-            let path = entry.map_err(|e| format!("{}: {e}", tests_dir.display()))?.path();
-            if path.is_dir() && path.join("main.rs").is_file() {
-                targets.extend(path.file_name().and_then(|name| name.to_str()).map(str::to_string));
-            } else if path.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
-                targets.extend(path.file_stem().and_then(|stem| stem.to_str()).map(str::to_string));
-            }
+impl Target {
+    fn describe(&self) -> String {
+        format!("{} target `{}` ({})", self.package, self.name, self.class.label())
+    }
+}
+
+/// The `kind` values cargo gives a library target.
+const LIB_KINDS: &[&str] = &["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
+
+/// The test classes of one target. A library yields its unit class, plus its doctest class when
+/// `doctest` is set. An example or build script yields none. Anything unknown or inconsistent is an
+/// error, so a new harness kind fails the check instead of being skipped.
+pub fn classify(record: &TargetRecord) -> Result<Vec<Class>, String> {
+    let kinds: Vec<&str> = record.kinds.iter().map(String::as_str).collect();
+    let fail = |why: &str| -> Result<Vec<Class>, String> {
+        Err(format!("{} target `{}` (kind {:?}, test {}, doctest {}): {why}", record.package, record.name, kinds, record.test, record.doctest))
+    };
+
+    if kinds.is_empty() {
+        return fail("no kind");
+    }
+    if kinds.iter().all(|kind| LIB_KINDS.contains(kind)) {
+        if !record.test {
+            return fail("library target with test = false");
         }
+        let mut classes = vec![Class::LibUnit];
+        if record.doctest {
+            classes.push(Class::Doctest);
+        }
+        return Ok(classes);
     }
 
-    targets.sort();
-    targets.dedup();
+    let class = match kinds.as_slice() {
+        ["test"] => Some(Class::Integration),
+        ["bench"] => Some(Class::Bench),
+        ["bin"] => Some(Class::BinUnit),
+        ["example"] | ["custom-build"] => None,
+        _ => return fail("unknown kind, or library kinds mixed with others"),
+    };
+    if record.doctest {
+        return fail("doctest on a target that is not a library");
+    }
+    match class {
+        Some(class) if record.test => Ok(vec![class]),
+        Some(_) => fail("test target with test = false"),
+        None if record.test => fail("example or build script with test = true"),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Every test class of every target in `records`, or the first target that does not classify.
+pub fn classify_all(records: &[TargetRecord]) -> Result<Vec<Target>, String> {
+    let mut targets = Vec::new();
+    for record in records {
+        for class in classify(record)? {
+            targets.push(Target { package: record.package.clone(), name: record.name.clone(), class });
+        }
+    }
     Ok(targets)
 }
 
-/// The `name` of each `[[test]]` table in a manifest.
-fn explicit_test_names(manifest: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut in_test_table = false;
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_test_table = line == "[[test]]";
-        } else if in_test_table {
-            let value = line.split_once('=').filter(|(key, _)| key.trim() == "name").map(|(_, value)| value.trim());
-            names.extend(value.and_then(|value| value.strip_prefix('"')).and_then(|rest| rest.strip_suffix('"')).map(str::to_string));
+/// The target records of `cargo metadata` output. A missing or mistyped field is an error.
+pub fn records_from_metadata(metadata: &Value) -> Result<Vec<TargetRecord>, String> {
+    let mut records = Vec::new();
+    for package in array_of(metadata, "packages", "the output")? {
+        let package_name = str_of(package, "name", "a package")?;
+        for target in array_of(package, "targets", package_name)? {
+            let name = str_of(target, "name", package_name)?;
+            let owner = format!("{package_name} target `{name}`");
+            let kinds = array_of(target, "kind", &owner)?
+                .iter()
+                .map(|kind| kind.as_str().map(str::to_string).ok_or_else(|| format!("cargo metadata: {owner} has a kind that is not a string")))
+                .collect::<Result<Vec<_>, _>>()?;
+            records.push(TargetRecord {
+                package: package_name.to_string(),
+                name: name.to_string(),
+                kinds,
+                test: bool_of(target, "test", &owner)?,
+                doctest: bool_of(target, "doctest", &owner)?,
+            });
         }
     }
-    names
+    Ok(records)
+}
+
+fn str_of<'a>(value: &'a Value, key: &str, owner: &str) -> Result<&'a str, String> {
+    value.get(key).and_then(Value::as_str).ok_or_else(|| format!("cargo metadata: {owner} has no string `{key}`"))
+}
+
+fn bool_of(value: &Value, key: &str, owner: &str) -> Result<bool, String> {
+    value.get(key).and_then(Value::as_bool).ok_or_else(|| format!("cargo metadata: {owner} has no boolean `{key}`"))
+}
+
+fn array_of<'a>(value: &'a Value, key: &str, owner: &str) -> Result<&'a [Value], String> {
+    value.get(key).and_then(Value::as_array).map(Vec::as_slice).ok_or_else(|| format!("cargo metadata: {owner} has no array `{key}`"))
+}
+
+/// The cargo selectors that name a target class, or a whole package of targets.
+const SELECTORS: &[&str] = &["--lib", "--doc", "--test", "--tests", "--bin", "--bins", "--bench", "--benches", "--all-targets", "--example", "--examples"];
+
+/// Whether one cargo command runs `target`. Only a command that names the target's package with `-p`
+/// counts. A command with no selector runs every target of its package, doctests included. Otherwise
+/// each selector covers its own class: `--lib` the library unit tests, `--doc` the doctests, `--tests`
+/// every integration test, `--test <name>` one of them, and `--all-targets` every class but doctests,
+/// since cargo does not run doctests under it. `--example` and `--examples` cover no test class.
+pub fn covers(command: &[String], target: &Target) -> bool {
+    let args = cargo_args(command);
+    if !packages_of(args).contains(&target.package.as_str()) {
+        return false;
+    }
+    if !args.iter().any(|arg| SELECTORS.contains(&arg.as_str())) {
+        return true;
+    }
+
+    args.iter().enumerate().any(|(i, arg)| {
+        let named = args.get(i + 1).is_some_and(|name| name.as_str() == target.name);
+        match (arg.as_str(), target.class) {
+            ("--lib", Class::LibUnit)
+            | ("--doc", Class::Doctest)
+            | ("--tests", Class::Integration)
+            | ("--bins", Class::BinUnit)
+            | ("--benches", Class::Bench) => true,
+            ("--test", Class::Integration) | ("--bin", Class::BinUnit) | ("--bench", Class::Bench) => named,
+            ("--all-targets", class) => class != Class::Doctest,
+            _ => false,
+        }
+    })
+}
+
+/// The targets that no command in `commands` runs, in the order given.
+pub fn uncovered(targets: &[Target], commands: &[Vec<String>]) -> Vec<Target> {
+    targets.iter().filter(|target| !commands.iter().any(|command| covers(command, target))).cloned().collect()
+}
+
+/// Fails before any test runs when a test target of any workspace package runs in no shard, or a
+/// target does not classify. Takes the `cargo metadata` output the xtask binary already reads.
+pub fn check_metadata(metadata: &Value) -> Result<(), String> {
+    let targets = classify_all(&records_from_metadata(metadata)?)?;
+    let missing = uncovered(&targets, &all_shard_commands()?);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        let list: Vec<String> = missing.iter().map(Target::describe).collect();
+        Err(format!("test target(s) run in no shard: {}; assign them to a shard in xtask/src/shards.rs", list.join(", ")))
+    }
 }
 
 /// The arguments of a cargo command before its `--` separator, where the target selectors are.
@@ -195,9 +292,9 @@ fn cargo_args(command: &[String]) -> &[String] {
     &command[..end]
 }
 
-/// Whether a cargo command selects the ui crate.
-fn targets_ui(command: &[String]) -> bool {
-    cargo_args(command).windows(2).any(|pair| pair[0] == "-p" && pair[1] == UI_CRATE)
+/// The packages a cargo command names with `-p` or `--package`.
+fn packages_of(args: &[String]) -> Vec<&str> {
+    args.windows(2).filter(|pair| pair[0] == "-p" || pair[0] == "--package").map(|pair| pair[1].as_str()).collect()
 }
 
 fn words(parts: &[&str]) -> Vec<String> {
@@ -240,7 +337,15 @@ mod tests {
     }
 
     fn all_commands() -> Vec<Vec<String>> {
-        (1..=SHARD_COUNT).flat_map(|index| shard_commands(index).expect("valid shard")).collect()
+        all_shard_commands().expect("valid shards")
+    }
+
+    fn record(package: &str, name: &str, kind: &str, test: bool, doctest: bool) -> TargetRecord {
+        TargetRecord { package: package.into(), name: name.into(), kinds: vec![kind.into()], test, doctest }
+    }
+
+    fn target(package: &str, name: &str, class: Class) -> Target {
+        Target { package: package.into(), name: name.into(), class }
     }
 
     /// The workspace members' package names, from the root manifest and each member's `Cargo.toml`.
@@ -357,27 +462,85 @@ mod tests {
     }
 
     #[test]
-    fn every_real_ui_test_target_runs_in_a_shard() {
-        let discovered = ui_test_targets(&crate::root().join(UI_CRATE_DIR)).expect("ui test targets");
-        assert!(discovered.iter().any(|target| target == "it"), "discovery missed tests/it: {discovered:?}");
+    fn real_metadata_is_covered_by_the_shards() {
+        let metadata = crate::metadata().expect("cargo metadata");
+        let targets = classify_all(&records_from_metadata(&metadata).expect("metadata records")).expect("every target classifies");
 
-        let missing = uncovered_ui_targets(&discovered, &all_commands());
-        assert!(missing.is_empty(), "ui test targets run in no shard: {missing:?}");
+        assert!(targets.contains(&target(UI_CRATE, "it", Class::Integration)), "tests/it was not seen");
+        assert!(targets.contains(&target(UI_CRATE, "flatpak_updates", Class::Integration)), "flatpak_updates was not seen");
+        assert!(targets.iter().any(|t| t.class == Class::Doctest), "no doctest class was seen");
+
+        let missing = uncovered(&targets, &all_commands());
+        assert!(missing.is_empty(), "test targets run in no shard: {missing:?}");
+        assert!(check_metadata(&metadata).is_ok());
     }
 
     #[test]
-    fn an_omitted_ui_target_is_reported() {
-        let discovered: Vec<String> = ["lib", "it", "brand_new_target"].iter().map(|target| target.to_string()).collect();
+    fn an_omitted_ui_integration_target_is_reported() {
+        let records = vec![
+            record(UI_CRATE, "materialcraft_ui_egui", "lib", true, true),
+            record(UI_CRATE, "it", "test", true, false),
+            record(UI_CRATE, "custom_harness", "test", true, false),
+        ];
+        let targets = classify_all(&records).expect("classify");
 
-        assert_eq!(uncovered_ui_targets(&discovered, &all_commands()), vec!["brand_new_target".to_string()]);
+        assert_eq!(uncovered(&targets, &all_commands()), vec![target(UI_CRATE, "custom_harness", Class::Integration)]);
     }
 
     #[test]
-    fn an_unrestricted_ui_command_covers_every_target() {
-        let discovered: Vec<String> = ["lib", "it", "brand_new_target"].iter().map(|target| target.to_string()).collect();
-        let commands = vec![words(&["test", "--locked", "-p", UI_CRATE, "--"])];
+    fn a_library_doctest_is_not_covered_by_lib_selectors() {
+        // Shard 2 runs `--lib --test it` and no `--doc`, so the lib's unit tests are covered and its doctests are not.
+        let records = vec![record(UI_CRATE, "materialcraft_ui_egui", "lib", true, true)];
+        let targets = classify_all(&records).expect("classify");
 
-        assert!(uncovered_ui_targets(&discovered, &commands).is_empty());
+        assert_eq!(uncovered(&targets, &shard_commands(2).expect("shard 2")), vec![target(UI_CRATE, "materialcraft_ui_egui", Class::Doctest)]);
+    }
+
+    #[test]
+    fn each_selector_covers_only_its_own_classes() {
+        let lib = target(UI_CRATE, "materialcraft_ui_egui", Class::LibUnit);
+        let doctest = target(UI_CRATE, "materialcraft_ui_egui", Class::Doctest);
+        let it = target(UI_CRATE, "it", Class::Integration);
+
+        let plain = words(&["test", "--locked", "-p", UI_CRATE, "--"]);
+        assert!(covers(&plain, &lib) && covers(&plain, &it) && covers(&plain, &doctest), "no selector runs every class");
+
+        let all_targets = words(&["test", "--locked", "-p", UI_CRATE, "--all-targets", "--"]);
+        assert!(covers(&all_targets, &lib) && covers(&all_targets, &it));
+        assert!(!covers(&all_targets, &doctest), "--all-targets runs doctests");
+
+        let tests = words(&["test", "--locked", "-p", UI_CRATE, "--tests"]);
+        assert!(covers(&tests, &it) && !covers(&tests, &lib) && !covers(&tests, &doctest), "--tests covers more than integration tests");
+
+        let other_package = words(&["test", "--locked", "-p", "materialcraft-engine"]);
+        assert!(!covers(&other_package, &it), "a command for another package covers this target");
+    }
+
+    #[test]
+    fn an_unknown_kind_fails_closed() {
+        let error = classify(&record(UI_CRATE, "fuzz_harness", "harness", true, false)).expect_err("unknown kind");
+
+        assert!(error.contains(UI_CRATE) && error.contains("fuzz_harness"), "{error}");
+    }
+
+    #[test]
+    fn a_test_kind_with_test_false_fails_closed() {
+        assert!(classify(&record(UI_CRATE, "it", "test", false, false)).is_err());
+        assert!(classify(&record(UI_CRATE, "materialcraft_ui_egui", "lib", false, false)).is_err());
+    }
+
+    #[test]
+    fn examples_and_build_scripts_are_not_test_targets() {
+        assert_eq!(classify(&record(UI_CRATE, "editor_workflows", "example", false, false)), Ok(Vec::new()));
+        assert_eq!(classify(&record(UI_CRATE, "build-script-build", "custom-build", false, false)), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_package_in_no_shard_is_reported() {
+        let records = vec![record("materialcraft-orphan", "smoke", "test", true, false)];
+        let targets = classify_all(&records).expect("classify");
+
+        assert_eq!(uncovered(&targets, &all_commands()), vec![target("materialcraft-orphan", "smoke", Class::Integration)]);
     }
 
     #[test]
@@ -391,12 +554,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn reads_explicit_test_names_from_the_manifest() {
-        let manifest = "[package]\nname = \"x\"\n\n[[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n\n[dependencies]\nname = \"not-a-target\"\n";
-
-        assert_eq!(explicit_test_names(manifest), vec!["smoke".to_string()]);
     }
 }
