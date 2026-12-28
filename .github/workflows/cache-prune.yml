@@ -25,13 +25,13 @@ jobs:
     permissions:
       actions: write
     steps:
-      # Pinned to a commit like TextureCraft's; the craft-common-actions action below tracks @main
-      # so suite-wide fixes reach this repository without a PR here.
+      # Both actions are pinned to a commit: this job holds actions: write, so what runs with
+      # that grant changes only through a reviewed pin update here.
       - name: Harden runner
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: audit
       # A failed pass warns; the next run's prune deletes what it missed.
       - name: Prune replaced cache entries
-        uses: storytold/craft-common-actions/actions/cache-prune@main
+        uses: storytold/craft-common-actions/actions/cache-prune@e8fa171e74b3f17035f3ec206af690f391003e33
         continue-on-error: true
