@@ -2,6 +2,9 @@
 //! the prompts that report them, as craft-update's dialogs on the app's
 //! [`DialogHost`](craft_ui::dialog::DialogHost). A Nightly has no updater: the Launcher installs it.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod layout;
+
 use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
 use craft_update::updater::{Action, CheckSource, Status, Updater};
 use std::sync::Arc;
@@ -200,10 +203,10 @@ pub(crate) fn prompt_open(app: &MaterialCraftApp) -> bool {
 }
 
 /// The shared update dialogs read their titles from the window's words when the shell draws them.
-pub(crate) fn dialog_titles(app: &MaterialCraftApp) -> Option<craft_ui::runtime::env::WordsOverride> {
+#[cfg(not(target_arch = "wasm32"))]
+fn dialog_titles() -> Option<craft_ui::runtime::env::WordsOverride> {
     use craft_ui::runtime::env::{WordRows, WordsOverride};
-    let updater = app.updates_rt.updater.as_ref()?;
-    if crate::i18n::lang() != craft_i18n::Lang::EN || (!updater.prompt_open() && matches!(updater.status(), Status::Idle)) {
+    if crate::i18n::lang() != craft_i18n::Lang::EN {
         return None;
     }
     let available = craft_i18n::Word::keyed("updateDialog.availableTitle", "Update available");

@@ -1048,6 +1048,8 @@ impl eframe::App for MaterialCraftApp {
             commands::states(self, ctx, &mut states);
             self.command_states = states;
             let mut root = appearance::root_env(&self.ui.prefs);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::updates_ui::layout::prepare(&mut root, self);
             root.values.set(navigation);
             root.values.set(crate::toolbar::ButtonHeld::from_input(ctx, raw));
             let mut input = craft_ui::runtime::frame::FrameInput::new(root);
@@ -1219,6 +1221,14 @@ impl MaterialCraftApp {
             self.drop_refused = crate::shell::modality::Modality::capture(self, ui.ctx()).is_blocked();
         }
         let window = ui.max_rect();
+        let dialogs = craft_ui::shell::WindowDialogs::of(ui.ctx(), &craft_ui::runtime::env::WindowKey::main());
+        let alert = dialogs.with(|host| host.is_open::<craft_ui::dialog::HostedAlert>());
+        #[cfg(not(target_arch = "wasm32"))]
+        let update = crate::updates_ui::layout::active(self);
+        #[cfg(target_arch = "wasm32")]
+        let update = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let deferred = std::cell::Cell::new(None);
         let shell = craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
             // The bars read session state that has no version of its own, so they run every pass.
             .title_bar_if(
@@ -1229,34 +1239,24 @@ impl MaterialCraftApp {
                 },
             )
             .status(true, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::status_bar(app, ui, cx))
-            .body(|ui, _, app: &mut MaterialCraftApp| docking::show(app, ui));
+            .body(|ui, _, app: &mut MaterialCraftApp| {
+                docking::show(app, ui);
+                #[cfg(not(target_arch = "wasm32"))]
+                if update {
+                    deferred.set(crate::updates_ui::layout::defer(ui, &dialogs));
+                }
+            });
         #[cfg(not(target_arch = "wasm32"))]
-        let titles = crate::updates_ui::dialog_titles(self);
-        #[cfg(target_arch = "wasm32")]
-        let titles = None;
-        let dialogs = craft_ui::shell::WindowDialogs::of(ui.ctx(), &craft_ui::runtime::env::WindowKey::main());
-        let (alert, update) = dialogs.with(|host| {
-            #[cfg(not(target_arch = "wasm32"))]
-            let update = host.is_open::<craft_update::stack_dialogs::UpdateCheckDialog>() || host.is_open::<craft_update::stack_dialogs::UpdatePromptDialog>();
-            #[cfg(target_arch = "wasm32")]
-            let update = false;
-            (host.is_open::<craft_ui::dialog::HostedAlert>(), update)
-        });
-        let update = update || titles.is_some();
         if update {
-            craft_ui::runtime::env::with_env(
-                ui,
-                |scope| {
-                    scope.words = titles;
-                    appearance::dialog::prompt_style(&mut scope.values);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    scope.values.set(craft_update::stack_dialogs::UpdateHeadLook::Thumbnail);
-                },
-                |ui| shell.show(ui, self),
-            );
+            crate::updates_ui::layout::show(ui, &dialogs, |ui| {
+                shell.show(ui, self);
+                deferred.take()
+            });
         } else {
             shell.show(ui, self);
         }
+        #[cfg(target_arch = "wasm32")]
+        shell.show(ui, self);
         if alert || update {
             let layers = ui.ctx().viewport(|v| v.this_pass.widgets.layer_ids().filter(|layer| layer.order == egui::Order::Foreground).collect::<Vec<_>>());
             for layer in layers {
