@@ -1,6 +1,10 @@
+mod frame_resize;
+
 use super::{NodeSearch, PortHit, WireRef};
-use craft_behavior::Selection;
+use craft_behavior::{CanvasView, EditEvent, GestureId, Selection, SelectionChange};
 use craft_ui::canvas::ViewRequest;
+use craft_ui::contract::{CollectionEvent, ContextMenuRequest, LeadSource};
+use craft_ui::graph::{AnnotationEvent, AnnotationKey, NodeEvent, NodeGraphResponse, NodeId as Row, NodeKind, NodeShape};
 use egui::{Pos2, Rect, Vec2};
 use materialcraft_engine::FunctionGraphTarget;
 use materialcraft_engine::core::{Graph, GraphData, NodeId};
@@ -37,6 +41,10 @@ pub struct GraphView {
     /// Visible connector radius in screen coordinates, updated with the canvas transform.
     pub(crate) port_radius: f32,
     pub frames: Vec<(u64, Rect)>,
+    /// The title under the pointer, including the text outside the frame.
+    pub(crate) pointed_title: Option<u64>,
+    /// Frame whose title or edge is under the pointer or held by a drag.
+    pub(crate) hovered_frame: Option<u64>,
     pub comments: Vec<(u64, Rect)>,
     pub pins: Vec<(u64, Rect)>,
     pub(crate) annotation_target: materialcraft_engine::AnnotationTarget,
@@ -48,6 +56,8 @@ pub struct GraphView {
     pub(super) camera_rect: Rect,
     /// Graph point of the last right-click (context menu actions add things there)
     pub(super) menu_at: Pos2,
+    /// The material node whose menu is open, including requests routed from a frame.
+    pub(super) menu_node: Option<NodeId>,
     /// The graph the camera last framed: no framework signal says the session's graph changed, so the app keeps
     /// which graph its fit was for, and a different one queues a fit
     pub(super) framed_graph: Option<usize>,
@@ -68,11 +78,14 @@ pub struct GraphView {
     pub(crate) frame_only: bool,
     pub(crate) subtract: bool,
     primary_origin: Option<Pos2>,
+    /// The backdrop gesture that belongs to a routing Dot above it.
+    dot_drag: Option<GestureId>,
     marquee_seed: Option<(Vec<NodeId>, Selection<u64>)>,
     /// Ignore framework sweeps from a cancelled overview press until the button is released.
     marquee_cancelled: bool,
     /// The backdrop resize preview: the frame and its rect
     pub(crate) resizing: Option<(u64, Rect)>,
+    frame_drag: Option<frame_resize::FrameDrag>,
     /// Center an Explorer output in the next live canvas, including when switching graphs.
     pub(crate) center_output: Option<(materialcraft_engine::GraphTarget, NodeId)>,
     /// View commands for the canvas's next pass
@@ -131,6 +144,74 @@ pub(super) fn crosses(curve: [Pos2; 4], rect: Rect) -> bool {
 }
 
 impl GraphView {
+    /// Keep node gestures on the body above a backdrop, including the Dot's separate click target.
+    pub(crate) fn route_node_input(
+        &mut self,
+        response: &mut NodeGraphResponse<()>,
+        view: &CanvasView,
+        grid: Option<u32>,
+        rects: &[Rect],
+        kinds: &[&dyn NodeKind<()>],
+        selected: &Selection<Row>,
+    ) {
+        let body_at = |pos| {
+            let point = view.to_doc(pos);
+            let at = egui::pos2(point.x as f32, point.y as f32);
+            rects.iter().zip(kinds).enumerate().rev().find_map(|(index, (rect, kind))| {
+                let dot = kind.shape() == NodeShape::Dot;
+                (rect.contains(at) && (!dot || rect.center().distance(at) <= rect.width() * 0.5)).then_some((Row::new(index as u32), dot))
+            })
+        };
+        self.route_frame_input(response, view, grid, |pos| body_at(pos).is_some());
+        let events = &mut response.collection.events;
+        let click = events.iter().find_map(|event| {
+            let CollectionEvent::Item(row, NodeEvent::Clicked { port: None, mods, .. }) = event else { return None };
+            (mods.is_none() && kinds.get(row.0 as usize)?.shape() == NodeShape::Dot).then_some(*row)
+        });
+        let pick = |row| CollectionEvent::Selection { change: SelectionChange::Set(vec![row]), by: LeadSource::Pointer, mods: craft_keymap::Mods::NONE };
+        if let Some(row) = click {
+            events.push(pick(row));
+        }
+
+        let mut picked = click.is_some();
+        response.annotations.retain(|event| {
+            // The backdrop accepts secondary clicks even where a node is painted over it.
+            if let AnnotationEvent::ContextMenu { key: AnnotationKey::Backdrop(_), at, .. } = event
+                && let Some((row, _)) = body_at(*at)
+            {
+                if !selected.items.contains(&row) {
+                    events.push(pick(row));
+                }
+                events.push(CollectionEvent::ContextMenu(ContextMenuRequest::new(row, *at)));
+                picked = true;
+                return false;
+            }
+            let AnnotationEvent::Move { key: AnnotationKey::Backdrop(_), edit, .. } = event else { return true };
+
+            // Keep the gesture ID as the Dot moves away from the original press.
+            if let EditEvent::Begin { id, .. } = edit {
+                let Some((row, true)) = self.primary_origin.and_then(body_at) else { return true };
+                self.dot_drag = Some(*id);
+                if !selected.items.contains(&row) {
+                    events.push(pick(row));
+                }
+                picked = true;
+            }
+            if self.dot_drag.is_none() || self.dot_drag != edit.id() {
+                return true;
+            }
+            if matches!(edit, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) {
+                self.dot_drag = None;
+            }
+
+            events.push(CollectionEvent::Move(edit.clone()));
+            false
+        });
+        if picked {
+            response.annotations.push(AnnotationEvent::Selected(None));
+        }
+    }
+
     /// Once the widget starts a node move, the pointer owns its preview until release or cancellation.
     /// The shared free layout can stop sending updates when the moved card leaves the original press point.
     pub(crate) fn drag_offset(&mut self, ctx: &egui::Context, view: &craft_behavior::CanvasView) -> Option<Vec2> {
@@ -195,13 +276,18 @@ impl GraphView {
         ctx: &egui::Context,
         zoom: f64,
         nodes: impl Iterator<Item = NodeId>,
-        wires: Option<&Selection<u64>>,
+        wires: &mut Selection<u64>,
     ) -> Option<(Vec<NodeId>, Selection<u64>)> {
         self.remember_primary(ctx);
+        let body = self.frame_drag.as_ref().is_some_and(|drag| drag.sweeps());
+        if !body && self.frame_drag.is_some() {
+            self.marquee_seed = None;
+            return None;
+        }
         let subtract = self.subtract;
-        let custom = subtract || zoom < f64::from(f32::EPSILON);
+        let custom = body || subtract || zoom < f64::from(f32::EPSILON);
         if self.marquee_cancelled && custom {
-            return Some((nodes.collect(), wires.unwrap_or(&self.selected_wires).clone()));
+            return Some((nodes.collect(), wires.clone()));
         }
         let Some(origin) = self.primary_origin.filter(|_| custom) else {
             self.marquee_seed = None;
@@ -210,14 +296,18 @@ impl GraphView {
         let (pressed, dragging, current) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.is_decidedly_dragging(), i.pointer.interact_pos()));
         if pressed {
             let mods = craft_ui::runtime::pointer::mods(ctx);
-            let keep = mods.shift || mods.cmd;
-            let blank = self.view.contains(origin)
-                && !self.rects.iter().any(|(_, r)| r.contains(origin))
-                && !self.hits_port(origin)
-                && !self.frames.iter().chain(&self.comments).chain(&self.pins).any(|(_, r)| r.contains(origin))
-                && !self.wires.iter().any(|(_, curve)| crosses(*curve, Rect::from_center_size(origin, Vec2::splat(2.0))));
-            self.marquee_seed =
-                blank.then(|| if keep || subtract { (nodes.collect(), wires.unwrap_or(&self.selected_wires).clone()) } else { Default::default() });
+            let keep = mods.shift || mods.cmd || subtract;
+            // The backdrop intercepted the regular canvas press that would have cleared the wires.
+            if body && !keep {
+                *wires = Selection::default();
+            }
+            let blank = body
+                || self.view.contains(origin)
+                    && !self.rects.iter().any(|(_, r)| r.contains(origin))
+                    && !self.hits_port(origin)
+                    && !self.frames.iter().chain(&self.comments).chain(&self.pins).any(|(_, r)| r.contains(origin))
+                    && !self.wires.iter().any(|(_, curve)| crosses(*curve, Rect::from_center_size(origin, Vec2::splat(2.0))));
+            self.marquee_seed = blank.then(|| if keep { (nodes.collect(), wires.clone()) } else { Default::default() });
         }
         if !dragging {
             return None;
@@ -332,10 +422,15 @@ impl GraphView {
 
     pub(crate) fn cancel_drag(&mut self) {
         self.node_move = None;
+        self.dot_drag = None;
         self.cancel_marquee();
         self.moving = None;
         self.resizing = None;
+        self.frame_drag = None;
+        self.hovered_frame = None;
+        self.pointed_title = None;
         self.search = None;
+        self.menu_node = None;
         self.menu_wire = None;
     }
 
@@ -368,6 +463,8 @@ impl Default for GraphView {
             ports: Vec::new(),
             port_radius: 0.0,
             frames: Vec::new(),
+            hovered_frame: None,
+            pointed_title: None,
             comments: Vec::new(),
             pins: Vec::new(),
             annotation_target: Default::default(),
@@ -375,6 +472,7 @@ impl Default for GraphView {
             view: Rect::NOTHING,
             camera_rect: Rect::NOTHING,
             menu_at: Pos2::ZERO,
+            menu_node: None,
             framed_graph: None,
             selected_wires: Selection::default(),
             menu_wire: None,
@@ -386,9 +484,11 @@ impl Default for GraphView {
             frame_only: false,
             subtract: false,
             primary_origin: None,
+            dot_drag: None,
             marquee_seed: None,
             marquee_cancelled: false,
             resizing: None,
+            frame_drag: None,
             center_output: None,
             pending_views: Vec::new(),
             import_menu: None,

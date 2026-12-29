@@ -44,7 +44,8 @@ fn reselected_marker_reveals_its_own_description_and_undo_restores_the_canvas() 
         }
         let canvas = crate::annotation::target(&app);
         crate::annotation::activate(&mut app, canvas.clone());
-        let id = app.run("graph.pin.add", json!({"description":"Start","at":[41,23]})).unwrap()["id"].clone();
+        // Editing the description with snapping on must not reposition an off-grid pin.
+        let id = app.run("graph.pin.add", json!({"description":"Start","at":[41,23],"snapToGrid":false})).unwrap()["id"].clone();
         app.run("graph.annotation.select", json!({})).unwrap();
         let select = json!({"kind":"pin","id":id});
         app.run("graph.annotation.select", select.clone()).unwrap();

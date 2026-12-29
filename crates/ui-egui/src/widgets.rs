@@ -178,9 +178,12 @@ pub(crate) fn install_slider_looks(looks: &mut craft_ui::contract::Looks) {
 }
 
 /// Only the thumb's ink eases. The value, position and track follow the pointer immediately.
-fn thumb_ink(env: &Env, response: &Response, base: Color32, hovered: bool, pressed: bool) -> Color32 {
+pub(crate) fn thumb_ink(env: &Env, response: &Response, base: Color32, hovered: bool, pressed: bool) -> Color32 {
     if !env.enabled || env.read_only || !response.enabled() {
         return base;
+    }
+    if hovered || pressed {
+        crate::toolbar::request_hand(&response.ctx);
     }
     let held = pressed && (!motion::enabled(env) || crate::toolbar::ButtonHeld::visible(env));
     let hover = fade(&response.ctx, env, response.id.with("thumb-hover"), hovered, Trigger::Hover);
@@ -480,6 +483,7 @@ fn check_slider_thumb(theme: craft_theme::ThemePair, mode: craft_theme::ModeChoi
     h.hover_at(bounds.center());
     h.run_steps(30);
     let lit = thumb(&h);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
     assert_ne!(rest, lit);
     if mode == craft_theme::ModeChoice::Light {
         assert_eq!(lit, Color32::WHITE, "hovered slider thumb on a light panel");
@@ -493,5 +497,6 @@ fn check_slider_thumb(theme: craft_theme::ThemePair, mode: craft_theme::ModeChoi
         intermediate |= ink != lit && ink != rest;
     }
     assert!(intermediate, "thumb snapped back to its resting ink");
+    assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
     assert_eq!(thumb(&h), rest);
 }

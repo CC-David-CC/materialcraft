@@ -13,7 +13,7 @@ use craft_theme::{Rgba, Tokens};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     ActivateOn, Bind, CollectionEvent, Gap, LeadSource, ListDrag, Pad, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    SizeLimits, Sizing,
+    SizeLimits, Sizing, Trigger,
 };
 use craft_ui::display::Divider;
 use craft_ui::docking::tree::FrameRules;
@@ -42,6 +42,7 @@ mod editor_strip;
 mod filter_rule;
 mod library_target;
 mod library_tile_face;
+pub(crate) use library_tile_face::{icon_art as asset_glyph, picture as asset_picture, template_fill};
 mod library_types;
 mod library_user_items;
 mod rule_field;
@@ -228,6 +229,9 @@ fn names_beside(icons: LibraryIcons) -> bool {
     matches!(icons, LibraryIcons::Small | LibraryIcons::Tiny)
 }
 
+const NAME_LINES: u8 = 2;
+const CAPTION: CaptionType = CaptionType::Body;
+
 /// The grid of library tiles, before its entries and events, with the picture size and captions for the chosen view.
 fn tile_grid<'a>(env: &Env, icons: LibraryIcons, labels: bool, size: egui::Vec2) -> TileGrid<'a, String> {
     // Zoom preserves fractional theme sizes and wide cells beyond the maximum thumbnail size
@@ -241,7 +245,60 @@ fn tile_grid<'a>(env: &Env, icons: LibraryIcons, labels: bool, size: egui::Vec2)
         .zoom(GridZoom::Fixed(f64::from(size.x / f32::from(base.get()))))
         .aspect(size.x / height.max(1.0));
     let grid = if graphite { grid.picture_edge(PictureEdge::Fill) } else { grid };
-    if labels && !names_beside(icons) { grid.name_lines(2).caption_type(CaptionType::Body) } else { grid.caption(CaptionPlace::None) }
+    if labels && !names_beside(icons) { grid.name_lines(NAME_LINES).caption_type(CAPTION) } else { grid.caption(CaptionPlace::None) }
+}
+
+fn asset_hover(env: &Env) -> egui::Color32 {
+    rgba_color(if crate::appearance::is_graphite(env) { crate::appearance::graphite::palette(env).asset_hover } else { env.tokens.color.state.hover })
+}
+
+/// A gallery can show a tile on its own, without the grid applying its caption and edge.
+pub(crate) fn asset_tile<'a>(name: String) -> Tile<'a> {
+    Tile::new(name).flat_thumbnail().picture_edge(PictureEdge::Fill).name_lines(NAME_LINES).caption_type(CAPTION)
+}
+
+/// Use the thumbnail's own rounded edge, without a square frame around it.
+pub(crate) fn asset_row<'a>(row: ListRow<'a>, paint: impl FnOnce(&ContentPainterCx, Rect) + 'a) -> ListRow<'a> {
+    row.thumb_inked(ThumbSize::Custom(ThumbPoints::new(LIST_ROW as u16)), move |cx, rect, _| {
+        paint(cx, rect);
+        false
+    })
+}
+
+/// Measure one large tile including its caption, excluding any space between tiles.
+pub(crate) fn large_tile(ui: &Ui) -> egui::Vec2 {
+    let env = Env::of(ui);
+    let thumbs = env.tokens.size.thumb;
+    let picture = picture_size(LibraryIcons::Large, true, thumbs.lg);
+
+    // A standalone Tile measures its caption and padding around the card-size square
+    let card = asset_tile(String::new()).measure_in(ui, craft_behavior::Proposal::Ideal);
+    card - egui::Vec2::splat(thumbs.card) + picture
+}
+
+/// The Library and the template picker share a canvas and control fades.
+/// Leave menus and navigation outside this scope for immediate feedback.
+pub(crate) fn asset_pane<R>(ui: &mut Ui, rect: Rect, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let env = Env::of(ui);
+    ui.painter().rect_filled(rect, 0, rgba_color(env.tokens.color.surface.canvas));
+    asset_feedback(ui, draw)
+}
+
+/// Home's template strip sits on the dialog surface and shares the Library's tile feedback.
+pub(crate) fn asset_feedback<R>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let env = Env::of(ui);
+    if !crate::appearance::is_graphite(&env) {
+        return draw(ui);
+    }
+
+    with_values(
+        ui,
+        |values| {
+            values.set(ListItemMotion::Control);
+            values.set(HoverTint::new(DataColor::new(asset_hover(&env))));
+        },
+        draw,
+    )
 }
 
 /// The room the library's panes need: the tree one control wide, the tiles one tile column.
@@ -337,26 +394,9 @@ fn panes(app: &mut MaterialCraftApp, ui: &mut Ui, all: &Arc<Vec<LibraryEntry>>, 
                     }
                     LibraryPane::Tiles => {
                         search_bar(app, ui, target);
-                        Stack::new().fill().show(ui, |ui, _| {
-                            if graphite {
-                                ui.painter().rect_filled(ui.max_rect(), 0, rgba_color(Env::of(ui).tokens.color.surface.canvas));
-                            }
-                            crate::docking::list_body(ui, |ui| {
-                                if !graphite {
-                                    return items(app, ui, all, target);
-                                }
-                                // Only the asset rows and tiles follow the control fades. The navigation
-                                // tree, search options and menus keep their immediate highlighting.
-                                with_values(
-                                    ui,
-                                    |values| {
-                                        values.set(ListItemMotion::Control);
-                                        values.set(HoverTint::new(DataColor::new(rgba_color(crate::appearance::graphite::palette(&env).asset_hover))));
-                                    },
-                                    |ui| items(app, ui, all, target),
-                                )
-                            })
-                        });
+                        Stack::new()
+                            .fill()
+                            .show(ui, |ui, _| asset_pane(ui, ui.max_rect(), |ui| crate::docking::list_body(ui, |ui| items(app, ui, all, target))));
                     }
                 });
             }
@@ -416,8 +456,9 @@ fn search_bar(app: &mut MaterialCraftApp, ui: &mut Ui, target: &LibraryTarget) {
                 let label = tr("More library tools");
                 let more = crate::toolbar::option_button(IconId::new("mc-overflow")).label(label).tooltip(label).popup(PopupKind::Dialog).show(ui);
                 let mut open = buttons == 1 && app.hooks.library_filter == Some(true);
-                let binding = if open { Bind::bound(&mut open) } else { Bind::kept() };
-                craft_ui::popover::Popover::new(label, binding).opened_by(&more.response).show(ui, |ui, _| {
+                let (trigger, binding) = if open { (Trigger::Manual, Bind::bound(&mut open)) } else { (Trigger::Click, Bind::kept()) };
+                let tools = craft_ui::popover::Popover::new(tr("More Library Tools"), binding).overlay(|layer| layer.opened_by(&more.response, trigger));
+                crate::appearance::dialog::popover(ui, tools).show(ui, |ui, _| {
                     Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                         if buttons == 1 {
                             filter_menu(app, ui);
@@ -654,11 +695,6 @@ impl CategoryRows {
         users("", 0, &mut rows);
         CategoryRows(rows)
     }
-
-    /// The row of `key`.
-    fn get(&self, key: &str) -> Option<&CategoryRow> {
-        self.0.iter().find(|row| row.category == key)
-    }
 }
 
 impl DisplayOrder<String> for CategoryRows {
@@ -723,8 +759,8 @@ fn category_tree(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &[LibraryEntr
     };
 
     let graphite = crate::appearance::is_graphite(&Env::of(ui));
-    let out = crate::sidebar::tree(ui, list, &rows, |category| {
-        let Some(row) = rows.get(category) else { return ListRow::new("") };
+    let out = crate::sidebar::tree(ui, list, &rows, |at| {
+        let row = &rows.0[at];
         let name = &row.label;
         let item = ListRow::new(name.clone()).icon(IconSpec::svg(tree_icon(app, &row.category))).depth(row.depth);
         let item = match row.count {
@@ -979,10 +1015,17 @@ fn entry_tooltip(target: &LibraryTarget, entry: &LibraryEntry) -> String {
     tip
 }
 
-/// Apply the events of the entries collection: selection, and the entry a double click adds.
-fn entry_events<E>(app: &mut MaterialCraftApp, events: Vec<CollectionEvent<String, E>>, rows: &EntryRows<'_>, target: &LibraryTarget) -> Option<LibraryEntry> {
+/// Tiles and list rows share hover, selection, double click and context menu actions.
+fn entry_events<E>(
+    app: &mut MaterialCraftApp,
+    ui: &mut Ui,
+    out: craft_ui::contract::CollectionResponse<String, E>,
+    rows: &EntryRows<'_>,
+    target: &LibraryTarget,
+) -> (Option<LibraryEntry>, Option<String>) {
+    crate::toolbar::collection_cursor(&out);
     let mut add = None;
-    for event in events {
+    for event in out.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(id) = keys.last() {
@@ -994,7 +1037,10 @@ fn entry_events<E>(app: &mut MaterialCraftApp, events: Vec<CollectionEvent<Strin
             _ => {}
         }
     }
-    add
+
+    let menu_key = out.menu.as_ref().map(|request| request.key.as_str());
+    let (picked, favorite) = entry_menu(app, ui, &out.response, menu_key, rows, target);
+    (add.or(picked), favorite)
 }
 
 /// The context menu of the entry the collection's request names: add it to the graph, or change its star. Both run after the pass.
@@ -1089,12 +1135,11 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
             .show_items(ui, &rows, &mut |id, _| {
                 let Some(entry) = rows.get(id) else { return ListRow::new("") };
                 let mut row = ListRow::new(entry.label.clone()).tooltip(entry_tooltip(target, entry));
-                let size = ThumbSize::Custom(ThumbPoints::new(LIST_ROW as u16));
                 let picture = pictures.of(entry);
                 if graphite {
                     let icon = entry_icon(entry);
                     let dimmed = !target.takes(entry);
-                    row = row.thumb_inked(size, move |cx, rect, _| {
+                    row = asset_row(row, move |cx, rect| {
                         match picture {
                             Some(paint) => paint(cx, rect),
                             None => library_tile_face::glyph(cx, rect, icon),
@@ -1102,9 +1147,9 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
                         if dimmed {
                             library_tile_face::dim_picture(cx, rect);
                         }
-                        false
                     });
                 } else {
+                    let size = ThumbSize::Custom(ThumbPoints::new(LIST_ROW as u16));
                     row = row.stripe(DataColor::new(rgba_color(hue(entry))), StrokeWidth::Medium);
                     row = match picture {
                         Some(paint) => row.thumb(size, paint),
@@ -1126,11 +1171,7 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
                 row
             });
 
-        let menu_key = out.menu.as_ref().map(|request| request.key.clone());
-        let picked = entry_events(app, out.events, &rows, target);
-
-        let (add, favorite) = entry_menu(app, ui, &out.response, menu_key.as_deref(), &rows, target);
-        (picked.or(add), favorite)
+        entry_events(app, ui, out, &rows, target)
     } else {
         let compact = names_beside(icons);
         let lines = if icons == LibraryIcons::Small { 2 } else { 1 };
@@ -1148,11 +1189,11 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
                     focus = item.rect;
                 }
                 let tint = (!graphite).then(|| DataColor::new(rgba_color(hue(entry))));
-                let tile = Tile::new(entry.label.clone()).tooltip(entry_tooltip(target, entry));
                 let tile = match tint {
-                    Some(color) => tile.hue(color),
-                    None => tile.flat_thumbnail(),
-                };
+                    Some(color) => Tile::new(entry.label.clone()).hue(color),
+                    None => asset_tile(entry.label.clone()),
+                }
+                .tooltip(entry_tooltip(target, entry));
                 let dimmed = !target.takes(entry);
                 let mut tile = if labels && compact {
                     // Small and Tiny draw their own captions beside the picture. Follow the
@@ -1199,7 +1240,7 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
                 }
             });
 
-        let opener = out.response.response.clone();
+        let opener = &out.response.response;
         // The grid itself receives the kit's focus ring. Indicate the item Enter will activate.
         if focus.is_positive() && opener.has_focus() {
             let stroke = egui::Stroke::new(env.tokens.stroke.focus, rgba_color(env.tokens.color.text.normal));
@@ -1210,11 +1251,8 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
                 egui::StrokeKind::Inside,
             );
         }
-        let menu_key = out.response.menu.as_ref().map(|request| request.key.clone());
-        let picked = entry_events(app, out.response.events, &rows, target);
 
-        let (add, favorite) = entry_menu(app, ui, &opener, menu_key.as_deref(), &rows, target);
-        (picked.or(add), favorite)
+        entry_events(app, ui, out.response, &rows, target)
     };
 
     if let Some(id) = favorite {
@@ -1227,7 +1265,7 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
 }
 
 /// The height of a row of the list view, as the reference's.
-const LIST_ROW: f32 = 26.0;
+pub(crate) const LIST_ROW: f32 = 26.0;
 
 /// Insert a shared graph item in the active editor and update its own selection.
 pub(crate) fn add_graph_item(app: &mut MaterialCraftApp, entry: &LibraryEntry, at: [f32; 2]) {

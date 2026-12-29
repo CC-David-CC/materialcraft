@@ -2,10 +2,12 @@
 //! nodes that feed no output.
 
 use serde_json::{Value as J, json};
+use std::collections::{HashMap, HashSet};
 
-use materialcraft_core::{FunctionGraph, Node, NodeId};
+use materialcraft_core::{FunctionGraph, Node, NodeId, Value};
 
 use crate::commands::{CommandSpec, bad, has_graph, strp};
+use crate::graph_edit::EditableGraph;
 use crate::{NodeSearch, Result, SelectionTarget, Session, cmd};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -68,7 +70,7 @@ pub(crate) fn cleanup_specs() -> Vec<CommandSpec> {
             "Remove unused nodes",
             [],
             None,
-            "{functions?: bool} removes the nodes of the open graph that feed no output node; with functions, also the function nodes that feed no function output in the graph's parameter functions; one undo step; the Console lists what was removed",
+            "{function?: FunctionGraphTarget, pattern?: owner id, functions?: bool} removes nodes outside the target's output or FX-Map root in one undo step. In a material graph, functions also cleans parameter functions. Returns {nodes, functionNodes}.",
             has_graph,
             remove_unused
         ),
@@ -109,20 +111,51 @@ pub(crate) fn node_name(node: &Node) -> String {
 }
 
 fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
-    let functions = parameters.get("functions").and_then(J::as_bool).unwrap_or(false);
-    let graph = session.graph()?;
-    if graph.function.is_some() {
-        return Err(bad("graph.removeUnused", "a function graph has no output nodes to keep"));
+    match SelectionTarget::resolve(session, parameters)? {
+        Some(SelectionTarget::Function(target)) => {
+            let function = target.current(session)?;
+            let unused = unused_function_nodes(function);
+            if !unused.is_empty() {
+                let mut edited = function.clone();
+                edited.nodes.retain(|node| !unused.contains(&node.id));
+                session.edit("Remove unused nodes", |session| {
+                    target.replace(session, edited)?;
+                    if target == crate::FunctionGraphTarget::Graph {
+                        session.selection.retain(|id| !u32::try_from(id.0).is_ok_and(|id| unused.contains(&id)));
+                    }
+                    Ok(())
+                })?;
+                session.log(format!("Removed {} unused function node(s)", unused.len()));
+            }
+            return Ok(json!({"nodes": 0, "functionNodes": unused.len()}));
+        }
+        Some(SelectionTarget::Pattern(owner)) => {
+            let pattern = SelectionTarget::pattern(session, owner)?;
+            let unused = unused_nodes(pattern, pattern.root);
+            if !unused.is_empty() {
+                let mut edited = pattern.clone();
+                edited.nodes.retain(|node| !unused.contains(&node.id));
+                session.edit("Remove unused nodes", |session| {
+                    session.graph_mut()?.node_mut(owner)?.params.insert("pattern".into(), Value::PatternGraph(Box::new(edited)));
+                    Ok(())
+                })?;
+                session.log(format!("Removed {} unused node(s) from FX-Map ({})", unused.len(), owner.0));
+            }
+            return Ok(json!({"nodes": unused.len(), "functionNodes": 0}));
+        }
+        None => {}
     }
 
+    let functions = parameters.get("functions").and_then(J::as_bool).unwrap_or(false);
+    let graph = session.graph()?;
     let outputs: Vec<NodeId> = graph.nodes.iter().filter(|node| node.def == "output").map(|node| node.id).collect();
     if outputs.is_empty() {
         return Err(bad("graph.removeUnused", "the graph has no output node, so every node would count as unused"));
     }
 
     let index = materialcraft_core::GraphIndex::new(graph);
-    let used: std::collections::HashSet<NodeId> = outputs.iter().flat_map(|output| index.upstream(*output)).chain(outputs.iter().copied()).collect();
-    let unused: std::collections::HashSet<NodeId> = graph.nodes.iter().map(|node| node.id).filter(|id| !used.contains(id)).collect();
+    let used: HashSet<NodeId> = outputs.iter().flat_map(|output| index.upstream(*output)).chain(outputs.iter().copied()).collect();
+    let unused: HashSet<NodeId> = graph.nodes.iter().map(|node| node.id).filter(|id| !used.contains(id)).collect();
     let function_nodes = if functions { graph.functions().map(unused_function_nodes).map(|ids| ids.len()).sum() } else { 0 };
     if unused.is_empty() && function_nodes == 0 {
         return Ok(json!({"nodes": 0, "functionNodes": 0}));
@@ -163,18 +196,24 @@ fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
     Ok(json!({"nodes": unused.len(), "functionNodes": function_nodes}))
 }
 
-/// The nodes of `function` its output does not read, directly or through other nodes; none for a function without
-/// an output.
-fn unused_function_nodes(function: &FunctionGraph) -> std::collections::HashSet<u32> {
-    let Some(output) = function.output else { return Default::default() };
-    let mut used = std::collections::HashSet::from([output]);
+fn unused_function_nodes(function: &FunctionGraph) -> HashSet<u32> {
+    unused_nodes(function, materialcraft_nodes::function::output_node(function).map(|node| node.id))
+}
+
+/// Follow function inputs or FX-Map children. A Set runs only if reached through an input,
+/// even when a Get elsewhere reads the same variable.
+fn unused_nodes<G: EditableGraph>(graph: &G, output: Option<u32>) -> HashSet<u32> {
+    let Some(output) = output else { return HashSet::new() };
+    let mut remaining: HashMap<_, _> = graph.nodes().iter().map(|node| (G::id(node), node)).collect();
+    if !remaining.contains_key(&output) || remaining.len() != graph.nodes().len() {
+        return HashSet::new();
+    }
+
     let mut stack = vec![output];
     while let Some(id) = stack.pop() {
-        for input in function.node(id).into_iter().flat_map(|node| node.inputs.iter().flatten()) {
-            if used.insert(*input) {
-                stack.push(*input);
-            }
+        if let Some(node) = remaining.remove(&id) {
+            stack.extend(G::links(node).iter().flatten().copied());
         }
     }
-    function.nodes.iter().map(|node| node.id).filter(|id| !used.contains(id)).collect()
+    remaining.into_keys().collect()
 }

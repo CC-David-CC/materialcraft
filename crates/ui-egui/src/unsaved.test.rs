@@ -49,6 +49,7 @@ fn quitting_asks_about_each_modified_package() {
     assert_eq!(app.session.document_id, 0, "the prompt names the first modified package and makes it active");
 
     let mut harness = prompt(app);
+    assert!(harness.query_by_label("Apply to All").is_none());
     answer(&mut harness, "Don't Save");
     let app = harness.state_mut();
     assert_eq!(app.session.pkg.name, "Second", "the prompt moves to the next modified package and makes it active");

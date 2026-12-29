@@ -34,7 +34,6 @@ command. A plain left click cancels command recording and still activates the
 control you clicked. To use the left button for a command, hold a modifier or
 another key while clicking. Mouse gestures can still use the left button alone.
 Reset Section affects only the current category. **Reference** lists wheel controls.
-**Help → Shortcuts list** also lets you edit keyboard shortcuts.
 
 ## Default coverage
 
@@ -84,9 +83,17 @@ resolves a conflicting Mac entry in the overview. Command+C stays assigned to Co
 - In the graph and 2D view, wheel to zoom or drag vertically with Alt and the right
   button. Pan with the middle button or Mod and the right
   button. A plain right click opens the context menu where available.
-- In the graph, drag nodes, hold Mod to bypass snapping, or hold Alt while moving
-  a frame to leave its contents in place. Mod+click toggles a node. Drag a selection
-  box with Mod to add or Shift to subtract.
+- In the graph, Mod+click toggles a node. Drag a selection box with Mod to add
+  or Shift to subtract. Hold Mod to bypass grid snapping when dragging nodes,
+  comments, or navigation pins, or when resizing a frame.
+- Select or move a frame using its title or the narrow strip inside its top edge.
+  Hold Alt while moving it to leave its contents in place. Drag any edge or
+  corner to resize. Escape cancels a resize. The open space inside a frame
+  supports panning and box selection just like the rest of the canvas.
+- In a material graph, selecting a node updates Properties and keeps the current
+  2D image. Double-click a node to preview its first output or click a specific
+  output pin. The view badges identify the nodes shown in Properties, the 2D
+  view and the 3D view. Different 3D maps can have different source nodes.
 - Click a graph breadcrumb to navigate within its tab. Right-click it and choose
   **Open in new tab** to create a separate view with its own breadcrumb history,
   selection and camera. The views appear side by side in the Graph panel’s title row.

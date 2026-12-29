@@ -106,6 +106,8 @@ pub(crate) fn sizes() -> &'static Arc<craft_theme::AppSizes> {
             ("typography.heading.size".into(), Number(14.0)),
             ("typography.heading.line_height".into(), Number(20.0)),
             ("size.button".into(), Number(28.0)),
+            ("size.dialog.button".into(), Number(111.0)),
+            ("size.dialog.button_height".into(), Number(26.0)),
             ("space.pad.dialog".into(), Number(12.0)),
             ("space.pad.message_x".into(), Number(12.0)),
             ("space.pad.message_y".into(), Number(12.0)),
@@ -126,14 +128,14 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
     let fill = accent.fill;
     let on_accent = level.on_accent();
     if level.mode() == Mode::Light {
-        // The same status ink can appear on a panel or its darker section band.
+        // A single ink must also read on the darkest neutral row while it is pressed.
         for (role, ink) in [
             (StatusGoodText, Rgba::rgb(0x19, 0x5a, 0x40)),
             (StatusWarnText, Rgba::rgb(0x73, 0x48, 0x0e)),
             (StatusBadText, Rgba::rgb(0x94, 0x2c, 0x38)),
             (StatusInfoText, Rgba::rgb(0x23, 0x4d, 0x80)),
         ] {
-            pins.colors.insert(role, craft_theme::ensure_contrast(ink, raised, craft_theme::text_contrast_min(Contrast::Standard)));
+            pins.colors.insert(role, craft_theme::ensure_contrast(ink, pressed, craft_theme::text_contrast_min(Contrast::Standard)));
         }
     }
     pins.colors.extend([
@@ -160,8 +162,6 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
         (LineFrame, window),
         (LineGrip, muted),
         (LineMark, muted),
-        (BevelLight, pressed),
-        (BevelMidlight, panel),
         (TextNormal, text),
         (OverlayCaret, text),
         (TextMuted, muted),

@@ -46,11 +46,11 @@ mod preview_cache_settings;
 #[path = "preview_disk_cache.rs"]
 mod preview_disk_cache;
 
-/// The key of a node output's picture: the cook hash and the output port.
+/// Keep a node's previous picture available while the store renders its next revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeThumb {
-    /// The cook result's key.
-    pub cook: u64,
+    /// The authored node and its definition, scoped to its document and graph.
+    pub node: egui::Id,
     /// The output port.
     pub port: usize,
 }
@@ -204,11 +204,11 @@ impl Thumbs {
         Thumbnails::in_context(ctx, NODE_THUMB_STORE, options)
     }
 
-    pub(crate) fn node_face<'a, T>(&self, ctx: &egui::Context, store: &Thumbnails<NodeThumb>, key: &NodeThumb, image: &'a T) -> TextureState
+    pub(crate) fn node_face<'a, T>(&self, ctx: &egui::Context, store: &Thumbnails<NodeThumb>, key: &NodeThumb, face: NodeFace<'a, T>) -> TextureState
     where
         NodeFace<'a, T>: ThumbSource<NodeThumb>,
     {
-        let state = NodeFace { image }.state(ctx, store, key);
+        let state = face.state(ctx, store, key);
         if matches!(state, TextureState::Loading { .. }) {
             self.last_pending_face.set(Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)));
         }
@@ -224,7 +224,7 @@ impl Thumbs {
             _ => {
                 // Service the loader using a port index that no output can have
                 let loader = craft_ui::primitives::TextureLoader::in_context(ctx, NODE_THUMB_STORE, Default::default());
-                let _ = loader.ask(ctx, &NodeThumb { cook: 0, port: usize::MAX }, Revision::new(0), Priority::VISIBLE);
+                let _ = loader.ask(ctx, &NodeThumb { node: egui::Id::NULL, port: usize::MAX }, Revision::new(0), Priority::VISIBLE);
                 self.last_pending_face.set(None);
             }
         }
@@ -276,10 +276,9 @@ impl Thumbs {
         Thumbnails::in_context(ctx, "materialcraft-bundled-templates", options)
     }
 
-    /// Paint straight onto the selectable card so a cutout material never
-    /// inherits the thumbnail library's opaque cell and border.
-    pub(crate) fn paint_template(&self, ui: &egui::Ui, picture: egui::Rect, id: &str) -> bool {
-        let ctx = ui.ctx();
+    /// Use the Library's image treatment for rendered and bundled template previews.
+    pub(crate) fn paint_template(&self, cx: &craft_ui::primitives::ContentPainterCx, picture: egui::Rect, id: &str) -> bool {
+        let ctx = cx.painter.ctx();
         let key = ThumbKey::Template(id.to_owned());
         let (store, request) = if template_preview::bundled(id).is_some() {
             (self.bundled_templates(ctx), ThumbRequest::exact(template_preview::PREVIEW_SIDE as f32, 1.0))
@@ -288,16 +287,17 @@ impl Thumbs {
         };
         let state = store.state(ctx, &TemplateSource, &key, &request, Priority::VISIBLE);
         if let Some(image) = state.shown() {
-            let size = image.size_vec2();
-            let scale = (picture.width() / size.x).min(picture.height() / size.y);
-            ui.painter().image(image.id, egui::Rect::from_center_size(picture.center(), size * scale), image.uv(), egui::Color32::WHITE);
+            crate::library::asset_picture(cx, picture, image, None);
             true
         } else {
-            ui.painter().add(egui::Shape::circle_stroke(picture.center(), picture.width() * 0.4, ui.visuals().widgets.inactive.bg_stroke));
+            let tokens = cx.style_cx().tokens;
+            let edge = egui::Stroke::new(tokens.stroke.thin, craft_ui::style::rgba_color(tokens.color.line.control_edge));
+            cx.painter.circle_stroke(picture.center(), picture.width() * 0.4, edge);
             false
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn template_source(&self) -> template_preview::TemplatePreview {
         template_preview::TemplatePreview {
             #[cfg(not(target_arch = "wasm32"))]
@@ -437,7 +437,7 @@ mod tests {
         let store = Thumbnails::in_context(&ctx, NODE_THUMB_STORE, ThumbnailOptions::new().lanes(0));
         let image = Image::filled(512, 512, Kind::Gray, [0.5; 4]);
         let weak = Arc::downgrade(image.shared_data());
-        let key = NodeThumb { cook: 17, port: 0 };
+        let key = NodeThumb { node: egui::Id::unique("node"), port: 0 };
         let assert_no_thumbnail_updates = |mut frame: egui::FullOutput| {
             // These headless frames have no painter to take the font atlas update
             frame.textures_delta.set.remove(&egui::TextureId::default());
@@ -445,7 +445,8 @@ mod tests {
         };
 
         assert_no_thumbnail_updates(ctx.run_ui(Default::default(), |ui| {
-            assert!(matches!(thumbs.node_face(ui.ctx(), &store, &key, &image), TextureState::Loading { .. }));
+            let face = NodeFace { image: &image, cook: 17 };
+            assert!(matches!(thumbs.node_face(ui.ctx(), &store, &key, face), TextureState::Loading { .. }));
             thumbs.finish_node_frame(ui.ctx());
         }));
         drop(image);
@@ -489,12 +490,12 @@ mod tests {
 
     #[test]
     fn fresh_large_faces_use_the_queue_and_keep_fine_detail_at_the_normal_cap() {
-        let key = NodeThumb { cook: 1, port: 0 };
+        let key = NodeThumb { node: egui::Id::unique("node"), port: 0 };
         let request = ThumbRequest::for_cell(96.0, 1.0);
         for phase in [0, 10] {
             let image = Image::gray(2048, 2048, |x, _| f32::from(u8::from(x % 64 == phase)));
             let queued = || {
-                let ThumbRender::Later(job) = (NodeFace { image: &image }).render(&key, &request) else {
+                let ThumbRender::Later(job) = (NodeFace { image: &image, cook: 1 }).render(&key, &request) else {
                     panic!("the graph frame must only enqueue the full reduction");
                 };
                 job
@@ -508,7 +509,7 @@ mod tests {
         }
 
         let strip = Image::gray(4096, 2, |_, y| y as f32);
-        let face = NodeFace { image: &strip };
+        let face = NodeFace { image: &strip, cook: 1 };
         let ThumbRender::Later(job) = face.render(&key, &ThumbRequest::for_cell(4096.0, 1.0)) else { panic!("missing reduction") };
         let LoadedPicture::Image(picture) = job(&Cancel::new()).unwrap() else { panic!("missing strip") };
         assert_eq!(picture.size, [NODE_FACE_SIDE as usize, 2]);

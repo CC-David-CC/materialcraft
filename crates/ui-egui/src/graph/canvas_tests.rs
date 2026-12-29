@@ -55,7 +55,7 @@ fn a_reference_with_many_outputs_keeps_distinct_labels_and_room_when_stacked() {
 }
 
 #[test]
-fn clicking_a_node_shows_it_in_the_2d_view() {
+fn selection_and_dragging_keep_the_2d_view_on_its_chosen_source() {
     let (mut f, [noise, checker, split]) = three_nodes();
     // Shown explicitly first (a double-click, an output port or "View in 2D view")
     f.app.run("view.2d", json!({"node": noise.0}));
@@ -63,18 +63,18 @@ fn clicking_a_node_shows_it_in_the_2d_view() {
     let at = f.center(checker);
     f.click(at, egui::Modifiers::NONE);
     assert_eq!(f.app.session.selection, vec![checker]);
-    assert_eq!(f.app.session.view2d.node, Some(checker));
-    assert_eq!(f.shown(), Some(checker));
-    // And back
+    assert_eq!(f.app.session.view2d.node, Some(noise));
+    assert_eq!(f.shown(), Some(noise));
+    // Selecting the displayed node again also leaves the image alone.
     let at = f.center(noise);
     f.click(at, egui::Modifiers::NONE);
     assert_eq!(f.app.session.view2d.node, Some(noise));
     assert_eq!(f.shown(), Some(noise));
-    // The platform command modifier adds a node to the selection and shows it too
+    // The platform command modifier changes only the selection
     let at = f.center(checker);
     f.click(at, egui::Modifiers::COMMAND);
     assert_eq!(f.app.session.selection, vec![noise, checker]);
-    assert_eq!(f.shown(), Some(checker));
+    assert_eq!(f.shown(), Some(noise));
     f.app.session.selection = vec![noise, checker];
     f.app.run("view.2d", json!({"node": checker.0}));
     f.click(f.center(noise), egui::Modifiers::COMMAND);
@@ -108,6 +108,23 @@ fn clicking_a_node_shows_it_in_the_2d_view() {
     f.app.run("view.2d", json!({"node": split.0, "port": 2}));
     f.click(f.center(split), egui::Modifiers::NONE);
     assert_eq!((f.app.session.view2d.node, f.app.session.view2d.port), (Some(split), 2));
+    f.click(f.center(noise), egui::Modifiers::NONE);
+    assert_eq!(crate::view2d::active_target(&f.app), Some((split, 2)));
+    f.click(f.center(checker), egui::Modifiers::ALT);
+    assert_eq!(f.shown(), Some(checker));
+}
+
+#[test]
+fn selection_preserves_the_initial_2d_image_before_an_explicit_preview() {
+    let (mut f, [first, second, ..]) = three_nodes();
+    f.app.run("graph.select", json!({"ids":[first]})).unwrap();
+    f.run(Vec::new(), egui::Modifiers::NONE);
+    assert_eq!(f.shown(), Some(first));
+    f.click(f.center(second), egui::Modifiers::NONE);
+    assert_eq!(f.app.session.selection, [second]);
+    assert_eq!(f.shown(), Some(first));
+    f.app.run("graph.select", json!({"ids":[]})).unwrap();
+    assert_eq!(crate::view2d::active_target(&f.app), Some((first, 0)));
 }
 
 #[test]

@@ -26,7 +26,6 @@ struct PortLabel {
     tone: DataColor,
     label: String,
     mark: InputMark,
-    dot: bool,
     text_size: f32,
     direct_port: Option<PortDirection>,
     radius: f32,
@@ -92,7 +91,6 @@ impl PortHover {
             tone: kind.port_tone(index, &cx)?,
             label,
             mark,
-            dot,
             text_size,
             radius: reach * zoom,
             direct_port: Some(kind.port_direction(index)),
@@ -148,7 +146,6 @@ impl PortHover {
                     tone: kind.port_tone(index, cx)?,
                     label: kind.port_name(index),
                     mark: InputMark::default(),
-                    dot: false,
                     text_size,
                     radius,
                     direct_port: None,
@@ -205,13 +202,6 @@ impl PortLabel {
         let ink = if self.direct_port.is_some() { cx.ink_on(DataColor::new(fill)).egui() } else { rgba_color(cx.tokens.color.text.muted) };
         let radius = self.radius;
         let inner = radius * 0.75;
-        if self.dot {
-            painter.circle_filled(self.center, radius, fill);
-            if self.mark.primary {
-                painter.circle_filled(self.center, radius * 0.25, rgba_color(colors.port_primary));
-            }
-            return;
-        }
         let mut plate = Rect::from_center_size(self.center, Vec2::splat(2.0 * radius));
         let label = if self.label.is_empty() {
             None

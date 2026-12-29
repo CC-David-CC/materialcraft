@@ -133,6 +133,8 @@ mod tests {
             ui.recent = vec!["/a.sbs".into(), "/b.sbs".into()];
             ui.library_expanded.insert("Filters".into());
             ui.library_favorites.push("blur".into());
+            ui.new_graph_list = true;
+            ui.new_graph_grouping = Some(crate::state::TemplateGrouping::Directory);
             ui.preferences_page = "library".into();
             ui.dock.toggle(crate::docking::Panel::Explorer);
         });

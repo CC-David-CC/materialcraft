@@ -100,6 +100,24 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Label new graph ports independently of the identifiers used by wires and exports.
+/// All input types share one sequence. A rename or deletion frees the old label.
+pub(crate) fn default_port_label(graph: &materialcraft_core::Graph, definition: &str) -> String {
+    let base = match definition {
+        "input_color" | "input_grayscale" | "input_value" => "Input",
+        "output" => "Output",
+        _ => return String::new(),
+    };
+    let used: std::collections::HashSet<_> = graph.nodes.iter().filter(|node| node.is_graph_port()).map(|node| node.label.as_str()).collect();
+    let mut label = base.to_owned();
+    let mut index = 1_usize;
+    while used.contains(label.as_str()) {
+        label = format!("{base} {index}");
+        index += 1;
+    }
+    label
+}
+
 fn add(session: &mut Session, parameters: &J) -> Result<J> {
     if session.graph()?.function.is_some() {
         return Err(bad("graph.node.add", "use function operations in a Function Graph"));
@@ -139,10 +157,11 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
         source.map_or([0.0, 0.0], |node| [node.pos[0] + 150.0, node.pos[1]])
     });
     let position = snap_position(position, session.snap_grid(boolp(parameters, "snapToGrid").unwrap_or(false)));
-    let label = strp(parameters, "label").unwrap_or("").to_string();
+    let label = strp(parameters, "label");
 
     session.edit("Add node", |session| {
         let graph = session.graph_mut()?;
+        let label = label.map_or_else(|| default_port_label(graph, &definition), str::to_owned);
         let id = graph.add_node(&definition, position);
         let node = graph.node_mut(id)?;
         node.label = label;

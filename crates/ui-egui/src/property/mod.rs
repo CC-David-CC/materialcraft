@@ -8,7 +8,7 @@ mod graph_attributes;
 mod graph_declaration;
 mod input;
 mod instance;
-pub(crate) use input::install_button_choices;
+pub(crate) use input::{button_choices, install_button_choices};
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
@@ -40,12 +40,11 @@ pub(crate) use owner_properties::{OwnerProperties, display_value};
 pub(crate) use parameter_control::expose;
 pub(crate) use pinned_properties::{PinnedProperties, is_pinned, toggle_pin};
 pub(crate) use section::{
-    add_action, add_control, enabled_fields, number_events, picker, picker_field, plain_page, remove_action, section, section_closed, show_slider,
-    slider_events, slider_underline, with_controls,
+    action_button, add_action, add_control, enabled_fields, number_events, picker, picker_field, plain_page, remove_action, section, section_closed,
+    show_slider, slider_events, slider_underline, with_choice_style, with_controls,
 };
 
 use crate::{MaterialCraftApp, graph::editor_target::EditorTarget, i18n::tr};
-use craft_ui::buttons::{ActiveLook, TextToggleLook};
 use craft_ui::contract::{LabelScheme, Props as _, Show as _, ShowContainer as _};
 use craft_ui::runtime::env::with_env;
 use craft_ui::sections::Panel;
@@ -174,7 +173,6 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             scope.values.set(NumberLook::Plain);
             if graphite {
                 scope.values.set(TrackFill::Accent);
-                scope.values.set(TextToggleLook::new(ActiveLook::Solid).filled());
             }
         },
         |ui| {
@@ -375,3 +373,15 @@ fn draw_node(view: &mut NodeInspector<'_>, ui: &mut Ui) {
 
 /// A Properties field fills the row and its trailing action takes its measured width.
 pub(super) const FIELD_AND_ACTION: &[craft_behavior::ColumnWidth] = &[craft_behavior::ColumnWidth::fill(1.0), craft_behavior::ColumnWidth::Content];
+
+/// Reserve the themed dial width beside the sliders and let the grid stack on narrow panels.
+pub(crate) fn dial_and_sliders(ui: &egui::Ui) -> craft_ui::layout_components::Grid {
+    use craft_behavior::{ColumnWidth, Proposal};
+    use craft_ui::{
+        contract::{Bind, Show as _},
+        value_drag::AngleDial,
+    };
+    let side = AngleDial::new(Bind::given(0.0)).measure_in(ui, Proposal::Ideal).x;
+    let track = craft_ui::runtime::env::Env::of(ui).tokens.size.length.track;
+    craft_ui::layout_components::Grid::of_columns(vec![ColumnWidth::Fixed(side), ColumnWidth::fill_at_least(1.0, track)])
+}

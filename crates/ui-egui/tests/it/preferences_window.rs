@@ -60,6 +60,37 @@ fn click(harness: &mut Harness<'static, MaterialCraftApp>, role: Role, label: &s
     harness.run_steps(4);
 }
 
+/// Enter on the initial suggestion switches to the full results panel while Preferences stays open.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn inspect_preferences_search_overlays() {
+    let Some(dir) = std::env::var_os("MC_SNAPSHOT_DIR").map(std::path::PathBuf::from) else { return };
+    if std::env::var("MC_DIALOG_REVIEW").as_deref() != Ok("1") {
+        return;
+    }
+    let capture = |h: &mut Harness<'static, MaterialCraftApp>, name: &str| {
+        super::spacing::record(h, &dir, name);
+        std::fs::write(dir.join(format!("{name}-accessibility.txt")), format!("{:#?}", h.root())).unwrap();
+        h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+    };
+    let mut h = Harness::builder().with_size(vec2(1360.0, 900.0)).with_pixels_per_point(1.0).with_render_cursor(false).wgpu().build_eframe(|cc| {
+        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
+        app()
+    });
+    h.run_steps(6);
+    open(&mut h);
+    click(&mut h, Role::TextInput, "Search settings");
+    h.hover_at(egui::Pos2::ZERO);
+    h.event(Event::Text("CPU".into()));
+    h.run_steps(5);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "CPU - see all results").rect().is_positive());
+    capture(&mut h, "dialog-preferences-search-suggestions");
+    h.key_press(Key::Enter);
+    h.run_steps(5);
+    assert!(h.get_by_role_and_label(Role::List, "Results for \"CPU\"").rect().is_positive());
+    capture(&mut h, "dialog-preferences-search-results");
+}
+
 /// Types `text` over the number field named `label` and commits it by moving the focus on with Tab (Enter would also
 /// press the window's default button).
 fn type_number(harness: &mut Harness<'static, MaterialCraftApp>, label: &str, text: &str) {
@@ -396,20 +427,22 @@ fn application_shortcuts_apply_cancel_persist_and_reset() {
 }
 
 #[test]
-fn a_legacy_plugin_manager_binding_does_not_return_to_shortcuts() {
+fn legacy_bindings_for_removed_actions_do_not_return_to_shortcuts() {
     let pointer = serde_json::json!({"button": "Middle", "key": null, "mods": {"cmd": false, "ctrl": false, "alt": true, "shift": false}});
     let saved = serde_json::json!({
-        "windows": {"preferences": true, "pluginManager": true},
+        "windows": {"preferences": true, "pluginManager": true, "shortcuts": true},
         "preferencesPage": "shortcuts",
-        "prefs": {"invertZoom": true, "pointerShortcuts": {"ui.pluginManager": [pointer], "ui.newGraph": [pointer]}},
-        "shortcutOverrides": {"ui.pluginManager": ["Cmd+Shift+K"], "ui.newGraph": ["Cmd+Shift+J"]}
+        "prefs": {"invertZoom": true, "pointerShortcuts": {"ui.pluginManager": [pointer], "ui.help.shortcuts": [pointer], "ui.newGraph": [pointer]}},
+        "shortcutOverrides": {"ui.pluginManager": ["Cmd+Shift+K"], "ui.help.shortcuts": ["Cmd+Shift+L"], "ui.newGraph": ["Cmd+Shift+J"]}
     });
     let app = MaterialCraftApp::headless(materialcraft_engine::new_session(), serde_json::from_value(saved).unwrap());
     let restored = serde_json::to_value(&app.ui).unwrap();
     assert!(app.ui.prefs.invert_zoom);
     assert!(restored["windows"].get("pluginManager").is_none());
+    assert!(restored["windows"].get("shortcuts").is_none());
     for bindings in [&restored["shortcutOverrides"], &restored["prefs"]["pointerShortcuts"]] {
         assert!(bindings.get("ui.pluginManager").is_none());
+        assert!(bindings.get("ui.help.shortcuts").is_none());
         assert!(bindings.get("ui.newGraph").is_some());
     }
 

@@ -2,7 +2,7 @@
 //! actions keep their positions as sections expand or filters change.
 mod gallery;
 
-use crate::{MaterialCraftApp, UiState, app_icons::link_toggle, i18n::tr, toolbar::dropdown::Picker as _};
+use crate::{MaterialCraftApp, UiState, app_icons::link_toggle, appearance::dialog, i18n::tr, state::TemplateGrouping, toolbar::dropdown::Picker as _};
 use craft_ui::{
     buttons::Button,
     contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing},
@@ -33,7 +33,7 @@ pub(crate) struct NewGraph {
     category: Option<String>,
     source: Option<&'static str>,
     list: bool,
-    grouping: Option<&'static str>,
+    grouping: Option<TemplateGrouping>,
 }
 
 const MIN_SIDE: u32 = 16;
@@ -149,8 +149,8 @@ pub(crate) fn open_with(app: &mut MaterialCraftApp, card: &Starter) {
         package: None,
         category: None,
         source: None,
-        list: false,
-        grouping: None,
+        list: old.list,
+        grouping: old.grouping,
     };
     draft.choose(&card.into());
     app.ui.new_graph_before = Some(old);
@@ -170,15 +170,17 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
 
     let mut open = true;
     let (size, minimum) = if !function {
-        (vec2(984.0, 671.0), vec2(480.0, 360.0))
+        // Four large Library tiles beside the form at the default scale
+        (vec2(774.0, 671.0), vec2(480.0, 360.0))
     } else if cards.len() > 1 {
         (vec2(380.0, 355.0), vec2(280.0, 340.0))
     } else {
         (vec2(380.0, 286.0), vec2(280.0, 278.0))
     };
-    let room = ui.ctx().content_rect().shrink(Env::of(ui).tokens.space.pad.regular).size();
-    let title = if function { "New function graph" } else { "New graph" };
-    let shown = Dialog::new(tr(title))
+    let room = dialog::room(ui);
+    let title =
+        if function { crate::i18n::dialog_title("New Function Graph", "New function graph") } else { crate::i18n::dialog_title("New Graph", "New graph") };
+    let shown = Dialog::new(title)
         .id_salt(("project-creation", function))
         .opened(Bind::bound(&mut open))
         .resizable(true)
@@ -190,18 +192,23 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             if craft_ui::runtime::measure::active(ui.ctx()) || ui.is_sizing_pass() {
                 return (false, false);
             }
-            let tokens = &Env::of(ui).tokens;
-            let pad = tokens.space.pad.regular;
-            let inset = if body.width() < 580.0 { pad } else { pad + tokens.space.gap.section };
-            let width = if function { body.width() - 2.0 * inset } else { 285.0_f32.min(body.width() * 0.42) };
-            let right = Rect::from_min_max(pos2(body.right() - width - inset, body.top() + pad), body.max - vec2(inset, pad));
-            let (activated, details) = if function {
-                (false, None)
+
+            let env = Env::of(ui);
+            let pane = dialog::pane(&env, body);
+            let outer = env.tokens.space.pad.regular;
+            // The shell already contributes its margin at the window edge. Only
+            // the internal divider needs the full inset on a wide split.
+            let split = if body.width() < 580.0 { outer } else { outer + env.tokens.space.pad.dialog };
+            let width = 285.0_f32.min(body.width() * 0.42);
+            let start = if function { body.left() + outer } else { body.right() - width - split };
+            let right = pane.with_min_x(start).with_max_x(body.right() - outer);
+            let activated = if function {
+                false
             } else {
-                let left = Rect::from_min_max(body.min + vec2(inset, pad), pos2(right.left() - 2.0 * inset, body.bottom() - pad));
+                let left = dialog::rail(&env, body, right.left() - split, false);
                 gallery::show(app, ui, left, &mut draft, &cards)
             };
-            let (create, cancel) = form(app, ui, right, &mut draft, &cards, details);
+            let (create, cancel) = form(app, ui, right, &mut draft, &cards);
             (activated || create, cancel)
         });
 
@@ -209,7 +216,8 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     if !open || cancel {
         open = false;
         if let Some(before) = app.ui.new_graph_before.take() {
-            before.store(&mut app.ui);
+            // Cancel discards graph edits but keeps the chosen gallery view
+            NewGraph { list: draft.list, grouping: draft.grouping, ..before }.store(&mut app.ui);
         }
     } else {
         if create && draft.create(app, &cards) {
@@ -221,14 +229,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     app.ui.windows.new_graph = open;
 }
 
-fn form(
-    app: &mut MaterialCraftApp,
-    ui: &mut Ui,
-    rect: Rect,
-    draft: &mut NewGraph,
-    cards: &[CatalogEntry],
-    details: Option<gallery::Details<'_>>,
-) -> (bool, bool) {
+fn form(app: &mut MaterialCraftApp, ui: &mut Ui, rect: Rect, draft: &mut NewGraph, cards: &[CatalogEntry]) -> (bool, bool) {
     let tokens = &Env::of(ui).tokens;
     let control = tokens.size.control.sm.max(19.0);
     let rows = if draft.kind == GraphKind::Function && cards.len() == 1 { 3.0 } else { 4.0 };
@@ -237,16 +238,6 @@ fn form(
     let field = |row: usize| slot(row).translate(vec2(0.0, control + tokens.space.gap.section));
 
     Text::new(tr("Graph name")).role(TypeRole::BodyStrong).show_at(ui, slot(0));
-    gallery::show_help(ui, slot(0), app, details, |ui| {
-        Text::new(tr("Leave the name empty to generate one. A name already used in the package gets a number.")).show(ui);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if craft_ui::buttons::Button::new(tr("Learn more")).show(ui).clicked()
-                && let Some(url) = crate::help_links::url("ui.help.docs")
-            {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-            }
-        });
-    });
     let field_name = TextField::new(tr("Graph name"), Bind::bound(&mut draft.name)).sizing(Sizing::FillWidth).select_on_focus().submits().show_at(ui, field(0));
     if app.ui.new_graph_initial_focus {
         field_name.response.request_focus();
@@ -287,7 +278,7 @@ fn form(
     let issue = draft.problem(app, cards);
     // Keeping the buttons in this column leaves the gallery its full height.
     let gap = tokens.space.gap.section;
-    let button = vec2(111.0_f32.min((rect.width() - gap) / 2.0), 26.0_f32.max(control));
+    let button = vec2(tokens.size.dialog.button.min((rect.width() - gap) / 2.0), tokens.size.dialog.button_height.max(control));
     let cancel = Rect::from_min_size(rect.max - button, button);
     let create = cancel.translate(vec2(-gap - button.x, 0.0));
     if let Some(problem) = issue {

@@ -131,7 +131,7 @@ impl NodeKind<()> for FxMapKind {
 
     fn paint_body(&self, draw: &Draw<'_>, rect: Rect, cx: &StyleCx<'_>) {
         let Some(icon) = symbol(self.kind) else {
-            crate::graph::paint_dot(draw, rect, &self.face, cx);
+            crate::graph::paint_dot(draw, rect, &self.face, cx, self);
             if self.root {
                 let star = Rect::from_center_size(rect.center(), Vec2::splat(STAR_SIZE));
                 draw.data_icon(star, &IconSpec::svg(IconId::new("star_filled")), data(Self::colors(cx).fx_root()));
@@ -169,7 +169,7 @@ impl NodeKind<()> for FxMapKind {
     fn port_tone(&self, _port: usize, cx: &StyleCx<'_>) -> Option<DataColor> {
         let colors = Self::colors(cx);
         let tone = colors.fx_port();
-        Some(data(if self.kind == PatternNodeKind::Dot { self.face.dot_port(&colors, tone) } else { tone }))
+        Some(data(tone))
     }
 
     fn header(&self, cx: &StyleCx<'_>) -> Option<NodeHeader> {

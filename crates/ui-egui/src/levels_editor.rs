@@ -218,7 +218,7 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui, n: &Node) {
 
     // Either driven endpoint prevents an atomic swap
     let driven = ["out_low", "out_high"].iter().any(|id| n.bindings.contains_key(*id) || n.functions.contains_key(*id));
-    let invert = ui.add_enabled_ui(!driven, |ui| craft_ui::buttons::Button::new(tr("Invert output")).show(ui).clicked()).inner;
+    let invert = ui.add_enabled_ui(!driven, |ui| crate::properties::action_button(ui, tr("Invert output")).show(ui).clicked()).inner;
     if invert {
         app.run("graph.node.levels.invert", json!({"id": n.id.0}));
     }
@@ -226,7 +226,7 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui, n: &Node) {
     // Fitting requires an image and two undriven input ends
     let input_driven = ["in_low", "in_high"].iter().any(|id| n.bindings.contains_key(*id) || n.functions.contains_key(*id));
     let connected = app.session.graph().ok().and_then(|graph| graph.input_of(n.id, "input")).is_some();
-    let auto = ui.add_enabled_ui(connected && !input_driven, |ui| craft_ui::buttons::Button::new(tr("Auto level")).show(ui).clicked()).inner;
+    let auto = ui.add_enabled_ui(connected && !input_driven, |ui| crate::properties::action_button(ui, tr("Auto level")).show(ui).clicked()).inner;
     if auto {
         app.run("graph.node.levels.auto", json!({"id": n.id.0}));
     }

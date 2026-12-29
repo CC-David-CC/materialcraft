@@ -1,15 +1,16 @@
 //! The app's dialogs and windows (drawn by [`show`]), the Console and History panels and the History footer, and the
 //! file actions behind the File menu
 
+mod about;
+
 use craft_host::PickRequest;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{BarItem, BarItems, ItemDisplay};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::Show as _;
 use craft_ui::contract::{Pad, Scroll, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::EventLevel;
-use craft_ui::patterns::form_dialogs::{AboutDialog, AboutInfo, AboutLink};
 use craft_ui::patterns::panels::{HistoryEvent, HistoryKey, HistoryPanel, HistoryRow};
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -21,7 +22,7 @@ use crate::MaterialCraftApp;
 use crate::i18n::tr;
 
 /// Draws every open dialog and window of the main window, in a fixed order: New graph, Export, Preferences, About,
-/// Shortcuts, Home, the unsaved-changes prompt, Expose parameter, then the browser's Save package
+/// Home, the unsaved-changes prompt, Expose parameter, then the browser's Save package
 /// dialog or the update dialogs
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     crate::view3d::property_colors::windows(app, ui);
@@ -38,14 +39,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
 
     if app.ui.windows.about {
-        about(app, ui);
-    }
-
-    if app.ui.windows.shortcuts {
-        crate::shortcuts_list::show(app, ui);
-    } else {
-        // Closing through ui.set also discards an uncommitted edit
-        app.shortcuts = None;
+        about::show(app, ui);
     }
 
     if app.ui.windows.home {
@@ -60,42 +54,6 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     crate::web_files::save_dialog(app, ui);
     #[cfg(not(target_arch = "wasm32"))]
     crate::updates_ui::show(app, ui);
-}
-
-/// Help ▸ About: the version, app links, and contributor and model credits.
-/// Nightly builds also show the build commit and a link to report problems.
-fn about(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    let identity = crate::os_window::identity();
-    let nightly = identity == crate::os_window::LaunchIdentity::NightlyV1;
-    let version = if nightly {
-        // Use the recorded commit so the version matches the update feed
-        let commit = if app.build_commit.is_empty() { tr("unavailable") } else { app.build_commit.as_str() };
-        format!("{} ({commit})", app.build_version)
-    } else {
-        app.build_version.clone()
-    };
-
-    let mut links = vec![
-        AboutLink::new("getartcraft.com/apps/materialcraft", "https://getartcraft.com/apps/materialcraft"),
-        AboutLink::new("discord.gg/artcraft", "https://discord.gg/artcraft"),
-    ];
-    if nightly {
-        // Opening the issue form leaves diagnostics and documents local
-        links.push(AboutLink::new(tr("Report a problem"), "https://github.com/storytold/materialcraft/issues/new"));
-    }
-
-    let blurb =
-        format!("{} {}", tr("Node-based procedural materials, built in pure Rust."), tr("An open-source Crafting App by the ArtCraft team and community."));
-    let info = AboutInfo::new(crate::os_window::name_for(identity), blurb, version).links(links).built_with("MIT OR Apache-2.0");
-
-    let mut open = true;
-    let shown = AboutDialog::new(&info, crate::credits_data::embedded()).opened(Bind::bound(&mut open)).show(ui);
-
-    if let Some(url) = shown.link {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-    }
-
-    app.ui.windows.about = open;
 }
 
 /// The Console panel: the session's log, oldest first, warnings in the warning tone, then each node failure in the

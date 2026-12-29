@@ -11,6 +11,8 @@ use super::{NodeThumb, node_thumbnail};
 pub struct NodeFace<'a, T = Image> {
     /// The cooked output.
     pub image: &'a T,
+    /// The cook hash changes when this output's pixels change.
+    pub cook: u64,
 }
 
 impl<T> NodeFace<'_, T>
@@ -23,9 +25,8 @@ where
 }
 
 impl ThumbSource<NodeThumb> for NodeFace<'_> {
-    // The key is the cook hash of the pixels, so one key never changes picture
     fn revision(&self, _key: &NodeThumb, _request: &ThumbRequest) -> Revision {
-        Revision::new(0)
+        Revision::new(self.cook)
     }
 
     fn render(&self, _key: &NodeThumb, request: &ThumbRequest) -> ThumbRender {
@@ -44,12 +45,12 @@ impl ThumbSource<NodeThumb> for NodeFace<'_> {
 
 impl ThumbSource<NodeThumb> for NodeFace<'_, NodeOutput> {
     fn revision(&self, _key: &NodeThumb, _request: &ThumbRequest) -> Revision {
-        Revision::new(0)
+        Revision::new(self.cook)
     }
 
     fn render(&self, key: &NodeThumb, request: &ThumbRequest) -> ThumbRender {
         let NodeOutput::Device(output) = self.image else {
-            return self.image.ready_image().map_or(ThumbRender::Blank, |image| NodeFace { image }.render(key, request));
+            return self.image.ready_image().map_or(ThumbRender::Blank, |image| NodeFace { image, cook: self.cook }.render(key, request));
         };
 
         let output = Arc::clone(output);

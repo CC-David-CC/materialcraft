@@ -19,7 +19,6 @@ pub use material_export_settings::MaterialExportSettings;
 pub use texture_depth::TextureDepth;
 
 use crate::toolbar::dropdown::Picker as _;
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
@@ -28,23 +27,19 @@ use std::sync::{
 };
 
 use crate::app_icons::link_toggle;
-use craft_behavior::{SelectionChange, keyed};
+use crate::appearance::dialog::field_group as options;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{
-    Bind, CollectionEvent, Entry, Gap, InspectorLabelColumn, LabelScheme, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    clicked, overlay::OverlayFit,
-};
+use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing, clicked, overlay::OverlayFit};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Elide, Shade, Text};
-use craft_ui::form::{Field, FieldGroup};
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::form::Field;
+use craft_ui::layout_components::Row;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_ui::patterns::form_dialogs::{BrowseLook, PathRow};
 use craft_ui::pickers::{ComboBox, Select};
-use craft_ui::runtime::env::{Env, with_values};
+use craft_ui::runtime::env::Env;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::TypeRole;
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
 use egui::Ui;
 use materialcraft_engine::core::Graph;
 use serde_json::{Value, json};
@@ -58,24 +53,18 @@ const SIZES: [u32; 7] = [0, 256, 512, 1024, 2048, 4096, 8192];
 /// File name patterns the Pattern menu offers
 const PATTERNS: [&str; 3] = ["$(graph)_$(identifier)", "$(identifier)", "$(graph)_$(usage)"];
 
-/// The footer buttons by the index they are given to the dialog
-const EXPORT_BUTTON: usize = 0;
-const SAVE_BUTTON: usize = 1;
-
-/// Share of the two-column dialog body kept for field labels across all four tabs.
-const LABEL_SHARE: f32 = 0.22;
-
 /// Batch shows the most rows: all material outputs, image options and one size pair.
 /// Use the expanded tree even while a branch is closed, so only the table's contents move.
 fn body_height(env: &Env, graphs: &[Graph]) -> f32 {
     let tokens = &env.tokens;
     let (size, gap) = (&tokens.size, &tokens.space.gap);
     let field = size.row.item.max(size.control.md);
-    let tab_strip = size.control.md;
+    let pad = tokens.space.pad.regular;
+    let tab_strip = size.control.md + pad;
     let fields = if cfg!(target_arch = "wasm32") { 4.0 } else { 5.0 };
     let options = fields * field + (fields - 1.0) * gap.item;
-    let outputs = size.button + gap.row + size.control.md + outputs::expanded_rows(graphs) * size.row.tree;
-    tab_strip + options + outputs + field + 3.0 * gap.item
+    let outputs = size.button + gap.section + size.control.md + outputs::expanded_rows(graphs) * size.row.tree;
+    tab_strip + options + outputs + field + 3.0 * gap.section + pad
 }
 
 /// Open the Export window on `tab`
@@ -124,52 +113,58 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     // Export and Save settings keep the window open: Export closes it only when the export went through
     let accept = FooterButton::new(tr(export_label), DialogRole::Accept).stays_open(true);
     let cancel = FooterButton::new(tr("Close"), DialogRole::Cancel);
-    let save = std::cell::Cell::new(false);
+    let picked = std::cell::Cell::new(None);
     let env = Env::of(ui);
     let graphite = crate::appearance::is_graphite(&env);
-    let width = env.tokens.size.dialog.columns - 2.0 * env.tokens.space.pad.dialog;
-    let dialog = Dialog::new(tr("Export outputs")).id_salt("export").opened(Bind::bound(&mut open));
+    let width = crate::appearance::dialog::columns_width(&env);
+    let dialog = Dialog::new(crate::i18n::dialog_title("Export Outputs", "Export outputs")).id_salt("export").opened(Bind::bound(&mut open));
     let dialog = if graphite {
-        dialog
+        let dialog = dialog
             .default_body_size(egui::vec2(width, body_height(&env, &app.session.pkg.graphs)))
-            .overlay(|overlay| overlay.fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true))
-            .buttons([accept, cancel])
-            .footer(|ui, _| save.set(clicked(&Button::new(tr("Save settings")).show(ui))))
+            .overlay(|overlay| overlay.fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true));
+        crate::appearance::dialog::actions::grouped(
+            ui,
+            dialog,
+            [cancel, accept],
+            false,
+            |ui| {
+                if clicked(&Button::new(tr("Save settings")).show(ui)) {
+                    picked.set(Some(DialogRole::Other));
+                }
+            },
+            |button| {
+                picked.set(Some(button.role()));
+                true
+            },
+        )
     } else {
-        dialog.buttons([accept, FooterButton::new(tr("Save settings"), DialogRole::Other).stays_open(true), cancel])
+        dialog
+            .buttons([accept, FooterButton::new(tr("Save settings"), DialogRole::Other).stays_open(true), cancel])
+            .on_pick(|button, _| picked.set(Some(button.role())))
     };
     let shown = dialog.show(ui, |ui, _| {
-        let mut body = |ui: &mut Ui| {
-            tabs(ui, &mut app.ui.export_tab);
+        let room = ui.available_rect_before_wrap();
+        crate::appearance::dialog::footer_rule(ui, room);
+        crate::appearance::dialog::tabbed(ui, |ui| {
+            let strip = crate::toolbar::dialog_tabs::show(ui, "Export tabs", &ExportTab::ALL, ExportTab::label, &mut app.ui.export_tab);
+            crate::appearance::dialog::rule(ui, room, strip.bottom());
             let tab = app.ui.export_tab;
             match tab {
                 ExportTab::FromGraph => from_graph(app, ui, &mut draft),
                 ExportTab::Batch => batch(app, ui, &mut draft),
                 ExportTab::MaterialX | ExportTab::Mcmat => material_tab::show(app, ui, &mut draft, tab),
             }
-        };
-        if !graphite {
-            return body(ui);
-        }
-
-        let labels = InspectorLabelColumn::at_least(width * LABEL_SHARE);
-        with_values(
-            ui,
-            |values| {
-                values.set(labels);
-            },
-            |ui| Stack::new().fill_width().gap(Gap::Item).labels(LabelScheme::Inspector).show(ui, |ui, _| body(ui)).inner.unwrap_or_default(),
-        )
+        })
     });
 
     let mut close = false;
-    match shown.output.picked {
-        Some(EXPORT_BUTTON) => {
+    match picked.get() {
+        Some(DialogRole::Accept) => {
             draft.saved = Some(true);
             app.ui.export = draft.clone();
             close = export(app, &draft);
         }
-        _ if save.get() || (!graphite && shown.output.picked == Some(SAVE_BUTTON)) => {
+        Some(DialogRole::Other) => {
             draft.saved = Some(true);
             app.ui.export = draft.clone();
             app.toast(tr("Export settings saved"), false);
@@ -202,23 +197,6 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (browse, root);
-}
-
-/// The strip of tabs; a pick makes it the shown tab
-fn tabs(ui: &mut Ui, current: &mut ExportTab) {
-    let source = keyed(&ExportTab::ALL[..], |tab: &ExportTab| *tab).with_text(|tab| Cow::Borrowed(tr(tab.label())));
-    let out = TabStrip::new(tr("Export tabs"))
-        .kind(TabKind::Text)
-        .shown(*current)
-        .natural_height(true)
-        .show_items(ui, &source, &mut |tab, _| Tab::new(tr(tab.label())));
-    for event in out.response.events {
-        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-            && let Some(chosen) = keys.last()
-        {
-            *current = *chosen;
-        }
-    }
 }
 
 /// The open graph's outputs; true when Browse was pressed on the destination
@@ -289,7 +267,7 @@ fn outputs_section(ui: &mut Ui, settings: &mut ExportSettings, closed: &mut BTre
         let row = if graphite { Row::new().gap(Gap::Item) } else { Row::new() };
         row.show(ui, |ui, _| {
             for (label, include) in [("All", true), ("None", false)] {
-                if clicked(&Button::new(tr(label)).show(ui)) {
+                if clicked(&Button::new(tr(label)).variant(craft_theme::Variant::PRIMARY).show(ui)) {
                     for graph in graphs {
                         settings.include_all(graph, include);
                     }
@@ -298,11 +276,12 @@ fn outputs_section(ui: &mut Ui, settings: &mut ExportSettings, closed: &mut BTre
         });
     };
     if graphite {
-        Stack::new().fill_width().gap(Gap::Row).show(ui, |ui, _| {
-            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+        crate::appearance::dialog::sections().show(ui, |ui, _| {
+            let tools = Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                 heading(ui);
                 actions(ui, settings);
             });
+            crate::appearance::dialog::section_rule(ui, tools.output.rect);
             outputs::table(ui, settings, closed, graphs);
         });
     } else {
@@ -310,11 +289,6 @@ fn outputs_section(ui: &mut Ui, settings: &mut ExportSettings, closed: &mut BTre
         outputs::table(ui, settings, closed, graphs);
         actions(ui, settings);
     }
-}
-
-fn options(ui: &Ui, name: &'static str) -> FieldGroup {
-    let group = FieldGroup::new(name);
-    if crate::appearance::is_graphite(&Env::of(ui)) { group.gap(Gap::Item) } else { group }
 }
 
 /// The entries of the size lists; 0 is the graph's size

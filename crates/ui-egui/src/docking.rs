@@ -762,7 +762,6 @@ impl DockPanels<Panel> for Panels<'_> {
             ui.painter().rect_filled(ui.max_rect(), 0.0, self.panel_fill);
         }
 
-        let start = paint_start(ui);
         Stack::new().theme(self.body_theme.clone()).show_at(ui, ui.max_rect(), |ui, _| match panel {
             Panel::Graph => {
                 if let Some(id) = crate::graph::view_tabs::docked_id(app) {
@@ -779,7 +778,6 @@ impl DockPanels<Panel> for Panels<'_> {
             Panel::Console => crate::windows::console(app, ui),
             Panel::History => crate::windows::history(app, ui),
         });
-        style_scrollbars(ui, start);
     }
 
     fn footer(&mut self, panel: &Panel, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
@@ -787,82 +785,6 @@ impl DockPanels<Panel> for Panels<'_> {
             crate::windows::history_footer(self.app, ui);
         }
     }
-}
-
-fn paint_start(ui: &Ui) -> usize {
-    let layer = ui.layer_id();
-    ui.ctx().graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0))
-}
-
-/// Match only a track followed by its contained thumb, leaving the dock surface visible
-/// through the track. Keep the original width, hit area and hover and drag feedback.
-fn style_scrollbars(ui: &Ui, start: usize) {
-    use craft_ui::style::{ScrollBarRest, StyleCx, rgba_color};
-    use egui::{Shape, layers::ShapeIdx};
-    let env = craft_ui::runtime::env::Env::of(ui);
-    if !crate::appearance::is_graphite(&env) || craft_ui::runtime::measure::active(ui.ctx()) {
-        return;
-    }
-
-    // Craft adjusts the resting thumb's contrast against its own track. Resolve that
-    // look once per theme so every dock can recognize it on a transparent track.
-    let cx = StyleCx::of_env(ui.ctx(), &env);
-    let key = egui::Id::unique(("dock-scrollbar", env.tokens.key(), cx.env::<ScrollBarRest>()));
-    let (width, track_fill, thumb_fill) = ui.data_mut(|data| {
-        *data.get_temp_mut_or_insert_with(key, || {
-            let look = cx.scroll_bar();
-            (look.thickness, look.track.off.rest.egui(), look.thumb.off.rest.egui())
-        })
-    });
-    let grip = rgba_color(env.tokens.color.line.grip);
-    let bar = |shape: &Shape| match shape {
-        Shape::Rect(r) if r.rect.size().min_elem() == width && r.corner_radius == egui::CornerRadius::from(width * 0.5) => Some(r.rect),
-        _ => None,
-    };
-    let track = |shape: &Shape| match shape {
-        Shape::Rect(r) if r.fill == track_fill => bar(shape),
-        _ => None,
-    };
-    let brighten = |shape: &mut Shape| {
-        if let Shape::Rect(r) = shape
-            && r.fill == thumb_fill
-        {
-            r.fill = grip;
-        }
-    };
-
-    let layer = ui.layer_id();
-    ui.ctx().graphics_mut(|layers| {
-        let Some(list) = layers.get_mut(layer) else { return };
-        let mut pending: Option<egui::Rect> = None;
-        for i in start..list.next_idx().0 {
-            let mut matched = false;
-            list.mutate_shape(ShapeIdx(i), |part| {
-                if let Some(rect) = pending.take()
-                    && bar(&part.shape).is_some_and(|thumb| rect.contains_rect(thumb))
-                {
-                    brighten(&mut part.shape);
-                    matched = true;
-                } else if let Shape::PaintChunk(items) = &mut part.shape {
-                    // A cached panel replays both shapes together. Copy only chunks containing a bar.
-                    for j in 1..items.len() {
-                        if let Some(rect) = track(&items[j - 1].shape)
-                            && bar(&items[j].shape).is_some_and(|thumb| rect.contains_rect(thumb))
-                        {
-                            let slice = Arc::make_mut(items);
-                            slice[j - 1].shape = Shape::Noop;
-                            brighten(&mut slice[j].shape);
-                        }
-                    }
-                } else {
-                    pending = track(&part.shape);
-                }
-            });
-            if matched {
-                list.reset_shape(ShapeIdx(i - 1));
-            }
-        }
-    });
 }
 
 /// The splitter's generous drag target overlaps its neighbours. Give the collection its own
@@ -890,10 +812,7 @@ pub(crate) fn list_body<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> 
             area.set_min_size(rect.size());
             let mut list = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(rect));
             list.shrink_clip_rect(rect);
-            let start = paint_start(&list);
-            let result = contents(&mut list);
-            style_scrollbars(&list, start);
-            result
+            contents(&mut list)
         })
         .inner
 }

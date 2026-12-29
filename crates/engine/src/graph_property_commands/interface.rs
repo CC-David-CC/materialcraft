@@ -108,10 +108,12 @@ pub(super) fn add(session: &mut Session, params: &Json) -> Result<Json> {
         .find(|name| !names.contains(name))
         .ok_or_else(|| bad(COMMAND, "no port name available"))?;
     let at = position(graph, output);
+    let label = crate::node_cmds::default_port_label(graph, def);
     target.edit(session, "Add graph port", |package| {
         let graph = package.graph_mut(target.graph)?;
         let id = graph.add_node(def, at);
         let node = graph.node_mut(id)?;
+        node.label = label;
         node.params.insert("identifier".into(), Value::Text(name.clone()));
         if let Some(value) = default {
             node.params.insert("default".into(), value);

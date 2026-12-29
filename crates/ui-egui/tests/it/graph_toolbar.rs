@@ -97,6 +97,23 @@ fn shrinking_the_toolbar_leaves_the_overflow_buttons_reachable() {
 }
 
 #[test]
+fn toolbar_actions_use_the_same_pointer_as_stack() {
+    let mut h = harness(1280.0);
+    let mut hover = |role, label: &str| {
+        let bar = h.get_by_role_and_label(Role::Toolbar, "Quick nodes");
+        let at = bar.get_by_role_and_label(role, label).rect().center();
+        h.hover_at(at);
+        h.run_steps(3);
+        h.output().platform_output.cursor_icon
+    };
+    let hand = hover(Role::CheckBox, "Stack");
+    assert_ne!(hand, egui::CursorIcon::Default);
+    for button in ["Uniform color", "More nodes", "More alignment tools"] {
+        assert_eq!(hover(Role::Button, button), hand, "{button}");
+    }
+}
+
+#[test]
 fn stack_has_the_alignment_button_size_and_toggles_from_the_keyboard() {
     let mut harness = harness(1280.0);
     let before = harness.state().ui.prefs.align_stack;

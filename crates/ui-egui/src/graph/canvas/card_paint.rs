@@ -17,7 +17,17 @@ use std::collections::{HashMap, HashSet};
 /// The graph, document and authored node ID survive row reordering and camera motion.
 /// Hover and selection share one edge so clicking a hovered card never starts a second stroke.
 pub(crate) fn card_edge_fade<'a>(app: &crate::MaterialCraftApp, ctx: &'a egui::Context, env: &'a Env) -> impl Fn(u64, bool, bool) -> CardEdge + use<'a> {
-    let scope = egui::Id::unique(("graph-card-edge", app.view_tabs.active_id(), app.session.document_id, app.session.graph, &app.graph.annotation_target));
+    edge_fade(app, ctx, env, "graph-card-edge")
+}
+
+/// Frame and card IDs can coincide on embedded canvases. Keep their transitions independent.
+pub(crate) fn edge_fade<'a>(
+    app: &crate::MaterialCraftApp,
+    ctx: &'a egui::Context,
+    env: &'a Env,
+    kind: &'static str,
+) -> impl Fn(u64, bool, bool) -> CardEdge + use<'a> {
+    let scope = egui::Id::unique((kind, app.view_tabs.active_id(), app.session.document_id, app.session.graph, &app.graph.annotation_target));
     let animate = app.graph.view_export.is_none() && crate::appearance::is_graphite(env) && motion::enabled(env);
     move |node, over, selected| {
         let active = over || selected;
@@ -36,7 +46,7 @@ pub(crate) struct CardPaint {
     cards: HashMap<[i64; 2], Rect>,
     previews: HashMap<[i64; 2], Rect>,
     selected_captions: HashSet<[i64; 2]>,
-    ports: HashMap<[i64; 2], NodeShape>,
+    ports: HashSet<[i64; 2]>,
     dots: HashSet<[i64; 2]>,
 }
 
@@ -46,7 +56,8 @@ fn point(at: Pos2) -> [i64; 2] {
 
 /// Craft uses one ink for both the marquee and selected wires. Only the marquee is
 /// painted as a final run of dashes on the canvas layer, above the node layers.
-fn accent_marquee(ui: &Ui, env: &Env) {
+/// Drop that run when a frame owns the press. Its interior sweep has its own outline.
+fn style_marquee(ui: &Ui, env: &Env, frame_owns_press: bool) {
     let selection = rgba_color(env.tokens.color.accent.indicator);
     let accent = rgba_color(env.tokens.color.accent.fill);
     let layer = ui.layer_id();
@@ -58,7 +69,11 @@ fn accent_marquee(ui: &Ui, env: &Env) {
                 if let Shape::LineSegment { stroke, .. } = &mut clipped.shape
                     && stroke.color == selection
                 {
-                    stroke.color = accent;
+                    if frame_owns_press {
+                        clipped.shape = Shape::Noop;
+                    } else {
+                        stroke.color = accent;
+                    }
                     dash = true;
                 }
             });
@@ -81,7 +96,7 @@ impl CardPaint {
             self.dots.insert(point(rect.center()));
         }
         for index in 0..kind.port_count() {
-            self.ports.insert(point(rect.min + kind.port_offset(index, rect.size())), kind.shape());
+            self.ports.insert(point(rect.min + kind.port_offset(index, rect.size())));
         }
     }
 
@@ -107,10 +122,10 @@ impl CardPaint {
         self.previews.insert(center, body);
     }
 
-    pub(crate) fn finish(self, ui: &Ui, canvas: Rect, radius: f32) {
+    pub(crate) fn finish(self, ui: &Ui, canvas: Rect, radius: f32, frame_owns_press: bool) {
         let env = Env::of(ui);
-        if self.graphite && ui.input(|i| i.pointer.primary_down()) {
-            accent_marquee(ui, &env);
+        if (self.graphite || frame_owns_press) && ui.input(|i| i.pointer.primary_down()) {
+            style_marquee(ui, &env, frame_owns_press);
         }
         if self.cards.is_empty() && self.ports.is_empty() {
             return;
@@ -151,11 +166,10 @@ impl CardPaint {
                 {
                     if (card.height() - fill.rect.height()).abs() < 0.5 {
                         fill.corner_radius = corners;
-                        // Keep the centered edge the same width throughout its fade. Craft's interior
-                        // selection strokes would otherwise appear at full strength underneath it
+                        // Keep the card's own edge visible at low zoom and suppress Craft's
+                        // interior selection stroke underneath it
                         if graphite && fill.stroke_kind == egui::StrokeKind::Middle && !fill.stroke.is_empty() {
-                            const OUTLINE: f32 = 2.0 * GRAPH_UNIT;
-                            fill.stroke.width = OUTLINE.max(feather);
+                            fill.stroke.width = fill.stroke.width.max(feather);
                         } else if graphite && fill.stroke.color == rgba_color(colors.wire_selected) {
                             fill.stroke = Stroke::NONE;
                         }
@@ -198,28 +212,16 @@ impl CardPaint {
             }
             Shape::Circle(circle) => {
                 let key = point(circle.center);
-                let socket = self.ports.get(&key);
                 if (circle.radius - radius).abs() < 0.01 {
-                    // Craft adds a thin stroke after filling the handle. Cards and Dot
-                    // centres already paint their own rim. A Dot has no controls pass,
-                    // so keep its native connector and put its only rim inside the disk.
-                    let rim = rgba_color(if socket.is_some() { colors.port_rim } else { colors.ground() });
-                    if socket == Some(&NodeShape::Dot) {
-                        if circle.stroke.is_empty() {
-                            circle.radius *= 0.75;
-                        } else {
-                            circle.stroke = egui::Stroke::new(radius * 0.25, rim);
-                            circle.radius -= circle.stroke.width * 0.5;
-                        }
-                    } else {
-                        // A second disk under an antialiased rim leaves a thin fringe
-                        // even after removing its stroke. Keep just the intended rim.
-                        let body = self.dots.contains(&key);
-                        let selected = body && circle.fill == rgba_color(colors.hover_outline());
-                        if (body || socket.is_some()) && circle.fill != rim && !selected {
-                            clipped.shape = Shape::Noop;
-                            return;
-                        }
+                    // All sockets and Dot centres paint their own rim. A second disk
+                    // under an antialiased rim leaves a fringe even without its stroke.
+                    let socket = self.ports.contains(&key);
+                    let rim = rgba_color(if socket { colors.port_rim } else { colors.ground() });
+                    let body = self.dots.contains(&key);
+                    let selected = body && circle.fill == rgba_color(colors.hover_outline());
+                    if (body || socket) && circle.fill != rim && !selected {
+                        clipped.shape = Shape::Noop;
+                        return;
                     }
                 }
                 circle.center
@@ -231,7 +233,7 @@ impl CardPaint {
                 const SELECTED_WIDTH: f32 = 2.2 * GRAPH_UNIT;
                 const UNDERLAY_WIDTH: f32 = 4.8 * GRAPH_UNIT;
                 let (Some(start), Some(end)) = (path.points.first(), path.points.last()) else { return };
-                if !self.ports.contains_key(&point(*start)) && !self.ports.contains_key(&point(*end)) {
+                if !self.ports.contains(&point(*start)) && !self.ports.contains(&point(*end)) {
                     return;
                 }
 
@@ -256,7 +258,7 @@ impl CardPaint {
             _ => return,
         };
         let bounds = clipped.shape.visual_bounding_rect().expand(feather);
-        if !clipped.clip_rect.contains_rect(bounds) && self.ports.contains_key(&point(center)) {
+        if !clipped.clip_rect.contains_rect(bounds) && self.ports.contains(&point(center)) {
             clipped.clip_rect = clipped.clip_rect.union(bounds).intersect(clip);
         }
     }

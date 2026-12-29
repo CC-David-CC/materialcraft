@@ -116,12 +116,14 @@ fn subgraph_editors_align_with_material_parameter_fields() {
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
     app.run("file.new", json!({"kind":"function"})).unwrap();
     let mut graph = FunctionGraph::default();
-    let id = graph.add("swizzle4", &[], Some(Value::Int4([0, 1, 2, 3])));
+    let source = graph.add_constant(Value::Float4([0.5; 4]));
+    let id = graph.add("swizzle4", &[source], Some(Value::Int4([0, 1, 2, 3])));
     app.run("graph.function.set", json!({"function":graph})).unwrap();
     let mut editor = crate::function::FunctionEditor::standalone(app.session.graph);
     editor.selection = vec![id];
     app.function_editor = Some(editor);
     let function = panel(app, "swizzle");
+    assert!(function.query(By::new().role(Role::Label).label_contains(&format!("#{source}"))).is_none());
     let axes = ["X", "Y", "Z", "W"].map(|name| function.get_by_role_and_label(Role::ComboBox, name).rect());
     for axis in axes {
         assert_eq!(axis.x_range(), reference.x_range());
@@ -132,12 +134,17 @@ fn subgraph_editors_align_with_material_parameter_fields() {
 
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
     let owner = NodeId(app.run("graph.node.add", json!({"def":"fx_map"})).unwrap()["id"].as_u64().unwrap());
-    let pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let mut pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let child = pattern.add(PatternNodeKind::Switch).unwrap();
+    pattern.nodes[0].children[0] = Some(child);
     let mut editor = crate::pattern::PatternEditor::new(app.session.graph, owner);
     editor.selection = vec![pattern.nodes[0].id];
     app.run("graph.pattern.set", json!({"id":owner.0,"pattern":pattern})).unwrap();
     app.pattern_editor = Some(editor);
     let fx = panel(app, "quadrant");
+    assert!(fx.query(By::new().role(Role::Label).label_contains(&format!("#{child}"))).is_none());
+    assert!(fx.query_by_role_and_label(Role::Label, "Root node").is_none());
+    assert!(fx.query(By::new().role(Role::Label).label_contains("Unconnected")).is_none());
     let field = fx.get_by_role_and_label(Role::ComboBox, "Pattern").rect();
     assert_eq!(field.x_range(), reference.x_range());
 }
@@ -162,9 +169,12 @@ fn inherited_dropdowns_stay_closed_on_press_and_allow_picks_once_absolute() {
     for label in ["Output format", "Pixel ratio", "Tiling mode", "Alignment", "Field"] {
         let field = h.get_by_role_and_label(Role::ComboBox, label);
         assert!(field.accesskit_node().is_disabled(), "{label} should be disabled");
-        let pos = field.rect().center();
+        let bounds = field.rect();
+        let pos = bounds.center();
         h.event(egui::Event::PointerMoved(pos));
-        h.step();
+        h.run_steps(6);
+        let accent = rgba_color(Env::of_root(&h.ctx).tokens.color.line.focus);
+        assert!(!painted_rects(&h, bounds).iter().any(|r| !r.stroke.is_empty() && r.stroke.color == accent), "{label} lit up while disabled");
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.step();
@@ -297,9 +307,6 @@ fn input_sections_align_fields_and_remove_actions_with_the_other_properties() {
         let id = h.state().session.selection[0];
         h.set_size(egui::vec2(245.0, 2200.0));
         h.state_mut().run("graph.node.value_input", json!({"id":id,"name":"strength","type":"Float"})).unwrap();
-        if def == "pixel_processor" {
-            h.state_mut().run("graph.node.image_input", json!({"id":id,"index":12})).unwrap();
-        }
         h.run();
         snapshot(&mut h, &format!("{def}-populated"));
 
@@ -321,12 +328,6 @@ fn input_sections_align_fields_and_remove_actions_with_the_other_properties() {
             assert_eq!(placement("VALUE INPUTS", "Input name"), placement("ATTRIBUTES", "Identifier"));
             assert_eq!(remove.height(), add.height());
             assert_eq!(remove.right(), add.right());
-        } else {
-            let image = h.get_by_role_and_label(Role::Button, "Remove image input 12");
-            assert_eq!(image.rect().right(), remove.right());
-            image.click();
-            h.run();
-            assert!(h.query_by_role_and_label(Role::Button, "Remove image input 12").is_none());
         }
 
         h.get_by_role_and_label(Role::Button, "Remove input").focus();
@@ -334,6 +335,34 @@ fn input_sections_align_fields_and_remove_actions_with_the_other_properties() {
         h.key_press(egui::Key::Enter);
         h.run();
         assert!(h.state().session.graph().unwrap().node(id).unwrap().input_values.is_empty());
+    }
+}
+
+#[test]
+fn image_slots_stay_on_the_graph_even_when_a_saved_node_declares_extra_inputs() {
+    for def in ["pixel_processor", "value_processor", "fx_map"] {
+        let mut h = graphite_node(def);
+        let id = h.state().session.selection[0];
+        h.set_size(egui::vec2(WIDTH, 2600.0));
+        h.state_mut().run("graph.node.image_input", json!({"id":id,"index":12})).unwrap();
+        h.run();
+        let port = format!("{}12", materialcraft_engine::nodes::image_input_prefix(def).unwrap());
+        assert!(h.state().session.input_ports(id).contains(&port));
+        let values = h.get_by_role_and_label(Role::Group, "Value inputs").rect();
+        assert!(h.query_by_role_and_label(Role::Group, "Image inputs").is_none());
+        assert!(h.query_by_role_and_label(Role::Button, "Add image input").is_none());
+        assert!(h.query_by_role_and_label(Role::Button, "Remove image input 12").is_none());
+        h.state_mut().run("graph.node.image_input", json!({"id":id,"index":12,"remove":true})).unwrap();
+        h.run();
+        assert!(!h.state().session.input_ports(id).contains(&port));
+        assert_eq!(h.get_by_role_and_label(Role::Group, "Value inputs").rect(), values);
+        if def == "fx_map" {
+            let app = h.state_mut();
+            app.pattern_editor = Some(crate::pattern::PatternEditor::new(app.session.graph, id));
+            h.run();
+            assert!(h.query_by_role_and_label(Role::Label, "Select a node to edit its parameters").is_some());
+            assert!(h.query_by_role_and_label(Role::Group, "Image inputs").is_none());
+        }
     }
 }
 
@@ -357,6 +386,97 @@ fn painted_rects(h: &Harness<'_, MaterialCraftApp>, bounds: egui::Rect) -> Vec<e
 
 fn slider_marks(h: &Harness<'_, MaterialCraftApp>, bounds: egui::Rect) -> Vec<(egui::Rect, egui::Color32)> {
     painted_rects(h, bounds).into_iter().map(|r| (r.rect, r.fill)).filter(|(rect, _)| (rect.width() - rect.height()).abs() <= 1.0).collect()
+}
+
+#[test]
+fn graph_function_actions_use_the_chosen_accent() {
+    let mut h = graphite_node_with_accent("uniform", crate::theme::Accent::Copper);
+    h.state_mut().run("graph.select", json!({"ids":[]})).unwrap();
+    h.set_size(egui::vec2(WIDTH, 3000.0));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "GRAPH BASE FUNCTIONS").click();
+    h.run();
+
+    let accent = rgba_color(Env::of_root(&h.ctx).tokens.color.accent.fill);
+    let buttons = h.query_all(By::new().role(Role::Button).label("Create function from stored value")).collect::<Vec<_>>();
+    assert_eq!(buttons.len(), 2);
+    for button in buttons {
+        let bounds = button.rect();
+        assert!(painted_rects(&h, bounds).iter().any(|r| r.rect.contains(bounds.center()) && r.fill == accent));
+    }
+}
+
+#[test]
+fn checkbox_hover_only_shades_the_checked_fill() {
+    let mut h = graphite_node_with_accent("input_color", crate::theme::Accent::Violet);
+    if h.get_by_role_and_label(Role::CheckBox, "Float").accesskit_node().data().toggled() == Some(egui::accesskit::Toggled::True) {
+        h.get_by_role_and_label(Role::CheckBox, "Float").click();
+        h.run();
+        h.hover_at(egui::Pos2::ZERO);
+        h.run();
+    }
+    let square = h.get_by_role_and_label(Role::CheckBox, "Float").rect();
+    let face = |h: &Harness<'_, MaterialCraftApp>| painted_rects(h, square).into_iter().find(|r| r.rect == square && r.fill.a() > 0).expect("checkbox backing");
+    let env = Env::of_root(&h.ctx);
+    let colors = &env.tokens.color;
+    let empty = face(&h);
+    h.hover_at(square.center());
+    h.run();
+    let over = face(&h);
+    assert_eq!(over.fill, empty.fill);
+    assert_eq!(over.stroke, empty.stroke);
+    assert_eq!(over.stroke.color, rgba_color(colors.line.control_edge));
+
+    h.get_by_role_and_label(Role::CheckBox, "Float").click();
+    h.run();
+    assert_eq!(face(&h).fill, rgba_color(colors.accent.fill_hover));
+    h.hover_at(egui::Pos2::ZERO);
+    h.run();
+    assert_eq!(face(&h).fill, rgba_color(colors.accent.fill));
+}
+
+#[test]
+fn grouped_choices_share_hit_boundaries_and_round_only_the_outer_corners() {
+    let mut h = graphite_node("uniform");
+    let check = |h: &Harness<'_, MaterialCraftApp>, labels: &[&str]| {
+        let cells = labels.iter().map(|label| h.get_by_role_and_label(Role::RadioButton, label).rect()).collect::<Vec<_>>();
+        for pair in cells.windows(2) {
+            assert!((pair[0].right() - pair[1].left()).abs() < 0.01, "{labels:?} {cells:?}");
+        }
+        for (index, cell) in cells.iter().enumerate() {
+            let face = painted_rects(h, *cell)
+                .into_iter()
+                .find(|r| r.rect.contains(cell.center()) && r.fill.a() > 0 && (r.rect.width() - cell.width()).abs() <= 1.0)
+                .expect("segment face");
+            let corners = face.corner_radius;
+            assert_eq!([corners.nw > 0, corners.sw > 0], [index == 0; 2]);
+            assert_eq!([corners.ne > 0, corners.se > 0], [index + 1 == cells.len(); 2]);
+        }
+    };
+    check(&h, &["Color", "Grayscale"]);
+    h.state_mut().run("graph.select", json!({"ids":[]})).unwrap();
+    h.set_size(egui::vec2(WIDTH, 2400.0));
+    h.run();
+    check(&h, &["Parameters", "Preview", "Presets"]);
+}
+
+#[test]
+fn hovering_a_section_brightens_only_its_header() {
+    let mut h = graphite_node("normal");
+    let base = h.get_by_role_and_label(Role::Heading, "BASE PARAMETERS").rect();
+    let specific = h.get_by_role_and_label(Role::Heading, "SPECIFIC PARAMETERS").rect();
+    let band = |h: &Harness<'_, MaterialCraftApp>, heading: egui::Rect| {
+        painted_rects(h, heading).into_iter().find(|r| r.rect.contains_rect(heading)).expect("section band").fill
+    };
+    let rest = band(&h, base);
+    h.hover_at(base.center());
+    h.run();
+    let over = band(&h, base);
+    assert!(over.intensity() > rest.intensity());
+    assert_eq!(band(&h, specific), rest);
+    h.get_by_role_and_label(Role::Slider, "Intensity").hover();
+    h.run();
+    assert_eq!(band(&h, base), rest);
 }
 
 fn painted_text<'a>(h: &'a Harness<'_, MaterialCraftApp>, field: egui::Rect) -> &'a egui::epaint::TextShape {
@@ -387,7 +507,6 @@ fn grouped_choices_move_the_accent_and_keep_regular_labels_inside_each_hit_targe
     let heading = h.get_by_role_and_label(Role::Label, "Output size").rect();
     let regular = egui::FontId::proportional(painted_text(&h, heading).galley.job.sections[0].format.font_id.size);
     let accent = crate::theme::Tokens::get(&h.ctx).accent_strong;
-    let active_hover = rgba_color(Env::of_root(&h.ctx).tokens.color.accent.fill_hover);
 
     for pick in ["Grayscale", "Color"] {
         h.get_by_role_and_label(Role::RadioButton, pick).click();
@@ -395,7 +514,10 @@ fn grouped_choices_move_the_accent_and_keep_regular_labels_inside_each_hit_targe
         let cell = h.get_by_role_and_label(Role::RadioButton, pick).rect();
         h.hover_at(cell.center());
         h.run_steps(2);
-        assert!(painted_rects(&h, cell).iter().any(|r| r.rect.contains(cell.center()) && r.fill == active_hover), "{pick} under the pointer");
+        assert!(
+            painted_rects(&h, cell).iter().any(|r| r.rect.contains(cell.center()) && r.fill == accent),
+            "{pick} stays at its selected color under the pointer"
+        );
         h.hover_at(heading.center());
         h.run_steps(2);
 
@@ -435,7 +557,6 @@ fn grouped_choices_fade_hover_and_transfer_the_accent_without_delaying_selection
             .fill
     };
     let accent = face(&h, "Color");
-    let active_hover = rgba_color(Env::of_root(&h.ctx).tokens.color.accent.fill_hover);
     let rest = face(&h, "Grayscale");
     h.get_by_role_and_label(Role::RadioButton, "Grayscale").hover();
     h.run_steps(2);
@@ -453,15 +574,14 @@ fn grouped_choices_fade_hover_and_transfer_the_accent_without_delaying_selection
     let old = face(&h, "Color");
     let new = face(&h, "Grayscale");
     assert!(old != accent && old != rest, "the old selection fades out");
-    assert!(new != hover && new != active_hover, "the new selection fades in");
+    assert!(new != hover && new != accent, "the new selection fades in");
     h.run_steps(22);
     assert_eq!(face(&h, "Color"), rest);
-    assert_eq!(face(&h, "Grayscale"), active_hover);
+    assert_eq!(face(&h, "Grayscale"), accent);
     let heading = h.get_by_role_and_label(Role::Label, "Output size").rect();
     h.hover_at(heading.center());
     h.run_steps(6);
-    let leaving = face(&h, "Grayscale");
-    assert!(leaving != active_hover && leaving != accent, "leaving a selected segment fades its highlight");
+    assert_eq!(face(&h, "Grayscale"), accent, "leaving the selected segment keeps its fill steady");
     h.run_steps(18);
     assert_eq!(face(&h, "Grayscale"), accent);
 }
@@ -585,7 +705,13 @@ fn focusing_a_slider_number_replaces_its_underline_without_moving_the_control() 
     let underline = bounds.with_min_y(bounds.center().y + bounds.height() / 4.0);
     assert!(!divider_rows(&h, underline).is_empty());
 
-    field.focus();
+    let rest = painted_rects(&h, bounds);
+    field.hover();
+    h.run();
+    assert_eq!(painted_rects(&h, bounds), rest);
+    assert!(!divider_rows(&h, underline).is_empty());
+
+    h.get_by_role_and_label(Role::SpinButton, "Intensity").focus();
     h.run();
 
     let focused = h.get_all(By::new().label("Intensity")).find(|node| matches!(node.accesskit_node().role(), Role::SpinButton | Role::TextInput)).unwrap();
@@ -705,6 +831,7 @@ fn a_failed_parameter_function_marks_its_own_variable_until_recooked() {
         h.run();
 
         let warning = h.state().session.cooked.nodes[&id].error.clone().unwrap();
+        assert!(h.query_by_role_and_label(Role::Label, &warning).is_none(), "no duplicate error above the sections");
         let label = h.get_by_role_and_label(Role::Label, label).rect();
         let button = h.get_by_role_and_label(Role::Button, &warning);
         assert!(button.rect().left() >= label.right() && button.rect().y_range().contains(label.center().y));
@@ -888,6 +1015,69 @@ fn a_directional_filter_can_measure_its_dial_in_a_docked_panel() {
     assert!(harness.query_by_role_and_label(Role::Slider, "Intensity").is_some());
 }
 
+#[test]
+fn dial_tracks_the_pointer_beyond_its_rim_across_both_vertical_axes() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = graphite_node("directional_warp");
+    let id = h.state().session.selection[0];
+    h.state_mut().session.reset_history();
+    let angle = |h: &Harness<'_, MaterialCraftApp>| {
+        let node = h.state().session.graph().unwrap().node(id).unwrap();
+        node.params.get("angle").and_then(|value| value.as_f32()).unwrap_or_default() * 360.0
+    };
+    let face = h.get_by_role_and_label(Role::Slider, "Warp angle direction").rect();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for arc in [[35.0_f32, 87.0, 93.0, 135.0], [-35.0, -80.0, -90.0, -115.0]] {
+        let mut pos = face.center() - egui::vec2(face.width() / 3.0, 0.0);
+        h.hover_at(pos);
+        h.step();
+        h.event(button(pos, true));
+        h.step();
+        for degrees in arc {
+            pos = face.center() - egui::Vec2::angled(degrees.to_radians()) * face.width();
+            h.event(Event::PointerMoved(pos));
+            h.step();
+            assert!((angle(&h) - degrees).abs() < 1.0, "dragging to {degrees} gave {}", angle(&h));
+        }
+        h.event(button(pos, false));
+        h.run();
+        assert!((angle(&h) - arc[3]).abs() < 1.0);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run();
+        assert_eq!(angle(&h), 0.0);
+        assert!(!h.state().session.can_undo());
+    }
+}
+
+#[test]
+fn rotation_dial_centers_beside_both_sliders_and_lights_up_on_hover() {
+    fn hub(shape: &egui::Shape, center: egui::Pos2) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|part| hub(part, center)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().rev().find_map(|part| hub(&part.shape, center)),
+            egui::Shape::Circle(dot) if dot.center.distance(center) <= 1.0 => Some(dot.fill),
+            _ => None,
+        }
+    }
+    let mut h = graphite_node_with_accent("directional_warp", crate::theme::Accent::Copper);
+    let dial = h.get_by_role_and_label(Role::Slider, "Warp angle direction").rect();
+    let turns = h.get_by_role_and_label(Role::Slider, "Warp angle in turns").rect();
+    let degrees = h.get_by_role_and_label(Role::Slider, "Warp angle").rect();
+    assert!(dial.right() <= turns.left() && dial.right() <= degrees.left(), "{dial:?} {turns:?} {degrees:?}");
+    assert!((dial.center().y - turns.union(degrees).center().y).abs() <= 1.0, "{dial:?} {turns:?} {degrees:?}");
+
+    let accent = rgba_color(Env::of_root(&h.ctx).tokens.color.accent.fill);
+    let outline = |h: &Harness<'_, MaterialCraftApp>| painted_rects(h, dial).iter().any(|r| r.stroke.color == accent && !r.stroke.is_empty());
+    let center = |h: &Harness<'_, MaterialCraftApp>| h.output().shapes.iter().rev().find_map(|s| hub(&s.shape, dial.center())).expect("dial hub");
+    let rest = center(&h);
+    assert!(!outline(&h));
+    h.hover_at(dial.center());
+    h.run();
+    assert!(outline(&h), "{:?}", painted_rects(&h, dial));
+    assert!(center(&h).intensity() > rest.intensity());
+    snapshot(&mut h, "dial-hover");
+}
+
 fn input_with_widget(code: u32, default: &str, name: &str, options: &[(&str, &str)]) -> Harness<'static, MaterialCraftApp> {
     let options: String = options.iter().map(|(key, value)| format!(r#"<option><name v="{key}"/><value v="{value}"/></option>"#)).collect();
     let xml = format!(
@@ -979,7 +1169,10 @@ fn port_add_buttons_have_centered_pixel_aligned_crossbars() {
     let mut processor = graphite_node("pixel_processor");
     processor.set_size(egui::vec2(WIDTH, 2000.0));
     processor.run();
-    for (h, label) in [(&output, "Add metadata"), (&output, "Add item"), (&processor, "Add image input"), (&processor, "Add value input")] {
+    let mut fx = graphite_node("fx_map");
+    fx.set_size(egui::vec2(WIDTH, 2400.0));
+    fx.run();
+    for (h, label) in [(&output, "Add metadata"), (&output, "Add item"), (&processor, "Add value input"), (&fx, "Add value input")] {
         let scale = h.ctx.pixels_per_point();
         let button = h.get_by_role_and_label(Role::Button, label).rect();
         let marks = painted_rects(h, button);

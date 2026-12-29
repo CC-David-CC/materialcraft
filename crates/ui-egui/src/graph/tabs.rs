@@ -220,6 +220,7 @@ pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui, body_theme: &The
                     } else {
                         child.painter().rect_filled(child.max_rect(), 0.0, panel);
                         contents(app, child);
+                        crate::toolbar::finish(child);
                     }
                 })
                 .is_some()

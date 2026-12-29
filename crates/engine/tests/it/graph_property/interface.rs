@@ -13,6 +13,30 @@ fn add(session: &mut Session, def: &str) -> NodeId {
 }
 
 #[test]
+fn port_labels_share_the_graphs_free_names_across_creation_commands() {
+    let mut session = materialcraft_engine::new_session();
+    let first = add(&mut session, "output");
+    let input = add(&mut session, "input_color");
+    let output = execute(&mut session, "graph.node.add", &json!({"def":"output","params":{"identifier":"albedo"}})).unwrap();
+    let second = NodeId(output["id"].as_u64().unwrap());
+    let gray = add(&mut session, "input_grayscale");
+    let value = add(&mut session, "input_value");
+    let label = |s: &Session, id| s.graph().unwrap().node(id).unwrap().label.clone();
+    assert_eq!(label(&session, first), "Output");
+    assert_eq!(label(&session, second), "Output 1");
+    assert_eq!(identifier(session.graph().unwrap().node(second).unwrap()), "albedo");
+    assert_eq!([input, gray, value].map(|id| label(&session, id)), ["Input", "Input 1", "Input 2"]);
+
+    execute(&mut session, "graph.node.rename", &json!({"id":gray,"label":"Mask"})).unwrap();
+    let replacement = add(&mut session, "input_value");
+    assert_eq!(label(&session, replacement), "Input 1");
+    assert_eq!(label(&session, gray), "Mask");
+    assert_eq!(label(&session, value), "Input 2");
+    let named = execute(&mut session, "graph.node.add", &json!({"def":"output","label":"Roughness"})).unwrap();
+    assert_eq!(label(&session, NodeId(named["id"].as_u64().unwrap())), "Roughness");
+}
+
+#[test]
 fn changing_a_declaration_cannot_break_a_shared_socket_or_is_defined_lookup() {
     let mut graph = Graph::new("Shared");
     graph.exposed.push(ExposedParameter::new("Amount", Value::Float(0.5)));

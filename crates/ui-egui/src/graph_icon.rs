@@ -1,5 +1,7 @@
 //! Package image thumbnails shared by Explorer and the project catalog.
-use craft_ui::primitives::{ContentPainterCx, LoadFailure, LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
+use craft_ui::primitives::{
+    ContentPainterCx, LoadFailure, LoadedPicture, Priority, Revision, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails,
+};
 use materialcraft_engine::{
     core::{Package, ResourceBytes},
     formats::{self, ResourceKind},
@@ -19,12 +21,27 @@ impl GraphIcon {
         Some(Self(resource.bytes.clone()))
     }
 
-    pub(crate) fn paint(self, cx: &ContentPainterCx<'_>, rect: egui::Rect) {
+    fn thumbnails(ctx: &egui::Context) -> Thumbnails<u64> {
         let options = ThumbnailOptions::new().max_side(128);
         #[cfg(not(target_arch = "wasm32"))]
         let options = options.lanes(1).jobs(craft_host::default_jobs());
-        let thumbnails = Thumbnails::in_context(cx.painter.ctx(), "materialcraft-graph-icons", options);
-        let _ = thumbnails.paint_cell(cx, rect, &self, &self.0.content_hash(), None);
+        Thumbnails::in_context(ctx, "materialcraft-graph-icons", options)
+    }
+
+    pub(crate) fn paint(self, cx: &ContentPainterCx<'_>, rect: egui::Rect) {
+        let _ = Self::thumbnails(cx.painter.ctx()).paint_cell(cx, rect, &self, &self.0.content_hash(), None);
+    }
+
+    pub(crate) fn paint_tile(self, cx: &ContentPainterCx<'_>, rect: egui::Rect) {
+        let ctx = cx.painter.ctx();
+        let thumbnails = Self::thumbnails(ctx);
+        let request = ThumbRequest::for_cell(rect.size().max_elem(), ctx.pixels_per_point());
+        let state = thumbnails.state(ctx, &self, &self.0.content_hash(), &request, Priority::VISIBLE);
+        if let Some(texture) = state.shown() {
+            crate::library::asset_picture(cx, rect, texture, None);
+        } else {
+            thumbnails.paint(cx, rect, &state, &ThumbPaint::default());
+        }
     }
 }
 

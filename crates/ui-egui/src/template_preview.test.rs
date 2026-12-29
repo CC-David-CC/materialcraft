@@ -20,6 +20,8 @@ fn bundled_cards_are_ready_during_foreground_cooks() {
     let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(70.0));
     let source = thumbs.template_source();
     template_frame(&context, |ui| {
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let cx = craft_ui::primitives::ContentPainterCx::new(ui.painter().clone(), &env, craft_ui::style::Ink::OnPanel);
         for card in crate::template_card::cards() {
             let key = ThumbKey::Template(card.id.to_owned());
             assert!(
@@ -27,7 +29,7 @@ fn bundled_cards_are_ready_during_foreground_cooks() {
                 "{} missing on Home",
                 card.id
             );
-            assert!(thumbs.paint_template(ui, picture, card.id), "{} deferred its first paint", card.id);
+            assert!(thumbs.paint_template(&cx, picture, card.id), "{} deferred its first paint", card.id);
         }
     });
     assert!(source.studio.get().is_none(), "using the bundled cards must not cook a graph");

@@ -183,7 +183,6 @@ const MAIN: &[Row] = &[
     it("Help", "Technical requirements...", "ui.help.requirements", None),
     it("Help", "Documentation...", "ui.help.docs", None),
     it("Help", "Automation documentation...", "ui.help.automation", None),
-    it("Help", "Shortcuts list...", "ui.help.shortcuts", None),
     sep("Help"),
     it("Help", "Community (Discord)...", "ui.help.discord", None),
     it("Help", "Report a bug...", "ui.help.bug", None),
@@ -240,8 +239,11 @@ const COMMAND_PARTS: &[&[Row]] = &[FILE_OPEN, SAVES, FILE_CLOSE, TRANSFERS, MAIN
 /// All actions registered with the command board, including those outside the bar.
 pub const CATALOG: &[Row] = &joined::<{ total(COMMAND_PARTS) }>(COMMAND_PARTS);
 
+/// Old settings can still contain key or pointer bindings for these removed actions.
+pub(crate) const RETIRED_COMMANDS: &[&str] = &["ui.pluginManager", "ui.help.shortcuts"];
+
 fn is_ui(id: &str) -> bool {
-    id.starts_with("ui.")
+    id.starts_with("ui.") && !RETIRED_COMMANDS.contains(&id)
 }
 
 /// Let Escape dismiss one submenu even when the mouse is parked on the row that opened it.
@@ -386,7 +388,6 @@ pub(crate) fn dispatch(app: &mut MaterialCraftApp, ctx: &egui::Context, id: &str
             app.session.dirty = true;
         }
         "ui.home" => app.ui.windows.home = true,
-        "ui.help.shortcuts" => app.ui.windows.shortcuts = true,
         "ui.about" => app.ui.windows.about = true,
         #[cfg(not(target_arch = "wasm32"))]
         "ui.help.checkForUpdates" => crate::updates_ui::check(app),

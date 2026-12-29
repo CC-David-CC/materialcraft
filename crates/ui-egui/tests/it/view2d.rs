@@ -198,6 +198,30 @@ fn dragging_pans_until_the_information_panel_gives_the_primary_button_to_the_sam
 }
 
 #[test]
+fn sampler_button_switches_between_panning_and_picking_in_the_workspace() {
+    let mut app = app(false);
+    app.ui.windows.home = false;
+    app.run("view.2d", json!({"information":true})).unwrap();
+    let mut h = Harness::builder().with_size(vec2(1620.0, 1020.0)).build_eframe(|cc| {
+        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+        app
+    });
+    h.run_steps(8);
+    let center = h.get_by_role_and_label(egui::accesskit::Role::Canvas, "2D view").rect().center();
+    let first = h.state().ui.image_camera.center;
+    click(&mut h, "Color sampler");
+    drag(&mut h, PointerButton::Primary, center, center + vec2(25.0, 10.0));
+    assert_ne!(first, h.state().ui.image_camera.center);
+    assert!(h.state().session.view2d.sampler.is_none());
+    let panned = h.state().ui.image_camera.center;
+    click(&mut h, "Color sampler");
+    drag(&mut h, PointerButton::Primary, center, center + vec2(12.0, 12.0));
+    assert_eq!(panned, h.state().ui.image_camera.center);
+    assert!(h.state().session.view2d.sampler.is_some());
+    assert!(h.query_by_label("Remove the color sampler").is_some());
+}
+
+#[test]
 fn the_zoom_lock_decides_what_a_new_image_size_does() {
     for (maintain_zoom, expected_ratio) in [(true, 1.0), (false, 2.0)] {
         let mut harness = harness(app(false));

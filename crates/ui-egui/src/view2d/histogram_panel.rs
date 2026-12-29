@@ -1,10 +1,10 @@
 //! The Histogram panel: the plot with its selectable range, and what the image and the selection hold
 
 use crate::toolbar::dropdown::Picker as _;
-use craft_behavior::ColumnWidth;
+use craft_behavior::{ColumnWidth, IconId};
 use craft_imaging::ui::histogram::{ChannelColor, Histogram as Plot, HistogramData, HistogramScale, LevelRange, PlotHeight};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::pickers::Select;
@@ -71,13 +71,16 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown) {
             None => statistics(ui, &histogram, selection, bits),
         }
 
-        Row::new().show(ui, |ui, _| {
+        Row::new().gap(Gap::Section).show(ui, |ui, _| {
             let sizes = [8_u32, 16, 32];
             let entries: Vec<Entry<u32>> = sizes.iter().map(|each| Entry::new(*each, bits_label(*each))).collect();
             let pick = Select::new(tr("Histogram bit depth"), Bind::given(bits), &entries).show_picker(ui);
             bits_pick = pick.value().copied();
 
+            // The check distinguishes the active scale when both states use the accent.
             sqrt_pick = ToggleButton::new(tr("Sqrt"), Bind::given(sqrt))
+                .variant(crate::toolbar::ACCENT_TOGGLE)
+                .on_icon(IconId::new("check"))
                 .tooltip(tr("Plot the square root of the counts, so small counts stay visible"))
                 .show(ui)
                 .value()
@@ -86,12 +89,12 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown) {
     };
 
     if wide {
-        Row::new().fill().show(ui, |ui, _| {
+        Row::new().fill().gap(Gap::Section).show(ui, |ui, _| {
             Stack::new().fill().show(ui, |ui, _| plot(ui, PlotHeight::Fill));
             Stack::new().show(ui, |ui, _| details(ui));
         });
     } else {
-        Stack::new().fill_width().show(ui, |ui, _| {
+        crate::appearance::dialog::sections().show(ui, |ui, _| {
             plot(ui, PlotHeight::Standard);
             details(ui);
         });

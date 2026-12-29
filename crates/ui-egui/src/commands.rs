@@ -38,7 +38,7 @@ pub(crate) struct GraphKey {
     pub(crate) id: &'static str,
     /// The `via` parameter that tells this binding's command apart from another binding of the same id.
     pub(crate) via: Option<&'static str>,
-    /// The name the shortcuts list shows.
+    /// The name shown on the Shortcuts page in Preferences.
     pub(crate) label: &'static str,
     /// The default chord, as a shortcut text.
     pub(crate) chord: &'static str,
@@ -123,6 +123,7 @@ const VIEW_KEYS: &[(CommandScope, &str, &str, Option<&str>)] = &[
     (VIEW2D_SCOPE, "view2d.actualPixels", "Actual pixels", Some("Z")),
     (VIEW2D_SCOPE, "view2d.fit", "Fit", Some("F")),
     (VIEW2D_SCOPE, "view2d.tiled", "Tiled view", Some("Space")),
+    (VIEW2D_SCOPE, "view2d.sampler", "Color sampler", None),
     (VIEW2D_SCOPE, "view2d.channel.rgba", "RGBA", None),
     (VIEW2D_SCOPE, "view2d.channel.r", "Red", None),
     (VIEW2D_SCOPE, "view2d.channel.g", "Green", None),
@@ -525,7 +526,10 @@ pub(crate) fn states(app: &MaterialCraftApp, ctx: &egui::Context, into: &mut Tra
 /// Whether `id` acts once per key press: a held key adds no second node and opens no second search.
 fn press_only(id: &str) -> bool {
     creation(id).is_some()
-        || matches!(id, "ui.graph.nodeSearch" | "ui.maximizePanel" | "ui.cook.suspend" | "ui.clearCache" | "graph.node.disable" | "view2d.tiled")
+        || matches!(
+            id,
+            "ui.graph.nodeSearch" | "ui.maximizePanel" | "ui.cook.suspend" | "ui.clearCache" | "graph.node.disable" | "view2d.tiled" | "view2d.sampler"
+        )
         || id.starts_with("ui.explorer.")
 }
 

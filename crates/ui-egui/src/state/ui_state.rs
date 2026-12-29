@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{GraphCamera, ImageCamera, Prefs, Windows};
+use super::{GraphCamera, ImageCamera, Prefs, TemplateGrouping, Windows};
 use crate::docking::Dock;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,14 +63,14 @@ pub struct UiState {
     pub new_graph_category: Option<String>,
     #[serde(skip)]
     pub new_graph_source: Option<&'static str>,
-    #[serde(skip)]
-    pub new_graph_grouping: Option<&'static str>,
+    /// New Graph keeps its view across openings. A plain list uses the templates' own sections.
+    pub new_graph_list: bool,
+    pub new_graph_grouping: Option<TemplateGrouping>,
     #[serde(skip)]
     pub new_graph_initial_focus: bool,
     /// Visible template pictures still cooking or waiting for upload.
     #[serde(skip)]
     pub new_graph_previews_pending: usize,
-    pub new_graph_list: bool,
     /// Accepted fields while the dialog edits the visible values
     #[serde(skip)]
     pub(crate) new_graph_before: Option<crate::new_graph_dialog::NewGraph>,
@@ -132,10 +132,10 @@ impl Default for UiState {
             new_graph_linked: true,
             new_graph_category: None,
             new_graph_source: None,
+            new_graph_list: false,
             new_graph_grouping: None,
             new_graph_initial_focus: false,
             new_graph_previews_pending: 0,
-            new_graph_list: false,
             new_graph_before: None,
             new_graph_package: None,
             export: crate::export::ExportSettings::default(),

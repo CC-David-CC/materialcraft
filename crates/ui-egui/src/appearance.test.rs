@@ -90,6 +90,8 @@ fn graphite_accents_keep_controls_and_text_readable_across_scopes() {
             }
             assert!(relative_luminance(asset) > relative_luminance(canvas));
             assert!(contrast_ratio(colors.text.normal, asset) >= 4.5);
+            assert!(contrast_ratio(asset, colors.surface.panel) > 1.1, "asset hover must stand out on the {level:?} panel");
+            assert_ne!(asset, colors.state.selected, "hover and selection must remain distinct");
             assert_eq!(fill, super::graphite::accent_fill(level, accent), "{accent:?} swatch");
             let hover = Variant::PRIMARY.resolve(&tokens).fill.hover;
             assert!(relative_luminance(hover) < relative_luminance(fill), "{accent:?} button hover");

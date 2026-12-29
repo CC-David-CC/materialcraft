@@ -34,7 +34,7 @@ pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
             Some(tr("Material graph")),
             vec![
                 RowSpec::new(SNAP, tr("Grid"), RowKind::Custom).keywords(tr("Snap to grid")),
-                RowSpec::new(GRID_SIZE, tr("Grid snap size"), RowKind::int(i64::from(prefs.grid_size), grid_sizes()).unit_text(tr("units"))),
+                RowSpec::new(GRID_SIZE, tr("Grid snap size (units)"), RowKind::int(i64::from(prefs.grid_size), grid_sizes())),
             ],
         ),
     ];

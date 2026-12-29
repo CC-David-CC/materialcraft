@@ -1937,6 +1937,7 @@ mod resolution_tests {
     fn fixed_frame_area_matches_capped_render_proportions() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 500.0));
         let mut view = View3d::default();
+        view.renderer_resolution.viewport = false;
         view.renderer_resolution.size = [1200, 3000];
         view.renderer_resolution.scale = 200;
         let pixels = frame_pixels(&view, rect, 1.0);
@@ -1955,6 +1956,7 @@ mod resolution_tests {
     fn a_scaled_renderer_resolution_keeps_its_wide_aspect_at_the_limit() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 500.0));
         let mut view = View3d::default();
+        view.renderer_resolution.viewport = false;
         view.renderer_resolution.size = [4096, 2160];
         view.renderer_resolution.scale = 200;
 
@@ -1993,8 +1995,7 @@ mod resolution_tests {
     #[test]
     fn a_view_with_its_own_resolution_is_fitted_and_rendered_at_that_size() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
-        let mut view = View3d::default();
-        view.renderer_resolution.viewport = true;
+        let view = View3d::default();
         assert_eq!(frame_area(&view, rect), rect);
         assert_eq!(frame_pixels(&view, rect, 2.0), (800, 800));
 

@@ -99,8 +99,6 @@ pub struct MaterialCraftApp {
     /// The native file panels behind the Host's file service: they open on the main thread, once per pass.
     #[cfg(not(target_arch = "wasm32"))]
     file_panels: Option<craft_dialogs::service::FilePanels>,
-    /// The open Shortcuts list.
-    pub(crate) shortcuts: Option<crate::shortcuts_list::Editor>,
     /// The window's notices.
     pub(crate) notices: craft_ui::notices::NoticeCenter,
     /// The settings document.
@@ -380,7 +378,6 @@ impl MaterialCraftApp {
             host: Arc::new(Self::host_builder().jobs(Arc::new(craft_host::InlineJobs)).build()),
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
-            shortcuts: None,
             notices: craft_ui::notices::NoticeCenter::new(),
             settings: craft_settings::SettingsStore::open(craft_settings::Location::Memory).0,
             fired: Vec::new(),
@@ -501,8 +498,10 @@ impl MaterialCraftApp {
         }
 
         // A retired command must not reserve a shortcut or alter canvas gesture matching.
-        self.ui.shortcut_overrides.remove("ui.pluginManager");
-        self.ui.prefs.pointer_shortcuts.remove("ui.pluginManager");
+        for &id in crate::menus::RETIRED_COMMANDS {
+            self.ui.shortcut_overrides.remove(id);
+            self.ui.prefs.pointer_shortcuts.remove(id);
+        }
 
         // A new `Arc` rebuilds the runtime's keymap, so only a change replaces it.
         if *self.overrides != self.ui.shortcut_overrides {
@@ -585,6 +584,11 @@ impl MaterialCraftApp {
                 | "graph.instance.add"
                 | "graph.node.move"
                 | "graph.frame.move"
+                | "graph.comment.add"
+                | "graph.comment.edit"
+                | "graph.pin.add"
+                | "graph.pin.edit"
+                | "library.add"
                 | "graph.wire.insertDot"
                 | "edit.paste"
                 | "edit.pasteWithoutLinks"
@@ -1215,7 +1219,7 @@ impl MaterialCraftApp {
             self.drop_refused = crate::shell::modality::Modality::capture(self, ui.ctx()).is_blocked();
         }
         let window = ui.max_rect();
-        craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
+        let shell = craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
             // The bars read session state that has no version of its own, so they run every pass.
             .title_bar_if(
                 !system_frame || in_window,
@@ -1225,8 +1229,40 @@ impl MaterialCraftApp {
                 },
             )
             .status(true, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::status_bar(app, ui, cx))
-            .body(|ui, _, app: &mut MaterialCraftApp| docking::show(app, ui))
-            .show(ui, &mut *self);
+            .body(|ui, _, app: &mut MaterialCraftApp| docking::show(app, ui));
+        #[cfg(not(target_arch = "wasm32"))]
+        let titles = crate::updates_ui::dialog_titles(self);
+        #[cfg(target_arch = "wasm32")]
+        let titles = None;
+        let dialogs = craft_ui::shell::WindowDialogs::of(ui.ctx(), &craft_ui::runtime::env::WindowKey::main());
+        let (alert, update) = dialogs.with(|host| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let update = host.is_open::<craft_update::stack_dialogs::UpdateCheckDialog>() || host.is_open::<craft_update::stack_dialogs::UpdatePromptDialog>();
+            #[cfg(target_arch = "wasm32")]
+            let update = false;
+            (host.is_open::<craft_ui::dialog::HostedAlert>(), update)
+        });
+        let update = update || titles.is_some();
+        if update {
+            craft_ui::runtime::env::with_env(
+                ui,
+                |scope| {
+                    scope.words = titles;
+                    appearance::dialog::prompt_style(&mut scope.values);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    scope.values.set(craft_update::stack_dialogs::UpdateHeadLook::Thumbnail);
+                },
+                |ui| shell.show(ui, self),
+            );
+        } else {
+            shell.show(ui, self);
+        }
+        if alert || update {
+            let layers = ui.ctx().viewport(|v| v.this_pass.widgets.layer_ids().filter(|layer| layer.order == egui::Order::Foreground).collect::<Vec<_>>());
+            for layer in layers {
+                appearance::dialog::prompt_band(ui, layer);
+            }
+        }
         windows::show(self, ui);
         // The shell takes the files its window's other targets leave, and of two window targets the last shown wins, so the
         // veil comes after the shell.

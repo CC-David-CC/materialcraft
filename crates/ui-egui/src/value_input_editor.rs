@@ -22,7 +22,6 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
 }
 
 pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget, node: &Node) {
-    crate::image_input_editor::show(app, ui, target, node);
     // Match graph.node.value_input's capacity, including when the list is collapsed
     const MAX_VALUE_INPUTS: usize = 64;
     let mut picked = None;

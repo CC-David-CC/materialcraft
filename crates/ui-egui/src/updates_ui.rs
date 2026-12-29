@@ -199,6 +199,18 @@ pub(crate) fn prompt_open(app: &MaterialCraftApp) -> bool {
     app.updates_rt.updater.as_ref().is_some_and(Updater::prompt_open)
 }
 
+/// The shared update dialogs read their titles from the window's words when the shell draws them.
+pub(crate) fn dialog_titles(app: &MaterialCraftApp) -> Option<craft_ui::runtime::env::WordsOverride> {
+    use craft_ui::runtime::env::{WordRows, WordsOverride};
+    let updater = app.updates_rt.updater.as_ref()?;
+    if crate::i18n::lang() != craft_i18n::Lang::EN || (!updater.prompt_open() && matches!(updater.status(), Status::Idle)) {
+        return None;
+    }
+    let available = craft_i18n::Word::keyed("updateDialog.availableTitle", "Update available");
+    let check = craft_i18n::Word::keyed("updateDialog.checkTitle", "Check for Updates");
+    Some(WordsOverride::Overlay(WordRows::new().row(available, crate::i18n::tr("Update Available")).row(check, crate::i18n::tr("Check For Updates"))))
+}
+
 /// Opens the update prompt for a test in another module
 #[cfg(test)]
 pub(crate) fn open_prompt_for_test(app: &mut MaterialCraftApp) {
