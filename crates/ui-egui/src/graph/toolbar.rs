@@ -417,7 +417,8 @@ fn remove_unused_menu(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
         }
     });
     let Some(functions) = functions else { return };
-    // An embedded editor owns its own output. Keep its parent graph out of the edit.
+
+    // An embedded editor owns its own output. Keep its parent graph out of the edit
     let target = if let Some(editor) = &app.function_editor {
         json!({"graph": editor.graph, "function": editor.command_target()})
     } else if let Some(editor) = &app.pattern_editor {
@@ -485,7 +486,7 @@ pub(super) fn stack_checkbox(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
         return;
     }
 
-    // Craft measures the box from the icon token. Allocate a full button square and keep one keyboard stop.
+    // Craft measures the box from the icon token. Allocate a full button square and keep one keyboard stop
     let slot = |ui: &mut egui::Ui, size: egui::Vec2| {
         Row::new().least_points(size.x).least_height(craft_ui::contract::LeastHeight::Points(size.y)).show(ui, |_, _| {}).output.rect
     };

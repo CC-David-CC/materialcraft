@@ -98,9 +98,9 @@ impl Texts {
 pub(crate) struct PrefsDraft<'a> {
     app: &'a mut MaterialCraftApp,
     ctx: egui::Context,
-    // Row text includes preview names and an autosave folder path made at run time.
+    // Row text includes preview names and an autosave folder path made at run time
     texts: Texts,
-    // The scrolling page supplies the tab edges and Classic supplies the pane width.
+    // The scrolling page supplies the tab edges and Classic supplies the pane width
     tab_edges: [Option<f32>; 2],
 }
 
@@ -139,7 +139,8 @@ impl PreferencesModel for PrefsDraft<'_> {
         .into_iter();
         #[cfg(not(target_arch = "wasm32"))]
         let pages = pages.chain(self.app.agents.as_ref().map(|agents| agents.page(&self.texts.agents)));
-        // The window keeps Reset Section in its footer alongside the other actions.
+
+        // The window keeps Reset Section in its footer alongside the other actions
         pages.map(|page| page.resettable(false)).collect()
     }
 
@@ -169,7 +170,7 @@ impl PreferencesModel for PrefsDraft<'_> {
         }
     }
 
-    // All pages use the shared group layout, including pages with custom controls.
+    // All pages use the shared group layout, including pages with custom controls
     fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
         false
     }

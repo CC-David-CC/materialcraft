@@ -89,8 +89,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
 
     let ppp = ui.ctx().pixels_per_point();
 
-    // Canvas fits an unplaced view to this pass's actual viewport before handling input
-    // A manual view keeps its zoom and centre across viewport changes
+    // Fit unplaced views before input while preserving manual zoom and centre
     let area = if camera.fit { Rect::ZERO } else { Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)) };
     let given = camera.view(area).aspect(f64::from(physical_stretch(app, size)));
 
@@ -124,8 +123,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
             hosted = Some(ToolHost::new().run(ui, &pass, tool));
         }
 
-        // RasterDisplay clamps tiled pictures to 31 copies per axis
-        // Repeat one textured quad over the checkerboard instead
+        // A repeating quad avoids RasterDisplay's limit of 31 copies per axis
         let wrapped = host_source.is_none() && settings.tiled;
         let display = match &host_source {
             Some(source) => RasterDisplay::new(tr("Image"), source),

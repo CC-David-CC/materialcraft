@@ -1,5 +1,8 @@
 //! Material graph node kinds and their data colours.
 
+mod rendered_node;
+use rendered_node::RenderedNode;
+
 use craft_behavior::IconId;
 use craft_ui::{
     graph::{NodeFooter, NodeHeader, NodeKind, NodeShape, PortDirection, Wire},
@@ -7,13 +10,14 @@ use craft_ui::{
     style::{DataColor, StyleCx, rgba_color},
 };
 use materialcraft_engine::{
-    GraphTarget,
     core::NodeId,
     eval::{NodeOutput, Port},
     nodes::PortKind,
 };
 use std::cell::{Cell, OnceCell};
-use std::sync::{Arc, LazyLock};
+#[cfg(test)]
+use std::sync::Arc;
+use std::sync::LazyLock;
 
 use super::canvas_topology::MaterialCard;
 use super::{NodePalette, NodeType};
@@ -148,29 +152,49 @@ impl CardFace {
         if !kinds.iter().any(|kind| kind.shape() == NodeShape::Dot) {
             return;
         }
+
+        // Follow the first destination upstream for output tones and every branch downstream for inputs
+        let mut next = vec![Vec::new(); kinds.len()];
+        let mut first = vec![false; kinds.len()];
+        let mut previous = vec![Vec::new(); kinds.len()];
+        let mut pending = Vec::new();
         for wire in wires {
             let from = wire.from.node.0 as usize;
             let to = wire.to.node.0 as usize;
-            let source = kinds[from];
-            let target = kinds[to];
-            if target.shape() == NodeShape::Dot
-                && let Some(tone) = source.port_tone(wire.from.port, cx)
-            {
-                let _ = face(to).dot_ports[0].set((tone, InputMark::default()));
-            }
-            if source.shape() == NodeShape::Dot {
-                let socket = &face(from).dot_ports[1];
-                if socket.get().is_some() {
-                    continue;
+            let (Some(source), Some(target)) = (kinds.get(from), kinds.get(to)) else { continue };
+
+            let source_dot = source.shape() == NodeShape::Dot;
+            let target_dot = target.shape() == NodeShape::Dot;
+            if target_dot {
+                if source_dot {
+                    next[from].push(to);
+                } else if let Some(tone) = source.port_tone(wire.from.port, cx) {
+                    pending.push((to, 0, tone, InputMark::default()));
                 }
-                // Two reroutes share the type of the image or value on their wire.
-                if target.shape() == NodeShape::Dot {
-                    if let Some(tone) = source.port_tone(wire.from.port, cx) {
-                        let _ = socket.set((tone, InputMark::default()));
-                    }
+            }
+
+            if source_dot && !first[from] {
+                first[from] = true;
+                if target_dot {
+                    previous[to].push(from);
                 } else if let Some(tone) = target.port_tone(wire.to.port, cx) {
                     let mark = material.get(to).map_or_else(InputMark::default, |node| node.input_mark(wire.to.port));
-                    let _ = socket.set((tone, mark));
+                    pending.push((from, 1, tone, mark));
+                }
+            }
+        }
+
+        // A filled socket terminates a cycle and limits each branch to one visit
+        while let Some((row, side, tone, mark)) = pending.pop() {
+            if face(row).dot_ports[side].set((tone, mark)).is_err() {
+                continue;
+            }
+
+            if side == 0 {
+                pending.extend(next[row].iter().map(|&to| (to, side, tone, mark)));
+            } else {
+                for &from in &previous[row] {
+                    pending.push((from, side, tone, mark));
                 }
             }
         }
@@ -185,14 +209,20 @@ impl CardFace {
     }
 }
 
+// Use the same rim proportion for sockets and the Dot body at every zoom
+const INNER_RADIUS_SHARE: f32 = 0.75;
+
 fn paint_ports(draw: &Draw<'_>, card: egui::Rect, kind: &dyn NodeKind<()>, cx: &StyleCx<'_>, mark: impl Fn(usize) -> InputMark) {
     let colors = NodeColors::for_ports(cx);
     let rim = DataColor::new(rgba_color(colors.port_rim));
+    let radius = port_radius(cx);
+    let inner = radius * INNER_RADIUS_SHARE;
+
+    // The primary marker fits inside the socket without covering its tone
+    const PRIMARY_RADIUS_SHARE: f32 = 0.25;
     for port in 0..kind.port_count() {
         let Some(tone) = kind.port_tone(port, cx) else { continue };
         let at = card.min + kind.port_offset(port, card.size());
-        let radius = port_radius(cx);
-        let inner = radius * 0.75;
         let mark = mark(port);
         draw.data_fill(&PaintShape::Circle(at, radius), rim);
         draw.data_fill(&PaintShape::Circle(at, inner), tone);
@@ -200,7 +230,7 @@ fn paint_ports(draw: &Draw<'_>, card: egui::Rect, kind: &dyn NodeKind<()>, cx: &
             draw.data_fill(&PaintShape::Polygon(InputMark::half(at, inner)), DataColor::new(rgba_color(colors.port(PortKind::Color))));
         }
         if mark.primary {
-            draw.data_fill(&PaintShape::Circle(at, radius * 0.25), DataColor::new(rgba_color(colors.port_primary)));
+            draw.data_fill(&PaintShape::Circle(at, radius * PRIMARY_RADIUS_SHARE), DataColor::new(rgba_color(colors.port_primary)));
         }
     }
 }
@@ -266,14 +296,8 @@ pub(crate) fn paint_dot(draw: &Draw<'_>, rect: egui::Rect, face: &CardFace, cx: 
     let radius = rect.width() * 0.5;
     let center = if face.selected.get() || face.over.get() { colors.hover_outline() } else { colors.dot_body };
     draw.data_fill(&PaintShape::Circle(rect.center(), radius), DataColor::new(rgba_color(rim)));
-    draw.data_fill(&PaintShape::Circle(rect.center(), radius * 0.75), DataColor::new(rgba_color(center)));
+    draw.data_fill(&PaintShape::Circle(rect.center(), radius * INNER_RADIUS_SHARE), DataColor::new(rgba_color(center)));
     paint_ports(draw, rect, kind, cx, |port| face.dot_mark(port));
-}
-
-struct RenderedNode {
-    cook: u64,
-    port: usize,
-    outputs: Arc<Vec<NodeOutput>>,
 }
 
 /// One pass's display state. The card is shared across frames but the cook (including
@@ -312,18 +336,19 @@ impl NodeKind<()> for MaterialKind<'_> {
 
         egui::vec2(if input { 0.0 } else { size.x }, port_y(index, count, size.y))
     }
+
     fn port_tone(&self, port: usize, cx: &StyleCx<'_>) -> Option<DataColor> {
         if self.card.dot
             && let Some(tone) = self.face.dot_tone(port)
         {
             return Some(tone);
         }
+
         let socket = self.card.inputs.get(port).or_else(|| self.card.outputs.get(port.saturating_sub(self.card.inputs.len())))?;
         let colors = NodeColors::for_ports(cx);
         let tone = match socket.kind {
             PortKind::Any if port < self.card.inputs.len() => colors.port(PortKind::Gray),
-            // A generic image input accepts both types. Its output has a concrete
-            // type once evaluated, including on the GPU where no readback is needed.
+            // The evaluated output disambiguates a generic image input without GPU readback
             PortKind::Any => {
                 match self.rendered.as_ref().and_then(|node| node.outputs.get(port - self.card.inputs.len())).and_then(|output| output.image_info()) {
                     Some((_, materialcraft_engine::image::Kind::Gray)) => colors.port(PortKind::Gray),
@@ -399,14 +424,13 @@ impl NodeKind<()> for MaterialKind<'_> {
             return;
         }
 
-        // A fixed header gives Craft a shorter body. Keep the preview under it
-        // at the same size and position it had before the drag.
+        // Changing header mode during a drag must preserve the preview bounds
         let mut rect = rect;
         if self.dragging.get() {
             rect.min.y -= HEADER_HEIGHT;
         }
         if let Some((id, uv)) = self.texture.get().copied().flatten() {
-            // A long list of ports can lengthen the card. Keep the thumbnail square.
+            // A long list of ports can lengthen the card. Keep the thumbnail square
             let rect = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.width().min(rect.height())));
             if self.card.disabled {
                 draw.faded(1.0 - craft_theme::Opacity::DISABLED, |draw| draw.texture(rect, id, uv));
@@ -436,6 +460,7 @@ impl<'a> MaterialKind<'a> {
         if self.card.dot {
             return self.face.dot_mark(index);
         }
+
         InputMark { split: self.card.inputs.get(index).is_some_and(|port| port.kind == PortKind::Any), primary: self.card.primary == Some(index) }
     }
 
@@ -463,8 +488,7 @@ impl<'a> MaterialKind<'a> {
     pub(super) fn new(app: &MaterialCraftApp, id: NodeId, card: &'a MaterialCard, graphite: bool) -> Self {
         let result = crate::cook::display_node(app, id);
 
-        // A graph instance may expose values before its first image. The caption and thumbnail
-        // describe the same output, including its own precision
+        // Skip leading value outputs so the caption describes the thumbnail
         let preview_port = match &card.output_slots {
             Some(slots) => slots
                 .iter()
@@ -476,7 +500,8 @@ impl<'a> MaterialKind<'a> {
 
         // A failed cook's fallback image or value must leave the warning visible
         let output = result.filter(|r| r.error.is_none()).and_then(|r| r.outputs.get(preview_port?));
-        // Values already appear in the body. Only image outputs have a size and pixel format.
+
+        // Values already appear in the body. Only image outputs have a size and pixel format
         let format = output.filter(|_| app.ui.prefs.display_node_format).and_then(|output| {
             let ([w, h], kind) = output.image_info()?;
             let bits = result?.output_base(preview_port?)?.format.bits();
@@ -505,7 +530,7 @@ impl<'a> MaterialKind<'a> {
     }
 
     /// Request a node picture only when the graph builds its visible row.
-    pub(crate) fn prepare_thumbnail(&self, app: &MaterialCraftApp, ctx: &egui::Context, id: NodeId, store: &Thumbnails<NodeThumb>) {
+    pub(crate) fn prepare_thumbnail(&self, app: &MaterialCraftApp, ctx: &egui::Context, graph: egui::Id, id: NodeId, store: &Thumbnails<NodeThumb>) {
         if self.card.dot || self.failed() {
             return;
         }
@@ -526,7 +551,7 @@ impl<'a> MaterialKind<'a> {
             }
 
             output.image_info()?;
-            let node = egui::Id::unique((GraphTarget::active(&app.session), id, &self.card.def));
+            let node = graph.with((id, &self.card.def));
             let key = NodeThumb { node, port: rendered.port };
             let state = app.thumbs.node_face(ctx, store, &key, NodeFace { image: output, cook: rendered.cook });
             state.shown().map(|texture| (texture.id, texture.uv()))
@@ -575,16 +600,19 @@ mod tests {
 
         let hidden = topology(&app);
         let card = &hidden.cards[hidden.rows[&instance]];
+
         assert_eq!(names(&card.inputs), ["mode"]);
         assert_eq!(names(&card.outputs), ["base"]);
         let kind = MaterialKind::new(&app, instance, card, true);
         let slot = kind.rendered.unwrap().port;
+
         assert_eq!(app.session.output_ports(instance)[slot], "base");
         assert_eq!(crate::graph::visible_node_outputs(&app, instance).collect::<Vec<_>>(), [(slot, "base".to_owned())]);
 
         app.run("graph.node.param", json!({"id":instance,"param":"mode","value":1})).unwrap();
         let shown = topology(&app);
         let card = &shown.cards[shown.rows[&instance]];
+
         assert_eq!(names(&card.inputs), app.session.input_ports(instance));
         assert_eq!(names(&card.outputs), app.session.output_ports(instance));
         let input = app.run("graph.node.add", json!({"def":"uniform"})).unwrap();
@@ -595,6 +623,7 @@ mod tests {
 
         let connected = topology(&app);
         let card = &connected.cards[connected.rows[&instance]];
+
         assert_eq!(names(&card.inputs), ["mode", "tint"]);
         assert_eq!(names(&card.outputs), ["mask", "base"]);
         assert_eq!(connected.wires.len(), app.session.graph().unwrap().connections.len());
@@ -602,37 +631,69 @@ mod tests {
     }
 
     #[test]
-    fn color_edits_keep_the_last_preview_until_its_replacement_arrives() {
-        for (def, param) in [("uniform", "color"), ("fx_map", "background")] {
-            let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
-            app.session.graph_mut().unwrap().size = [6; 2];
-            let id = NodeId(app.run("graph.node.add", json!({"def":def})).unwrap()["id"].as_u64().unwrap());
-            app.session.cook();
-            let ctx = egui::Context::default();
-            let store = app.thumbs.nodes(&ctx);
-            let draw = |app: &MaterialCraftApp| {
-                let topology = crate::graph::canvas_topology::CanvasTopology::new(app, app.session.graph().unwrap());
-                let kind = MaterialKind::new(app, id, &topology.cards[topology.rows[&id]], true);
-                let frame = ctx.run_ui(Default::default(), |ui| kind.prepare_thumbnail(app, ui.ctx(), id, &store));
-                let shown = kind.texture.get().copied().flatten();
-                let uploaded = shown.is_some_and(|(texture, _)| frame.textures_delta.set.contains_key(&texture));
-                (shown, uploaded)
-            };
-            let (first, uploaded) = draw(&app);
-            assert!(uploaded, "{def}");
+    fn dangling_wires_leave_a_reroute_free_for_the_next_valid_connection() {
+        use crate::graph::canvas_topology::CanvasTopology;
+        use craft_ui::graph::{NodeId as Row, PortRef};
 
-            // Pause rendering to exercise multiple pending revisions without racing a worker.
-            store.hold(true);
-            for red in [0.25, 0.75] {
-                app.run("graph.node.param", json!({"id":id,"param":param,"value":[red,0.0,0.0,1.0]})).unwrap();
-                app.session.cook();
-                assert_eq!(draw(&app), (first, false), "{def}");
-            }
-            store.hold(false);
-            assert!(draw(&app).1, "{def} should upload the new color");
-            app.session.cooked.nodes.get_mut(&id).unwrap().error = Some("Cook failed".into());
-            assert!(draw(&app).0.is_none(), "a stale preview must not cover an error");
-        }
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let graph = app.session.graph_mut().unwrap();
+        let source = graph.add_node("uniform", [0.0; 2]);
+        let dot = graph.add_node("dot", [0.0; 2]);
+        let topology = CanvasTopology::new(&app, app.session.graph().unwrap());
+        let material = [source, dot].map(|id| MaterialKind::new(&app, id, &topology.cards[topology.rows[&id]], true));
+        let port = |row| PortRef::new(Row::new(row), 0);
+        let wires = [Wire::new(1, port(1), port(2)), Wire::new(2, port(2), port(1)), Wire::new(3, port(0), port(1))];
+        let ctx = egui::Context::default();
+        MaterialCraftApp::install_headless_runtime(&ctx, None).unwrap();
+        let env = craft_ui::runtime::env::Env::of_root(&ctx);
+        let style = StyleCx::of_env(&ctx, &env);
+
+        CardFace::match_dot_ports(&[&material[0], &material[1]], &wires, &style, |row| &material[row].face, &material);
+
+        assert!(material[1].face.dot_tone(0).is_some());
+        assert!(material[1].face.dot_tone(1).is_none());
+    }
+
+    #[test]
+    fn thumbnail_fallback_stays_with_its_graph_and_package() {
+        use materialcraft_engine::core::Value;
+
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let graph = app.session.graph_mut().unwrap();
+        graph.size = [6; 2];
+        let name = graph.name.clone();
+        let id = graph.add_node("uniform", [0.0; 2]);
+        let ctx = egui::Context::default();
+        let store = app.thumbs.nodes(&ctx);
+        let draw = |app: &mut MaterialCraftApp| {
+            app.session.cook();
+            let topology = crate::graph::canvas_topology::CanvasTopology::new(app, app.session.graph().unwrap());
+            let kind = MaterialKind::new(app, id, &topology.cards[topology.rows[&id]], true);
+            let mut frame = ctx.run_ui(Default::default(), |ui| kind.prepare_thumbnail(app, ui.ctx(), topology.thumbnail_graph, id, &store));
+
+            // The headless frame has no renderer to apply texture updates
+            frame.textures_delta.clear();
+            kind.texture.get().copied().flatten()
+        };
+
+        assert!(draw(&mut app).is_some());
+        app.run("graph.duplicate", json!({})).unwrap();
+        app.run("graph.node.param", json!({"id":id,"param":"color","value":[1.0,0.0,0.0,1.0]})).unwrap();
+        app.run("graph.delete", json!({"graph":0})).unwrap();
+        app.run("graph.rename", json!({"name":name})).unwrap();
+        store.hold(true);
+
+        assert!(draw(&mut app).is_none(), "the deleted graph must not supply the replacement picture");
+
+        store.hold(false);
+
+        assert!(draw(&mut app).is_some());
+        let mut replacement = app.session.pkg.clone();
+        replacement.graphs[0].node_mut(id).unwrap().params.insert("color".into(), Value::Color([0.0, 0.0, 1.0, 1.0]));
+        materialcraft_engine::file_cmds::replace_package(&mut app.session, replacement, None);
+        store.hold(true);
+
+        assert!(draw(&mut app).is_none(), "a reloaded package must not show discarded edits");
     }
 
     #[test]

@@ -45,8 +45,7 @@ fn sizes(active: Size) -> Arc<AppSizes> {
             };
             *scoped = metrics.sizes.into_iter().map(|s| (s.path, s.value)).collect();
             scoped.extend([
-                // The flat header keeps its own height and indents the title by
-                // the dialog pad minus a tight gap. Its close glyph is a stroked X.
+                // The flat header needs its own inset and space for the stroked close glyph
                 ("space.gap.tight".into(), Number(tokens.space.pad.regular)),
                 ("size.icon.glyph_sm".into(), Number(tokens.space.pad.regular)),
                 ("stroke.medium".into(), Number(tokens.stroke.thin)),
@@ -65,6 +64,7 @@ pub(crate) fn defer(ui: &egui::Ui, dialogs: &WindowDialogs) -> Option<DialogHost
     if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) || !graphite::is_graphite(&Env::of(ui)) {
         return None;
     }
+
     dialogs.with(|host| {
         let updates_only = host.stack().ids().all(|id| id == dialog_id("updateDialog.check") || id == dialog_id("updateDialog.prompt"));
         (updates_only && !host.is_empty()).then(|| std::mem::take(host))

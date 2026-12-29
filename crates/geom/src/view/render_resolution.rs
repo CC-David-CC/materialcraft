@@ -6,6 +6,8 @@ use super::View3d;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RenderResolution {
+    // Older partial resolution objects omitted the fixed mode
+    #[serde(default)]
     pub viewport: bool,
     pub size: [u32; 2],
     pub scale: u32,

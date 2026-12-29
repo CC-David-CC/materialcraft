@@ -135,7 +135,7 @@ impl ExplorerRows {
     fn row(&self, session: &Session, at: usize, ctx: &egui::Context, graphite: bool) -> ListRow<'static> {
         let row = &self.rows[at];
 
-        // The image used on a node has extra padding. Use the full icon slot in the Explorer.
+        // The image used on a node has extra padding. Use the full icon slot in the Explorer
         let icon = match (&row.target, row.icon) {
             (ExplorerTarget::Package { .. }, _) if graphite => "package",
             (_, "mc-node-bitmap") if graphite => "image-bold",

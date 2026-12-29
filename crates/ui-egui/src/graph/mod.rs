@@ -91,7 +91,7 @@ pub(crate) use quick_layout::QuickLayout;
 mod quick_strip;
 mod quick_strip_plan;
 mod quick_strip_widths;
-mod saved_graph_view;
+pub(crate) mod saved_graph_view;
 pub(crate) mod search;
 pub(crate) mod selection_commands;
 pub(crate) mod toolbar;

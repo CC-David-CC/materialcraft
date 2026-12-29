@@ -45,9 +45,11 @@ pub fn close_requested(app: &mut MaterialCraftApp) -> CloseDecision {
         }
         return CloseDecision::Hold;
     }
+
     if app.quit_confirmed {
         return CloseDecision::Close;
     }
+
     crate::edit_commit::flush_pending_text(app);
     if app.unsaved.is_none() {
         let documents = modified_documents(app);
@@ -90,7 +92,8 @@ pub fn guard(app: &mut MaterialCraftApp, action: Guarded) {
     if app.unsaved.is_some() {
         return;
     }
-    // Typed attribute text belongs to the document before the guard asks whether it is modified.
+
+    // Typed attribute text belongs to the document before the guard asks whether it is modified
     crate::edit_commit::flush_pending_text(app);
     let (scope, documents) = match &action {
         Guarded::Package { document, reload } => {
@@ -135,6 +138,7 @@ fn advance(app: &mut MaterialCraftApp, mut pending: Pending) {
                 }
                 return;
             }
+
             GuardStep::Discard(document) => {
                 if activate(app, document) {
                     let reload = matches!(pending.then, Guarded::Package { reload: true, .. });
@@ -165,6 +169,7 @@ fn advance(app: &mut MaterialCraftApp, mut pending: Pending) {
                 app.pending_load = None;
                 return;
             }
+
             GuardStep::Finished => {
                 perform(app, pending.then);
                 return;
@@ -247,20 +252,23 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
         return;
     }
 
-    let message = all_packages.then(|| {
+    let message = (all_packages && scope == CloseScope::Quit).then(|| {
         crate::i18n::trf(
             "Save changes to all {count} modified packages before quitting?\n“Don't Save” discards changes in all of them.",
             &[("count", &remaining)],
         )
     });
+    if let Some(answer) = question(ui, scope, &app.session.pkg.name, message) {
+        answer_prompt(app, answer);
+    }
+}
+
+fn question(ui: &mut egui::Ui, scope: CloseScope, name: &str, message: Option<String>) -> Option<CloseAnswer> {
     if crate::appearance::is_graphite(&craft_ui::runtime::env::Env::of(ui)) {
-        if let Some(answer) = question(ui, scope, &app.session.pkg.name, message) {
-            answer_prompt(app, answer);
-        }
-        return;
+        return graphite_question(ui, scope, name, message);
     }
 
-    let mut dialog = UnsavedChangesDialog::new(scope, app.session.pkg.name.clone()).title(crate::i18n::tr("Unsaved Changes"));
+    let mut dialog = UnsavedChangesDialog::new(scope, name).title(crate::i18n::tr("Unsaved Changes"));
     if let Some(message) = message {
         dialog = dialog.message(message);
     }
@@ -269,12 +277,11 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     let mut open = true;
     let question = craft_ui::runtime::env::with_values(ui, crate::appearance::dialog::prompt_style, |ui| dialog.opened(Bind::bound(&mut open)).show(ui));
     crate::appearance::dialog::prompt_band(ui, question.response.layer_id);
-    if let Some(answer) = question.answer {
-        answer_prompt(app, answer.answer);
-    }
+
+    question.answer.map(|answer| answer.answer)
 }
 
-fn question(ui: &mut egui::Ui, scope: CloseScope, name: &str, message: Option<String>) -> Option<CloseAnswer> {
+fn graphite_question(ui: &mut egui::Ui, scope: CloseScope, name: &str, message: Option<String>) -> Option<CloseAnswer> {
     use craft_keymap::{Chord, Key, Mods};
     use craft_ui::dialog::DialogWords;
     use craft_ui::runtime::{env::Env, words::CommonWords};

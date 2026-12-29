@@ -449,6 +449,7 @@ fn one_window_save_answer_opens_each_file_picker_in_turn() {
     assert_eq!(crate::unsaved::close_requested(&mut app), CloseDecision::Hold);
     let mut harness = answer_prompt_with_save(app);
     let app = harness.state_mut();
+
     assert_eq!(files.open(), 1);
     answer_all(app, &files, saved(&first_path));
 

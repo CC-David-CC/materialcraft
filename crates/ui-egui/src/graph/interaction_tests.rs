@@ -107,10 +107,12 @@ fn right_click_in_a_frame_keeps_the_selected_nodes_and_opens_the_node_menu() {
         frames.app.ui.frame_all = true;
         frames.run(Vec::new(), Modifiers::NONE);
         let pos = frames.center(node);
+
         assert!(frames.app.graph.frames[0].1.contains(pos));
         right_click(&mut frames, pos);
         assert_eq!(frames.app.session.annotation_selection, None, "{def}");
         assert_eq!(frames.app.session.selection, [other, node], "{def}");
+        assert_eq!(frames.app.graph.inspected_node, Some(node), "Properties keeps the first selected node");
         assert!(has_menu_row(&frames, "Edit graph"), "{def}");
 
         for pressed in [true, false] {
@@ -136,6 +138,7 @@ fn right_click_in_a_frame_opens_the_function_and_fx_map_node_actions() {
         frames.app.run("graph.frame.add", json!({"rect":[-512,-512,1024,1024]})).unwrap();
         frames.run(Vec::new(), Modifiers::NONE);
         let pos = frames.app.graph.rects[0].1.center();
+
         assert!(frames.app.graph.frames[0].1.contains(pos));
         right_click(&mut frames, pos);
         assert_eq!(frames.app.session.annotation_selection, None, "{action}");
@@ -162,6 +165,7 @@ fn the_first_function_graph_context_menu_opens_at_the_pointer() {
         if has_menu_row(&frames, "Function Graph") {
             break;
         }
+
         frames.run(Vec::new(), Modifiers::NONE);
     }
     frames.click(frames.rect_of(Role::MenuItem, "Function Graph").center(), Modifiers::NONE);
@@ -176,12 +180,14 @@ fn the_first_function_graph_context_menu_opens_at_the_pointer() {
     right_click(&mut frames, pos);
 
     let add = frames.rect_of(Role::MenuItem, "Add Node");
+
     assert!(add.left_top().distance(pos) < add.height(), "Add Node at {add:?} should open next to the first click at {pos:?}");
 
     frames.click(frames.rect_of(Role::MenuItem, "Add Dot Node").center(), Modifiers::NONE);
     frames.run(Vec::new(), Modifiers::NONE);
     let graph = frames.app.session.graph().unwrap().function.as_ref().unwrap();
     let dot = graph.nodes.iter().find(|node| node.op == "passthrough").unwrap();
+
     assert!(frames.center(NodeId(u64::from(dot.id))).distance(pos) < 1.0, "place the Dot at the original click");
     assert!(!has_menu_row(&frames, "Add Node"));
 }
@@ -340,6 +346,7 @@ fn dragging_a_connected_dot_in_a_frame_moves_only_the_dot_and_keeps_its_ports_li
     let zoom = frames.app.ui.graph_camera.zoom;
     drag(&mut frames, center, center + vec2(32.0, 64.0) * zoom);
     let after = frames.app.session.graph().unwrap();
+
     assert_ne!(after.node(dot).unwrap().pos, before.node(dot).unwrap().pos);
     assert_eq!(after.frames, before.frames);
     for id in [source, target] {
@@ -355,6 +362,7 @@ fn dragging_a_connected_dot_in_a_frame_moves_only_the_dot_and_keeps_its_ports_li
     let (start, end) = (port(&frames, source, true), port(&frames, dot, false));
     drag(&mut frames, start, end);
     let reconnected = &frames.app.session.graph().unwrap().connections;
+
     assert_eq!(reconnected.len(), before.connections.len());
     assert!(before.connections.iter().all(|wire| reconnected.contains(wire)));
 
@@ -395,6 +403,7 @@ fn frame_resize_follows_each_edge_and_corner_without_carrying_nodes() {
         drag(&mut frames, from, from + delta);
         let after = frames.app.graph.frames[0].1;
         let expected = egui::Rect::from_min_max(before.min + delta * (-side).max(egui::Vec2::ZERO), before.max + delta * side.max(egui::Vec2::ZERO));
+
         assert!(after.min.distance(expected.min) < 1.0 && after.max.distance(expected.max) < 1.0, "{cursor:?} {after:?} expected {expected:?}");
         assert_eq!(frames.center(node), center);
         frames.app.session.undo().unwrap();
@@ -420,17 +429,21 @@ fn frame_resize_snaps_only_the_dragged_sides_to_the_current_grid() {
     frames.run(vec![Event::PointerMoved(to)], modifiers);
     frames.run(Vec::new(), modifiers);
     let preview = frames.app.graph.frames[0].1;
+
     assert_eq!(frames.app.session.graph().unwrap().frames[0].rect, [13.0, 17.0, 400.0, 320.0]);
 
     frames.run(vec![button(to, false)], modifiers);
     frames.run(Vec::new(), modifiers);
     let edge = frames.app.graph.frames[0].1;
+
     assert_eq!(edge, preview, "release keeps the snapped preview");
-    // The right edge at 413 moves to 379 and snaps to 360. The left, top and bottom stay off grid.
+
+    // The right edge at 413 moves to 379 and snaps to 360. The left, top and bottom stay off grid
     assert_eq!(frames.app.session.graph().unwrap().frames[0].rect, [13.0, 17.0, 347.0, 320.0]);
 
     drag(&mut frames, edge.left_bottom(), edge.left_bottom() + vec2(34.0, -59.0) * zoom);
-    // The corner at (13, 337) moves to (47, 278) and snaps to (40, 280).
+
+    // The corner at (13, 337) moves to (47, 278) and snaps to (40, 280)
     assert_eq!(frames.app.session.graph().unwrap().frames[0].rect, [40.0, 17.0, 320.0, 263.0]);
 }
 
@@ -480,6 +493,23 @@ fn frame_title_and_top_strip_select_but_the_body_is_canvas() {
 }
 
 #[test]
+fn opening_the_canvas_menu_preserves_a_selected_frame() {
+    for edge in [true, false] {
+        let mut frames = Frames::new(new_session());
+        frames.app.run("graph.frame.add", json!({"rect":[0,0,512,320]})).unwrap();
+        frames.app.ui.frame_all = true;
+        frames.run(Vec::new(), Modifiers::NONE);
+        let (id, frame) = frames.app.graph.frames[0];
+        frames.click(frame.center_top() + vec2(0.0, 8.0), Modifiers::NONE);
+
+        right_click(&mut frames, if edge { frame.right_center() } else { frame.center() });
+
+        assert_eq!(frames.app.session.annotation_selection, Some(materialcraft_engine::AnnotationSelection::Frame(id)));
+        assert!(has_menu_row(&frames, "Add Node"));
+    }
+}
+
+#[test]
 fn frame_moves_and_resizes_leave_the_marquee_to_empty_space_in_every_editor() {
     let mut function = new_session();
     materialcraft_engine::execute(&mut function, "file.new", &json!({"kind":"function"})).unwrap();
@@ -489,7 +519,8 @@ fn frame_moves_and_resizes_leave_the_marquee_to_empty_space_in_every_editor() {
         frames.run(vec![Event::PointerMoved(from)], modifiers);
         frames.run(vec![button(from, true)], modifiers);
         let to = from + vec2(64.0, 38.0);
-        // Inspect both the start of the drag and the preview after the frame has moved.
+
+        // Inspect both the start of the drag and the preview after the frame has moved
         for at in [from.lerp(to, 0.6), to] {
             let shapes = frames.draw_frame(vec![Event::PointerMoved(at)], modifiers);
             if let Some(icon) = expected {
@@ -519,10 +550,12 @@ fn frame_moves_and_resizes_leave_the_marquee_to_empty_space_in_every_editor() {
         let title = frames.canvas_runs.iter().find(|(text, ..)| text == "Backdrop").unwrap().1.center();
         sweep(&mut frames, title, false, Some(CursorIcon::Grabbing));
         let moved = frames.app.graph.frames[0].1;
+
         assert!(moved.left() > before.left() && moved.top() > before.top());
 
         sweep(&mut frames, moved.left_center() - vec2(2.0, 0.0), false, Some(CursorIcon::ResizeHorizontal));
         let resized = frames.app.graph.frames[0].1;
+
         assert!(resized.width() < moved.width());
 
         sweep(&mut frames, resized.left_top() + vec2(24.0, 40.0), true, None);
@@ -541,6 +574,7 @@ fn an_overlapping_frame_body_leaves_the_lower_title_and_resize_handles_active() 
     let title = frames.canvas_runs.iter().find(|(text, ..)| text == "Outer").unwrap().1.center();
     let outer = frames.app.graph.frames[0].1;
     let upper = frames.app.graph.frames[1].1;
+
     assert!(upper.contains(title) && upper.contains(outer.left_center()));
     frames.click(title, Modifiers::NONE);
     assert_eq!(frames.app.session.annotation_selection, Some(materialcraft_engine::AnnotationSelection::Frame(id)));
@@ -590,10 +624,12 @@ fn frame_resize_keeps_wires_and_ports_above_the_edge() {
     frames.app.run("graph.frame.add", json!({"rect":[at.x - 128.0,at.y,512,200]})).unwrap();
     frames.run(Vec::new(), Modifiers::NONE);
     let before = frames.app.graph.frames[0].1;
+
     assert!((start.y - before.top()).abs() < 1.0);
     drag(&mut frames, start, end);
     let (wire, curve) = frames.app.graph.wires[0].clone();
     let middle = Frames::wire_midpoint(&curve);
+
     assert!((middle.y - before.top()).abs() < 1.0);
     frames.run(vec![Event::PointerMoved(middle)], Modifiers::NONE);
     assert!(frames.app.graph.hovered_frame.is_none());
@@ -622,6 +658,7 @@ fn frame_resize_edits_the_active_function_and_fx_map_graph() {
         let expected = view.to_screen(craft_behavior::kurbo::Point::new(f64::from(x), f64::from(y)));
         drag(&mut frames, before.min, to);
         let after = frames.app.graph.frames[0].1;
+
         assert!(after.min.distance(expected) < 1.0 && after.max.distance(before.max) < 1.0, "{before:?} -> {after:?} expected {expected:?}");
         frames.app.session.undo().unwrap();
         assert_eq!(frames.app.session.pkg, original);
@@ -643,6 +680,7 @@ fn frame_drag_selects_the_border_and_moves_comments_and_nodes_together() {
     let zoom = frames.app.ui.graph_camera.zoom;
     drag(&mut frames, from, from + vec2(64.0, 32.0) * zoom);
     let graph = frames.app.session.graph().unwrap();
+
     assert_eq!(graph.node(node).unwrap().pos, [128.0, 96.0]);
     assert_eq!(graph.comments[0].pos, [128.0, 252.0]);
     assert_eq!(frames.app.session.annotation_selection, Some(materialcraft_engine::AnnotationSelection::Frame(id)));
@@ -1234,12 +1272,14 @@ fn processor_image_inputs_reveal_the_next_slot_and_keep_later_connections_visibl
         frames.app.run("graph.connect", json!({"from": source, "to": target, "toPort": format!("{prefix}1")})).unwrap();
         frames.run(Vec::new(), Modifiers::NONE);
         let pair = [format!("{prefix}0"), format!("{prefix}1"), format!("{prefix}2")];
+
         assert_eq!(visible(&frames), pair, "{definition}");
         frames.app.run("graph.disconnect", json!({"to": target, "toPort": pair[0]})).unwrap();
         frames.run(Vec::new(), Modifiers::NONE);
         assert_eq!(visible(&frames), pair, "{definition}");
         let graph = frames.app.session.graph().unwrap();
         let sources = pair.each_ref().map(|port| graph.input_of(NodeId(target), port).map(|wire| wire.from.0));
+
         assert_eq!(sources, [None, Some(source), None], "{definition}");
         for slot in [0, 2, 3] {
             frames.app.run("graph.connect", json!({"from": source, "to": target, "toPort": format!("{prefix}{slot}")})).unwrap();
@@ -1380,6 +1420,7 @@ fn function_output_diagnostics_use_the_canvas_corner_without_resizing_the_view()
     let warning = "No output node defined";
     for message in [expected, warning] {
         let bounds = frames.rect_of(Role::Label, message);
+
         assert!(
             canvas.contains_rect(bounds) && bounds.center().x < canvas.center().x && bounds.top() > canvas.center().y,
             "{message} {bounds:?} in {canvas:?}"
@@ -1393,13 +1434,14 @@ fn function_output_diagnostics_use_the_canvas_corner_without_resizing_the_view()
     assert!(frames.canvas_text.iter().any(|text| text == expected));
     assert!(!frames.canvas_text.iter().any(|text| text == warning));
 
-    // Even a sampler outside the result branch needs its disconnected input warning while inspected.
+    // Even a sampler outside the result branch needs its disconnected input warning while inspected
     let sampler = graph.add("samplecol", &[], Some(Value::Int2([0, 0])));
     frames.app.run("graph.function.set", json!({"target": target, "function": graph})).unwrap();
     frames.app.function_editor.as_mut().unwrap().selection = vec![sampler];
     frames.run(Vec::new(), Modifiers::NONE);
     let missing = "Image input 0 · No source connected. Sampling returns zero.";
     let bounds = frames.rect_of(Role::Label, missing);
+
     assert!(canvas.contains_rect(bounds) && bounds.center().x < canvas.center().x && bounds.top() > canvas.center().y);
     frames.app.function_editor.as_mut().unwrap().selection = vec![source];
     frames.run(Vec::new(), Modifiers::NONE);
@@ -1621,7 +1663,8 @@ fn pins_and_comments_snap_on_creation_and_drag_unless_moving_freely() {
             if command == "graph.pin.add" { graph.pins[0].1.center() } else { graph.comments[0].1.center() }
         };
         assert_eq!(position(&frames), vec2(x + 20.0, y), "{command}");
-        // Return to snapping from an off-grid position. The tip or origin must land on the grid even then.
+
+        // Return to snapping from an off-grid position. The tip or origin must land on the grid even then
         for (snap, modifiers) in [(true, Modifiers::NONE), (true, Modifiers::CTRL | Modifiers::COMMAND), (false, Modifiers::NONE), (true, Modifiers::NONE)] {
             frames.app.ui.prefs.snap_to_grid = snap;
             let zoom = crate::annotation::camera(&frames.app).zoom as f32;
@@ -1637,6 +1680,7 @@ fn pins_and_comments_snap_on_creation_and_drag_unless_moving_freely() {
             frames.run(vec![Event::PointerMoved(to)], modifiers);
             frames.run(Vec::new(), modifiers);
             let preview = point(&frames);
+
             assert_eq!(cursor::current(&frames.ctx), Some(CursorIcon::Grabbing.into()), "{command}");
             assert!(preview.distance(from + expected * zoom) < 1.0, "{command} preview {from:?} -> {preview:?}, expected {expected:?} at {zoom}");
             assert_eq!(position(&frames), before, "preview must not edit the graph");
@@ -1670,7 +1714,7 @@ fn navigation_pins_can_be_selected_dragged_and_deleted() {
         assert_eq!(serde_json::to_value(frames.app.session.annotation_selection).unwrap(), json!({"kind": "pin", "id": id}));
         assert_eq!(crate::properties::title(&frames.app), "Navigation Pin - Properties");
 
-        // Re-click the same marker after another inspector took over and the dock was closed.
+        // Re-click the same marker after another inspector took over and the dock was closed
         let selected = frames.app.session.annotation_selection;
         crate::view3d::inspect(&mut frames.app, crate::view3d::Subject::Camera);
         frames.app.ui.dock.close(crate::docking::Panel::Properties);
@@ -1694,6 +1738,7 @@ fn navigation_pins_can_be_selected_dragged_and_deleted() {
         let zoom = frames.app.ui.graph_camera.zoom;
         drag(&mut frames, from, from + vec2(64.0, 32.0) * zoom);
         let after = frames.app.session.graph().unwrap().pins[0].pos;
+
         assert!((after[0] - before[0] - 64.0).abs() < 0.01);
         assert!((after[1] - before[1] - 32.0).abs() < 0.01);
         frames.app.session.undo().unwrap();

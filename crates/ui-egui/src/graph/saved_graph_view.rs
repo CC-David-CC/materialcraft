@@ -148,15 +148,11 @@ impl SavedGraphView {
         app.ui.frame_all = self.frame_all;
         app.graph.pending_views = self.pending_views;
 
-        let has_node = |id: &NodeId| {
-            app.session
-                .graph()
-                .is_ok_and(|g| g.function.as_ref().map_or_else(|| g.node(*id).is_ok(), |f| u32::try_from(id.0).ok().is_some_and(|id| f.node(id).is_some())))
-        };
+        let live = |id: &NodeId| has_node(&app.session, *id);
 
         let mut selection = self.selection;
-        selection.retain(has_node);
-        app.graph.inspected_node = self.inspected.filter(has_node);
+        selection.retain(live);
+        app.graph.inspected_node = self.inspected.filter(live);
         app.session.selection = selection;
         app.graph.selected_wires = self.wires;
         app.graph.annotation_target = self.annotation_target.clone();
@@ -172,22 +168,35 @@ impl SavedGraphView {
         app.inspected_resource = None;
         crate::properties::clear_breadcrumb(app);
         app.reconcile_editors();
-        if let Some(editor) = &mut app.function_editor
-            && let Some(graph) = editor.command_target().and_then(|target| target.current(&app.session).ok())
-        {
-            editor.selection.retain(|id| graph.node(*id).is_some());
-            editor.inspected_node = editor.inspected_node.filter(|id| graph.node(*id).is_some());
-        }
-
-        if let Some(editor) = &mut app.pattern_editor
-            && let Some(graph) = app.session.graph().ok().and_then(|g| crate::properties::pattern_graph(g, editor.node))
-        {
-            editor.selection.retain(|id| graph.nodes.iter().any(|node| node.id == *id));
-            editor.inspected_node = editor.inspected_node.filter(|id| graph.nodes.iter().any(|node| node.id == *id));
-        }
+        retain_editor_nodes(app);
 
         if !super::view_tabs::is_floating(app, app.view_tabs.active_id()) {
             app.ui.dock.focus(Panel::Graph);
         }
+    }
+}
+
+fn has_node(session: &Session, id: NodeId) -> bool {
+    session.graph().is_ok_and(|graph| {
+        graph.function.as_ref().map_or_else(|| graph.node(id).is_ok(), |function| u32::try_from(id.0).ok().is_some_and(|id| function.node(id).is_some()))
+    })
+}
+
+/// Keep selection and inspection on live nodes when a graph changes outside its canvas.
+pub(crate) fn retain_editor_nodes(app: &mut MaterialCraftApp) {
+    app.graph.inspected_node = app.graph.inspected_node.filter(|id| has_node(&app.session, *id));
+
+    if let Some(editor) = &mut app.function_editor
+        && let Some(graph) = editor.command_target().and_then(|target| target.current(&app.session).ok())
+    {
+        editor.selection.retain(|id| graph.node(*id).is_some());
+        editor.inspected_node = editor.inspected_node.filter(|id| graph.node(*id).is_some());
+    }
+
+    if let Some(editor) = &mut app.pattern_editor
+        && let Some(graph) = app.session.graph().ok().and_then(|g| crate::properties::pattern_graph(g, editor.node))
+    {
+        editor.selection.retain(|id| graph.nodes.iter().any(|node| node.id == *id));
+        editor.inspected_node = editor.inspected_node.filter(|id| graph.nodes.iter().any(|node| node.id == *id));
     }
 }

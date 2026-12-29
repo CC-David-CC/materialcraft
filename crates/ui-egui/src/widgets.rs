@@ -182,6 +182,7 @@ pub(crate) fn thumb_ink(env: &Env, response: &Response, base: Color32, hovered: 
     if !env.enabled || env.read_only || !response.enabled() {
         return base;
     }
+
     if hovered || pressed {
         crate::toolbar::request_hand(&response.ctx);
     }
@@ -189,7 +190,8 @@ pub(crate) fn thumb_ink(env: &Env, response: &Response, base: Color32, hovered: 
     let hover = fade(&response.ctx, env, response.id.with("thumb-hover"), hovered, Trigger::Hover);
     let press = fade(&response.ctx, env, response.id.with("thumb-press"), held, Trigger::State);
     let colors = &env.tokens.color;
-    // Unlike a toolbar glyph, a light-theme thumb needs white against the accent rail.
+
+    // Unlike a toolbar glyph, a light-theme thumb needs white against the accent rail
     let hot = if env.view().mode() == craft_theme::Mode::Light { crate::appearance::graphite::ACTIVE_GLYPH } else { colors.text.normal };
     blend(blend(base, rgba_color(hot), hover), rgba_color(colors.state.pressed), press)
 }
@@ -483,6 +485,7 @@ fn check_slider_thumb(theme: craft_theme::ThemePair, mode: craft_theme::ModeChoi
     h.hover_at(bounds.center());
     h.run_steps(30);
     let lit = thumb(&h);
+
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
     assert_ne!(rest, lit);
     if mode == craft_theme::ModeChoice::Light {

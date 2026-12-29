@@ -66,7 +66,7 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         }
     }
 
-    // The title path, tools and creation strip each own their vertical padding.
+    // The title path, tools and creation strip each own their vertical padding
     let gap = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     super::graph_header::show(app, ui);
@@ -212,10 +212,11 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let layers = annotations::layers(app);
     let mut given = app.ui.graph_camera.view(viewport);
     let moving = app.graph.drag_offset(&ctx, &given);
-    // Hover clears a material title only while the pointer is free. Keep every
-    // title readable during a drag, including cards the pointer passes over.
+
+    // Keep titles readable under the pointer throughout a drag
     let dragging = app.graph.node_move.is_some() || ctx.input(|input| input.pointer.is_decidedly_dragging());
     let graphite = crate::appearance::is_graphite(&Env::of(ui));
+
     // Hold one snapshot for the whole pass so the kinds can borrow their authored data
     let Ok(graph) = app.session.graph() else { return };
     if app.graph.material_topology.as_ref().is_none_or(|cached| !cached.matches(app, graph)) {
@@ -225,7 +226,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let Some(topology) = app.graph.material_topology.clone() else { return };
     let mut list = node_list(app, graph, &topology, &layers, moving, graphite);
 
-    // A sizing pass does not publish its camera. Preserve the Explorer jump for the visible canvas.
+    // A sizing pass does not publish its camera. Preserve the Explorer jump for the visible canvas
     if !craft_ui::runtime::measure::active(&ctx)
         && let Some((target, node)) = app.graph.center_output.take()
         && target == materialcraft_engine::GraphTarget::active(&app.session)
@@ -333,7 +334,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             let edge = fade(list.topology.ids[at].0, over, item.row.selected);
                             kind.face.prepare(over, item.row.selected, failed, title_size, edge);
                             kind.dragging.set(dragging);
-                            kind.prepare_thumbnail(app, &ctx, list.topology.ids[at], &thumbnails);
+                            kind.prepare_thumbnail(app, &ctx, list.topology.thumbnail_graph, list.topology.ids[at], &thumbnails);
                             let node = Node::new(*id, kinds[at]);
                             node.failed(failed).bypassed(bypassed)
                         });
@@ -341,6 +342,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                         let radius = crate::graph::port_radius(&label_style);
                         let drop = PortDrop::at_release(ui.ctx(), &response, &space.view, &list.positions, &kinds, radius);
                         paint.finish(ui, space.view.rect, radius, app.graph.frame_owns_press());
+
                         // Exports show all nodes at full opacity
                         if !exporting {
                             super::node_fade::fade_unmatched(
@@ -491,13 +493,15 @@ fn diagnostics(ui: &mut Ui, rect: Rect, failed: usize, placeholders: usize, deta
     if failed == 0 && placeholders == 0 && detail.is_none() {
         return;
     }
+
     let env = Env::of(ui);
     let (inset, gap) = (env.tokens.space.pad.regular, env.tokens.space.gap.tight);
     let area = rect.shrink(inset);
     if !area.is_positive() {
         return;
     }
-    // A card panned across this corner must not obscure the warning.
+
+    // A card panned across this corner must not obscure the warning
     let layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("graph-diagnostics"));
     ui.ctx().set_sublayer(ui.layer_id(), layer);
     let mut corner = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
@@ -516,6 +520,7 @@ fn diagnostics(ui: &mut Ui, rect: Rect, failed: usize, placeholders: usize, deta
         let text = format!("{} {failed} {}", icon::WARNING, tr("node(s) failed"));
         message(text, Tone::Bad);
     }
+
     // Placeholders for missing SBS nodes are a soft warning, not a failure
     if placeholders > 0 {
         let text = format!("{} {placeholders} {}", icon::WARNING, tr("missing node(s), see the Console"));

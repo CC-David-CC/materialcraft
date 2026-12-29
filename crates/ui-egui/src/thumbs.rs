@@ -19,6 +19,7 @@ pub struct Thumbs {
     #[cfg(not(target_arch = "wasm32"))]
     persistence: Option<preview_cache_settings::PreviewCacheMaintenance>,
     clear_epoch: u64,
+    pub(crate) node_epoch: u64,
     last_pending_face: std::cell::Cell<Option<u64>>,
 }
 
@@ -435,28 +436,37 @@ mod tests {
 
         // Leave the reduction queued to control when it is abandoned
         let store = Thumbnails::in_context(&ctx, NODE_THUMB_STORE, ThumbnailOptions::new().lanes(0));
-        let image = Image::filled(512, 512, Kind::Gray, [0.5; 4]);
-        let weak = Arc::downgrade(image.shared_data());
-        let key = NodeThumb { node: egui::Id::unique("node"), port: 0 };
+        let images = [0.25, 0.5, 0.75].map(|gray| Image::filled(512, 512, Kind::Gray, [gray; 4]));
+        let planes = images.each_ref().map(|image| Arc::downgrade(image.shared_data()));
+        let keys = [1, 2, 3].map(|id| NodeThumb { node: egui::Id::unique(("node", id)), port: 0 });
         let assert_no_thumbnail_updates = |mut frame: egui::FullOutput| {
             // These headless frames have no painter to take the font atlas update
             frame.textures_delta.set.remove(&egui::TextureId::default());
-            assert!(frame.textures_delta.is_empty(), "the queued thumbnail produced a texture update");
+            let empty = frame.textures_delta.is_empty();
+            frame.textures_delta.clear();
+
+            assert!(empty, "the queued thumbnail produced a texture update");
         };
 
         assert_no_thumbnail_updates(ctx.run_ui(Default::default(), |ui| {
-            let face = NodeFace { image: &image, cook: 17 };
-            assert!(matches!(thumbs.node_face(ui.ctx(), &store, &key, face), TextureState::Loading { .. }));
+            for (key, image) in keys.iter().zip(&images) {
+                let face = NodeFace { image, cook: 17 };
+
+                assert!(matches!(thumbs.node_face(ui.ctx(), &store, key, face), TextureState::Loading { .. }));
+            }
+
             thumbs.finish_node_frame(ui.ctx());
         }));
-        drop(image);
-        assert!(weak.upgrade().is_some());
+        drop(images);
+
+        assert!(planes.iter().all(|plane| plane.upgrade().is_some()));
 
         for _ in 0..3 {
             assert_no_thumbnail_updates(ctx.run_ui(Default::default(), |ui| thumbs.finish_node_frame(ui.ctx())));
         }
-        assert!(weak.upgrade().is_none());
-        assert!(store.waited(&ctx, &key).is_none());
+
+        assert!(planes.iter().all(|plane| plane.upgrade().is_none()));
+        assert!(keys.iter().all(|key| store.waited(&ctx, key).is_none()));
     }
 
     #[test]
@@ -498,6 +508,7 @@ mod tests {
                 let ThumbRender::Later(job) = (NodeFace { image: &image, cook: 1 }).render(&key, &request) else {
                     panic!("the graph frame must only enqueue the full reduction");
                 };
+
                 job
             };
             let cancelled = Cancel::new();
@@ -505,6 +516,7 @@ mod tests {
             assert!(matches!(queued()(&cancelled).unwrap(), LoadedPicture::Blank));
             let LoadedPicture::Image(picture) = queued()(&Cancel::new()).unwrap() else { panic!("missing face") };
             let mean = picture.pixels.iter().map(|p| f64::from(p.r())).sum::<f64>() / picture.pixels.len() as f64;
+
             assert!((mean - 255.0 / 64.0).abs() < 0.5, "stripe phase {phase} averaged {mean}");
         }
 
@@ -512,8 +524,10 @@ mod tests {
         let face = NodeFace { image: &strip, cook: 1 };
         let ThumbRender::Later(job) = face.render(&key, &ThumbRequest::for_cell(4096.0, 1.0)) else { panic!("missing reduction") };
         let LoadedPicture::Image(picture) = job(&Cancel::new()).unwrap() else { panic!("missing strip") };
+
         assert_eq!(picture.size, [NODE_FACE_SIDE as usize, 2]);
         let (top, bottom) = picture.pixels.split_at(picture.size[0]);
+
         assert!(top.iter().all(|p| p.r() == 0) && bottom.iter().all(|p| p.r() == 255));
     }
 

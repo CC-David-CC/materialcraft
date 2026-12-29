@@ -84,12 +84,14 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
 
     let mut open = true;
+
     // The panel's export, or another, runs on a worker: Export waits for it
     #[cfg(not(target_arch = "wasm32"))]
     let busy = app.material_export.busy();
     #[cfg(target_arch = "wasm32")]
     let busy = false;
-    // The list owns its scroll. The path, layer tools and Export stay in place as it grows.
+
+    // The list owns its scroll. The path, layer tools and Export stay in place as it grows
     let env = Env::of(ui);
     let tokens = &env.tokens;
     let size = egui::vec2(tokens.size.dialog.wrap, 12.0 * (tokens.size.control.md + tokens.space.gap.row));
@@ -108,6 +110,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         if !busy {
             return bar;
         }
+
         bar.footer(|ui, _| {
             Spinner::new().show(ui);
             Text::new(tr("Exporting...")).shade(Shade::Muted).show(ui);
@@ -117,6 +120,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         if !crate::appearance::is_graphite(&env) {
             return body(ui, &mut panel);
         }
+
         let content = crate::appearance::dialog::body().fill().show(ui, |ui, _| body(ui, &mut panel));
         crate::appearance::dialog::footer_rule(ui, content.output.rect);
         content.inner.flatten()

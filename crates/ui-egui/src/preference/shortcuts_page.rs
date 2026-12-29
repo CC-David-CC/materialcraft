@@ -151,9 +151,10 @@ fn action_menu(id: &str) -> Option<&'static str> {
 fn application_action(def: &CommandDef) -> bool {
     let id = def.command.id.as_str();
     if id == "ui.graph.nodeSearch" && def.command.params.get("via").is_some() {
-        // Graph preferences own the optional Tab behavior.
+        // Graph preferences own the optional Tab behavior
         return false;
     }
+
     !def.defaults.is_empty()
         || id.starts_with("view2d.channel.")
         || id.starts_with("view3d.tool.")
@@ -176,6 +177,7 @@ fn category(def: &CommandDef) -> &'static str {
     if def.command.id == "window.quit" {
         return "File";
     }
+
     action_menu(&def.command.id).unwrap_or("Application")
 }
 
@@ -243,6 +245,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Opt
     if tab == ShortcutTab::Mouse {
         return super::gesture_rows::rows(ui, state, platform);
     }
+
     let Some(draft) = state.draft.as_ref() else { return false };
     let overrides = &draft.overrides;
     let (search, key_search) = (state.shortcut_search.to_lowercase(), state.shortcut_key_search.to_lowercase());
@@ -259,7 +262,9 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Opt
         if !matches(label, category) && !command.id.to_lowercase().contains(&search) {
             return;
         }
+
         let key = command.key_text();
+
         // For saved entries show the active keys, including the fallback for stale overrides
         let mut shortcuts = if let Some(live) = map.as_ref()
             && overrides.get(&key).is_some()
@@ -276,11 +281,13 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Opt
         if state.only_assigned && shortcuts.is_empty() || !key_search.is_empty() && !shortcuts.iter().any(|text| keys_match(text)) {
             return;
         }
+
         found = true;
         let waiting = state.capturing.as_ref().filter(|(id, _)| id == key.as_ref()).map(|(_, slot)| *slot);
         let slots =
             Slots { label, keys: &shortcuts, customized: overrides.get(&key).is_some() || buttons.is_some(), waiting, recorded: state.recorded, mouse: false };
         let mut response = Response::default();
+
         // Keep the scroll extent and keyboard stops without building the whole node library
         for slot in 0..slots.count() {
             Lazy::new((key.as_ref(), slot), row_height).show(ui, |ui| {

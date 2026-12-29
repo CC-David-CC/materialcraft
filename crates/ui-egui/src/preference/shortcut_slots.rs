@@ -130,6 +130,7 @@ fn editing_and_resetting_are_aligned_with_or_without_an_add_button() {
         let edit = button("Shortcut for Save");
         let add = button("Add shortcut for Save");
         let reset = button("Reset shortcut for Save");
+
         assert!(edit.right() < add.left() && add.right() < reset.left() && reset.right() <= width);
         assert_eq!(button("Shortcut for Open").x_range(), edit.x_range());
         assert_eq!(button("Reset shortcut for Open").x_range(), reset.x_range());

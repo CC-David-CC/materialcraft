@@ -193,6 +193,7 @@ mod tests {
             let turns = h.get_by_role_and_label(Role::Group, "Pattern rotation in turns").rect();
             let degrees = h.get_by_role_and_label(Role::Group, "Pattern rotation").rect();
             let fields = turns.union(degrees);
+
             assert!(dial.is_positive() && (dial.width() - dial.height()).abs() <= 1.0, "{width} {dial:?}");
             if dial.bottom() <= fields.top() {
                 assert!((dial.center().x - fields.center().x).abs() <= 1.0);

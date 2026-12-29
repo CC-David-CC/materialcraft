@@ -60,7 +60,7 @@ pub(super) fn editor(
             let shown = app.function_json.get(&key).cloned().unwrap_or_else(|| serde_json::to_string_pretty(function).unwrap_or_default());
             let mut text = shown.clone();
 
-            // Scroll longer functions inside the editor so both actions stay visible.
+            // Scroll longer functions inside the editor so both actions stay visible
             const EDITOR_LINES: usize = 8;
             TextField::new(tr("Function JSON"), Bind::bound(&mut text)).lines(EDITOR_LINES).max_lines(EDITOR_LINES).mono().show(ui);
             if text != shown {

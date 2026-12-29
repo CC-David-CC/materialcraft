@@ -17,6 +17,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, graph: &Graph, ancho
     if selected.len() != ids.len() || selected.len() < 2 {
         return;
     }
+
     super::section(ui, "selection", tr("Selected nodes"), |ui| {
         let count = selected.len();
         let enabled = selected.iter().filter(|node| !node.disabled).count();
@@ -31,11 +32,13 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, graph: &Graph, ancho
         if selected.iter().any(|node| matches!(node.def.as_str(), "input_value" | "output" | "dot")) {
             return;
         }
+
         for parameter in BaseParameter::ALL {
             let mixed = selected.iter().any(|node| super::parameter_control::base_changed(anchor, node, parameter));
             if !mixed {
                 continue;
             }
+
             let label = tr(parameter.label());
             let _ = Text::new(format!("{label} · {}", tr("Mixed values"))).show(ui);
             if selected.iter().any(|node| node.base.functions.contains_key(&parameter)) {

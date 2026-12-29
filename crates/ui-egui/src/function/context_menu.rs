@@ -126,12 +126,14 @@ mod tests {
         harness.run_steps(3);
 
         let add = harness.get_by_role_and_label(Role::MenuItem, "Add Node").rect();
+
         assert!(add.left_top().distance(at) < add.height(), "Add Node at {add:?} should stay by {at:?}");
         harness.get_by_role_and_label(Role::MenuItem, "Add Dot Node").click();
         harness.run_steps(3);
         let graph = harness.state().session.graph().unwrap().function.as_ref().unwrap();
         let dot = graph.nodes.iter().find(|node| node.op == "passthrough").unwrap();
         let original = shown.to_screen(craft_behavior::kurbo::Point::new(f64::from(dot.pos[0]), f64::from(dot.pos[1])));
+
         assert!(original.distance(at) < 1.0, "add the Dot at the graph point originally requested");
     }
 }

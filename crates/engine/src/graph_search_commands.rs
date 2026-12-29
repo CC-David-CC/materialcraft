@@ -114,7 +114,11 @@ fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
     match SelectionTarget::resolve(session, parameters)? {
         Some(SelectionTarget::Function(target)) => {
             let function = target.current(session)?;
-            let unused = unused_function_nodes(function);
+            if function.output.is_none() {
+                return Err(bad("graph.removeUnused", "the function has no output"));
+            }
+
+            let unused = unused_function_nodes(function)?;
             if !unused.is_empty() {
                 let mut edited = function.clone();
                 edited.nodes.retain(|node| !unused.contains(&node.id));
@@ -129,9 +133,14 @@ fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
             }
             return Ok(json!({"nodes": 0, "functionNodes": unused.len()}));
         }
+
         Some(SelectionTarget::Pattern(owner)) => {
             let pattern = SelectionTarget::pattern(session, owner)?;
-            let unused = unused_nodes(pattern, pattern.root);
+            if pattern.root.is_none() {
+                return Err(bad("graph.removeUnused", "the FX-Map has no root"));
+            }
+
+            let unused = unused_nodes(pattern, pattern.root)?;
             if !unused.is_empty() {
                 let mut edited = pattern.clone();
                 edited.nodes.retain(|node| !unused.contains(&node.id));
@@ -143,6 +152,7 @@ fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
             }
             return Ok(json!({"nodes": unused.len(), "functionNodes": 0}));
         }
+
         None => {}
     }
 
@@ -154,11 +164,22 @@ fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
     }
 
     let index = materialcraft_core::GraphIndex::new(graph);
-    let used: HashSet<NodeId> = outputs.iter().flat_map(|output| index.upstream(*output)).chain(outputs.iter().copied()).collect();
+    let used = index.required_nodes(&outputs);
     let unused: HashSet<NodeId> = graph.nodes.iter().map(|node| node.id).filter(|id| !used.contains(id)).collect();
-    let function_nodes = if functions { graph.functions().map(unused_function_nodes).map(|ids| ids.len()).sum() } else { 0 };
-    if unused.is_empty() && function_nodes == 0 {
-        return Ok(json!({"nodes": 0, "functionNodes": 0}));
+    if unused.is_empty() {
+        let mut needs_cleanup = false;
+        if functions {
+            for function in graph.functions() {
+                if !unused_function_nodes(function)?.is_empty() {
+                    needs_cleanup = true;
+                    break;
+                }
+            }
+        }
+
+        if !needs_cleanup {
+            return Ok(json!({"nodes": 0, "functionNodes": 0}));
+        }
     }
 
     let graph_name = graph.display_name().to_string();
@@ -169,22 +190,27 @@ fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
         .map(|node| format!("Removed unused node {} ({}) from {graph_name}", node_name(node), node.id.0))
         .collect();
 
-    session.edit("Remove unused nodes", |session| {
+    let function_nodes = session.edit("Remove unused nodes", |session| {
         let graph = session.graph_mut()?;
         graph.retain_nodes(|id| !unused.contains(&id));
+
+        let mut removed = 0;
         if functions {
             for function in graph.functions_mut() {
-                let drop = unused_function_nodes(function);
-                function.nodes.retain(|node| !drop.contains(&node.id));
+                let unused = unused_function_nodes(function)?;
+                removed += unused.len();
+                function.nodes.retain(|node| !unused.contains(&node.id));
             }
         }
+
         session.selection.retain(|id| !unused.contains(id));
         if session.view2d.node.is_some_and(|node| unused.contains(&node)) {
             session.view2d.node = None;
         }
 
-        Ok(())
+        Ok(removed)
     })?;
+
     for line in lines {
         session.log(line);
     }
@@ -196,17 +222,25 @@ fn remove_unused(session: &mut Session, parameters: &J) -> Result<J> {
     Ok(json!({"nodes": unused.len(), "functionNodes": function_nodes}))
 }
 
-fn unused_function_nodes(function: &FunctionGraph) -> HashSet<u32> {
-    unused_nodes(function, materialcraft_nodes::function::output_node(function).map(|node| node.id))
+fn unused_function_nodes(function: &FunctionGraph) -> Result<HashSet<u32>> {
+    if function.output.is_some() && materialcraft_nodes::function::output_node(function).is_none() {
+        return Err(bad("graph.removeUnused", "invalid function output"));
+    }
+
+    unused_nodes(function, function.output)
 }
 
 /// Follow function inputs or FX-Map children. A Set runs only if reached through an input,
 /// even when a Get elsewhere reads the same variable.
-fn unused_nodes<G: EditableGraph>(graph: &G, output: Option<u32>) -> HashSet<u32> {
-    let Some(output) = output else { return HashSet::new() };
+fn unused_nodes<G: EditableGraph>(graph: &G, output: Option<u32>) -> Result<HashSet<u32>> {
     let mut remaining: HashMap<_, _> = graph.nodes().iter().map(|node| (G::id(node), node)).collect();
-    if !remaining.contains_key(&output) || remaining.len() != graph.nodes().len() {
-        return HashSet::new();
+    if remaining.len() != graph.nodes().len() {
+        return Err(bad("graph.removeUnused", "duplicate node IDs"));
+    }
+
+    let Some(output) = output else { return Ok(HashSet::new()) };
+    if !remaining.contains_key(&output) {
+        return Err(bad("graph.removeUnused", "missing root node"));
     }
 
     let mut stack = vec![output];
@@ -215,5 +249,6 @@ fn unused_nodes<G: EditableGraph>(graph: &G, output: Option<u32>) -> HashSet<u32
             stack.extend(G::links(node).iter().flatten().copied());
         }
     }
-    remaining.into_keys().collect()
+
+    Ok(remaining.into_keys().collect())
 }

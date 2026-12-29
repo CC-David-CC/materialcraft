@@ -218,7 +218,8 @@ pub(crate) fn inspector_themes(ui: &egui::Ui, prefs: &Prefs) -> InspectorThemes 
     let divider = colors.line.divider;
     let background = colors.surface.chrome;
     let band = colors.surface.background;
-    // Keep a stronger theme rule, including high-contrast dividers.
+
+    // Keep a stronger theme rule, including high-contrast dividers
     let darken = craft_theme::relative_luminance(canvas) < craft_theme::relative_luminance(divider)
         && craft_theme::contrast_ratio(canvas, background) > craft_theme::contrast_ratio(divider, background);
     let (id, _, _) = selection(prefs);
@@ -231,6 +232,7 @@ pub(crate) fn inspector_themes(ui: &egui::Ui, prefs: &Prefs) -> InspectorThemes 
         if let Some(themes) = data.get_temp::<InspectorThemes>(key) {
             return Some(themes);
         }
+
         let mut theme = app_theme(&id, mode, prefs.accent)?;
         let pins = &mut theme.pins.get_mut(mode).colors;
         if contrast == craft_theme::Contrast::Standard {
@@ -241,10 +243,11 @@ pub(crate) fn inspector_themes(ui: &egui::Ui, prefs: &Prefs) -> InspectorThemes 
         }
         let body = ThemeScope::new().theme(Arc::new(theme.clone()));
         let (choices, choices_pressed) = if graphite {
-            // In a segmented row the buttons already rest on the raised gray.
+            // In a segmented row the buttons already rest on the raised gray
             let mut choices = theme.clone();
             let pins = choices.pins.get_mut(mode);
-            // Only an unselected option offers a different choice on hover.
+
+            // Only an unselected option offers a different choice on hover
             pins.refs.insert(ColorToken::AccentFillHover, ColorToken::AccentFill);
             pins.refs.insert(ColorToken::AccentFillPressed, ColorToken::AccentFill);
             pins.colors.extend([

@@ -77,8 +77,8 @@ pub(super) fn install(looks: &mut Looks) {
 /// Use the same sunken well and hairline as Search, and fill the entire square when checked.
 pub(crate) fn show_at(ui: &mut Ui, check: Checkbox<'_>, slot: egui::Rect, checked: bool, caption: Option<&egui::Response>) -> EditResponse<bool> {
     let env = Env::of(ui);
-    // Craft draws the new check mark on the release frame. Resolve its backing from the same
-    // edit, since the caller's value still describes the frame before the click.
+
+    // Use the release edit to paint the check and its background together
     let backing = (!craft_ui::runtime::measure::active(ui.ctx())).then(|| ui.painter().add(egui::Shape::Noop));
     let out = with_values(
         ui,
@@ -92,7 +92,7 @@ pub(crate) fn show_at(ui: &mut Ui, check: Checkbox<'_>, slot: egui::Rect, checke
         let radius = env.tokens.shape.radius.control;
         let checked = out.events.landed().copied().unwrap_or(checked);
         if env.enabled {
-            // The checked square and its clickable caption share one hover transition.
+            // The checked square and its clickable caption share one hover transition
             let hovered = checked && !env.read_only && (out.response.hovered() || caption.is_some_and(egui::Response::hovered));
             let held = !env.read_only && pressed(&out.response) && super::ButtonHeld::visible(&env);
             let hover = fade(ui.ctx(), &env, out.response.id.with("checkbox-hover"), hovered, Trigger::Hover);
@@ -142,6 +142,7 @@ pub(crate) fn indicator(ui: &mut Ui, check: Checkbox<'_>, checked: bool) -> Edit
     if !crate::appearance::is_graphite(&env) {
         return check.show(ui).events;
     }
+
     let side = env.tokens.size.control.sm;
     let slot = Row::new().least_points(side).least_height(LeastHeight::Points(side)).show(ui, |_, _| {}).output.rect;
     show_at(ui, check, slot, checked, None).events

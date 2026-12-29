@@ -683,6 +683,7 @@ fn panning_over_a_graph_frame_moves_the_view_without_editing_or_selecting_the_fr
         let before = h.state().graph.frames[0].1;
         let card = h.state().graph.rects[0].1;
         let start = before.center().lerp(before.right_center(), 0.5);
+
         assert!(h.state().graph.view.contains(start) && !card.contains(start));
         h.hover_at(start);
         h.run_steps(2);
@@ -695,6 +696,7 @@ fn panning_over_a_graph_frame_moves_the_view_without_editing_or_selecting_the_fr
         h.event(Event::PointerButton { pos: start + delta, button, pressed: false, modifiers: Modifiers::NONE });
         h.run_steps(3);
         let state = h.state();
+
         assert!(state.graph.frames[0].1.center().distance(before.center() + delta) < 1.0, "{button:?} should pan the frame");
         assert!(state.graph.rects[0].1.center().distance(card.center() + delta) < 1.0, "{button:?} should pan the node");
         assert_eq!(state.session.pkg, original);

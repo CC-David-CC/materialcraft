@@ -11,6 +11,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
     if notes.is_empty() && frames.is_empty() {
         return None;
     }
+
     let env = Env::of(ui);
     let cx = StyleCx::of_env(ui.ctx(), &env);
     let ink = cx.ink_on(crate::graph::canvas::ground(ui)).egui();
@@ -19,8 +20,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
     let mut titles: Vec<_> = frames.iter().filter_map(|frame| frame.title.map(|title| (frame.id, title, frame.rect.translate(origin)))).collect();
     let mut headings = Vec::new();
 
-    // Notes are document runs over the cards. Walk back from the top, consuming each note once
-    // so an identical label underneath it keeps its own ink. Coordinates are local to the graph layer.
+    // Consume notes in reverse paint order so identical labels underneath keep their ink
     let layers: Vec<_> = ui.ctx().memory(|memory| memory.areas().child_layers(ui.layer_id()).collect());
     ui.ctx().graphics_mut(|graphics| {
         for layer in layers {
@@ -29,6 +29,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
                 if pending.is_empty() && titles.is_empty() {
                     return;
                 }
+
                 list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
                     let Shape::Text(text) = &mut clipped.shape else { return };
                     if let Some(found) = pending.iter().rposition(|note| {
@@ -62,7 +63,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
         }
     });
 
-    // Lay out at display scale for sharp glyphs. Keep the frame's one-line ellipsis and paragraph direction.
+    // Lay out at display scale for sharp glyphs. Keep the frame's one-line ellipsis and paragraph direction
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let mut pointed = None;
     for (id, layer, index, rect, job) in headings {
@@ -81,7 +82,8 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
 
         let inset = if env.direction.is_rtl() { (rect.width() * scale - galley.size().x).max(0.0) } else { 0.0 };
         let at = rect.min * scale + egui::vec2(inset, -galley.size().y);
-        // A title is above the backdrop's hit box. Use the displayed, ellipsized line, in paint order.
+
+        // A title is above the backdrop's hit box. Use the displayed, ellipsized line, in paint order
         let bounds = egui::Rect::from_min_size(at + transform.translation, galley.size());
         if pointed.is_none() && pointer.is_some_and(|at| bounds.contains(at)) {
             pointed = Some(id);

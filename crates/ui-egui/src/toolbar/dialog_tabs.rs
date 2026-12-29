@@ -15,6 +15,7 @@ pub(crate) fn styled<T>(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui) -> T
     if !crate::appearance::is_graphite(&Env::of(ui)) {
         return show(ui);
     }
+
     with_values(
         ui,
         |values| {
@@ -49,6 +50,7 @@ pub(crate) fn named<T: Copy + Eq + std::hash::Hash + std::fmt::Debug + Send + Sy
     let out = styled(ui, |ui| strip.show_items(ui, &source, &mut |tab, _| decorate(*tab, Tab::new(label(*tab)).text_role(TypeRole::Body))));
 
     super::collection_cursor(&out.response);
+
     // An overflow menu pick is reported separately from clicks and keyboard navigation
     if let Some(chosen) = out.picked.or_else(|| {
         out.response.events.iter().find_map(|event| match event {

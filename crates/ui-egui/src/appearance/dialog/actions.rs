@@ -18,6 +18,7 @@ pub(crate) fn inset(ui: &mut Ui, room: Rect, mut content: impl FnMut(&mut Ui)) {
     if !super::is_graphite(&env) {
         return content(ui);
     }
+
     let stack = super::inset_sides().gap(Gap::None);
     if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
         stack.show(ui, |ui, _| {
@@ -25,8 +26,7 @@ pub(crate) fn inset(ui: &mut Ui, room: Rect, mut content: impl FnMut(&mut Ui)) {
             ui.expand_to_include_y(ui.min_rect().bottom() + env.tokens.space.pad.regular);
         });
     } else {
-        // A content-sized window end-aligns its footer at the measured width.
-        // Let the leading actions use the full width once the window is placed.
+        // Only the placed footer has a reliable width for leading actions
         stack.show_at_taking_room(ui, room, |ui, _| content(ui));
     }
 }
@@ -43,6 +43,7 @@ pub(crate) fn with_buttons<'a>(
     if !super::is_graphite(&Env::of(ui)) {
         return configure(dialog.buttons(buttons));
     }
+
     let mut bar = configure(Dialog::new("").buttons(buttons));
     dialog.close_on_enter(false).footer(move |ui, cx| {
         inset(ui, cx.dialog().rect, |ui| Container::footer(&mut bar, ui, cx.dialog()));
@@ -63,6 +64,7 @@ pub(crate) fn grouped<'a, const N: usize>(
     if !super::is_graphite(&env) {
         return dialog.buttons(buttons).close_on_enter(enter).footer(move |ui, _| leading(ui)).close_guard(move |button, _| apply(button));
     }
+
     if env.os == Os::Windows {
         buttons.reverse();
     }

@@ -264,14 +264,15 @@ fn shown(ui: &mut Ui, id: &str, title: &str, open: bool, mut body: impl FnMut(&m
 fn frame(ui: &mut Ui, id: impl egui::AsIdSalt, title: &str, mut show: impl FnMut(&mut Ui)) {
     caption::break_group(ui);
     let env = Env::of(ui);
-    // Top-level sections touch. A nested heading needs room above it after a field editor.
+
+    // Top-level sections touch. A nested heading needs room above it after a field editor
     let gap = ui.cursor().top() - ui.min_rect().bottom();
     if ui.min_rect().height() > 0.0 {
         let inset = if caption::in_section(ui) { env.tokens.space.pad.control } else { 0.0 };
         ui.add_space(inset - gap.max(0.0));
     }
 
-    // Inset the disclosure and title controls while the fill spans the full dock width.
+    // Inset the disclosure and title controls while the fill spans the full dock width
     let room = ui.available_rect_before_wrap();
     let height = env.tokens.size.panel_header.max(env.tokens.size.bar.options);
     let band = room.with_max_y(room.top() + height);
@@ -350,8 +351,7 @@ pub(super) fn with_add(ui: &mut Ui, id: &str, title: &str, action: &str, mut bod
     use craft_ui::contract::Bind;
     use craft_ui::runtime::memory::{saved_value, set_saved_value};
 
-    // A header action is available even when the section is folded. Reveal the
-    // new entry in that case, and keep the user's disclosure choice otherwise.
+    // Reveal new items added from a folded header without changing other sections
     let key = SaveKey::named(format!("materialcraft.properties.{id}"));
     let before = saved_value::<Option<bool>>(ui.ctx(), &key).unwrap_or(true);
     let mut open = before;

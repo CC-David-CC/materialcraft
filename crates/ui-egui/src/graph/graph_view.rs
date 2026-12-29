@@ -143,7 +143,27 @@ pub(super) fn crosses(curve: [Pos2; 4], rect: Rect) -> bool {
     (0..4).any(|i| !path.intersect_line(Line::new(corners[i], corners[(i + 1) % 4])).is_empty())
 }
 
+pub(super) fn body_contains(rect: Rect, dot: bool, at: Pos2) -> bool {
+    rect.contains(at) && (!dot || rect.center().distance(at) <= rect.width() * 0.5)
+}
+
 impl GraphView {
+    /// Test the last published screen geometry in reverse paint order.
+    pub(super) fn body_at(&self, at: Pos2) -> Option<NodeId> {
+        self.rects.iter().rev().find_map(|&(id, rect)| {
+            if !rect.contains(at) {
+                return None;
+            }
+
+            let dot = self.material_view.is_some()
+                && self
+                    .material_topology
+                    .as_ref()
+                    .is_some_and(|topology| topology.rows.get(&id).and_then(|&row| topology.cards.get(row)).is_some_and(|card| card.dot));
+            body_contains(rect, dot, at).then_some(id)
+        })
+    }
+
     /// Keep node gestures on the body above a backdrop, including the Dot's separate click target.
     pub(crate) fn route_node_input(
         &mut self,
@@ -154,12 +174,13 @@ impl GraphView {
         kinds: &[&dyn NodeKind<()>],
         selected: &Selection<Row>,
     ) {
+        debug_assert_eq!(rects.len(), kinds.len());
         let body_at = |pos| {
             let point = view.to_doc(pos);
             let at = egui::pos2(point.x as f32, point.y as f32);
             rects.iter().zip(kinds).enumerate().rev().find_map(|(index, (rect, kind))| {
                 let dot = kind.shape() == NodeShape::Dot;
-                (rect.contains(at) && (!dot || rect.center().distance(at) <= rect.width() * 0.5)).then_some((Row::new(index as u32), dot))
+                body_contains(*rect, dot, at).then_some((Row::new(index as u32), dot))
             })
         };
         self.route_frame_input(response, view, grid, |pos| body_at(pos).is_some());
@@ -175,7 +196,7 @@ impl GraphView {
 
         let mut picked = click.is_some();
         response.annotations.retain(|event| {
-            // The backdrop accepts secondary clicks even where a node is painted over it.
+            // The backdrop accepts secondary clicks even where a node is painted over it
             if let AnnotationEvent::ContextMenu { key: AnnotationKey::Backdrop(_), at, .. } = event
                 && let Some((row, _)) = body_at(*at)
             {
@@ -186,9 +207,10 @@ impl GraphView {
                 picked = true;
                 return false;
             }
+
             let AnnotationEvent::Move { key: AnnotationKey::Backdrop(_), edit, .. } = event else { return true };
 
-            // Keep the gesture ID as the Dot moves away from the original press.
+            // Keep the gesture ID as the Dot moves away from the original press
             if let EditEvent::Begin { id, .. } = edit {
                 let Some((row, true)) = self.primary_origin.and_then(body_at) else { return true };
                 self.dot_drag = Some(*id);
@@ -200,6 +222,7 @@ impl GraphView {
             if self.dot_drag.is_none() || self.dot_drag != edit.id() {
                 return true;
             }
+
             if matches!(edit, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) {
                 self.dot_drag = None;
             }
@@ -284,34 +307,40 @@ impl GraphView {
             self.marquee_seed = None;
             return None;
         }
+
         let subtract = self.subtract;
         let custom = body || subtract || zoom < f64::from(f32::EPSILON);
         if self.marquee_cancelled && custom {
             return Some((nodes.collect(), wires.clone()));
         }
+
         let Some(origin) = self.primary_origin.filter(|_| custom) else {
             self.marquee_seed = None;
             return None;
         };
+
         let (pressed, dragging, current) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.is_decidedly_dragging(), i.pointer.interact_pos()));
         if pressed {
             let mods = craft_ui::runtime::pointer::mods(ctx);
             let keep = mods.shift || mods.cmd || subtract;
-            // The backdrop intercepted the regular canvas press that would have cleared the wires.
+
+            // The backdrop intercepted the regular canvas press that would have cleared the wires
             if body && !keep {
                 *wires = Selection::default();
             }
+            const WIRE_EXCLUSION_POINTS: f32 = 2.0;
             let blank = body
                 || self.view.contains(origin)
-                    && !self.rects.iter().any(|(_, r)| r.contains(origin))
+                    && self.body_at(origin).is_none()
                     && !self.hits_port(origin)
                     && !self.frames.iter().chain(&self.comments).chain(&self.pins).any(|(_, r)| r.contains(origin))
-                    && !self.wires.iter().any(|(_, curve)| crosses(*curve, Rect::from_center_size(origin, Vec2::splat(2.0))));
+                    && !self.wires.iter().any(|(_, curve)| crosses(*curve, Rect::from_center_size(origin, Vec2::splat(WIRE_EXCLUSION_POINTS))));
             self.marquee_seed = blank.then(|| if keep { (nodes.collect(), wires.clone()) } else { Default::default() });
         }
         if !dragging {
             return None;
         }
+
         let (mut selected, mut edges) = self.marquee_seed.clone()?;
         let rect = Rect::from_two_pos(origin, current?);
         if subtract {
@@ -323,6 +352,7 @@ impl GraphView {
             let anchor = edges.items.first().copied();
             return Some((selected, Selection::new(edges.items, lead, anchor)));
         }
+
         let mut node_ids: std::collections::HashSet<_> = selected.iter().copied().collect();
         let mut wire_ids: std::collections::HashSet<_> = edges.items.iter().copied().collect();
         for &(id, bounds) in &self.rects {

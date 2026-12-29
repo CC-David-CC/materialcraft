@@ -82,15 +82,17 @@ impl Arrow {
         if craft_ui::runtime::measure::active(&field.ctx) || !self.clip.intersects(field.rect) {
             return;
         }
+
         let enabled = field.enabled() && env.enabled;
-        // Craft gives this arrow the same button part as the dock collapse button.
-        // Keep the dropdown's pointer here and the text cursor over the editor.
+
+        // Dock collapse shares the arrow part but only the dropdown needs a pointer override
         if editable && enabled && craft_ui::runtime::pointer::active_part(&field.ctx, field.id).is_some_and(|part| part.key.name() == "chevron") {
             craft_ui::runtime::cursor::request(&field.ctx, craft_behavior::CursorIcon::Default.into(), craft_behavior::CursorPriority::Hover);
         }
         if !crate::appearance::is_graphite(env) {
             return;
         }
+
         let tokens = &env.tokens;
         let open = enabled && craft_ui::runtime::overlay::open_popups(&field.ctx).iter().any(|(_, anchor, _)| *anchor == field.rect);
         let rect = field.rect.round_to_pixels(field.ctx.pixels_per_point());

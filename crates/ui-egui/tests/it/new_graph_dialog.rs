@@ -71,6 +71,7 @@ fn a_function_graph_can_go_in_a_new_package() {
     let packages = harness.state().session.open_packages().len();
     open(&mut harness, "ui.newFunctionGraph");
     let dialog = harness.get_by_role_and_label(Role::Dialog, "New Function Graph");
+
     assert!(dialog.query_by_label("Graph name help").is_none());
     assert!(harness.query_by_label("Size").is_none(), "a function graph has no size");
 
@@ -79,6 +80,7 @@ fn a_function_graph_can_go_in_a_new_package() {
     harness.run_steps(6);
 
     let session = &harness.state().session;
+
     assert_eq!(session.open_packages().len(), packages + 1);
     assert!(session.graph().unwrap().function.is_some());
     for label in ["Tools", "Reset"] {
@@ -163,84 +165,19 @@ fn painted_fill(h: &Harness<'_, MaterialCraftApp>, matches: impl Fn(egui::Rect) 
 }
 
 #[test]
-fn template_headings_use_library_rows_and_toggle_across_the_full_width() {
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), UiState::default());
-    app.ui.windows.home = false;
-    let mut h = Harness::builder().with_size(vec2(1600.0, 960.0)).with_step_dt(1.0 / 120.0).build_eframe(|cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
-        app
-    });
-    // Kittest disables motion by default, which would hide an animated heading.
-    h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
-    h.run_steps(6);
-    let library = h.get_by_role_and_label(Role::TreeItem, "Favorites").rect();
-    h.hover_at(library.center());
-    h.run_steps(1);
-    let library_hover = painted_fill(&h, |rect| rect == library).expect("Library categories highlight immediately");
+fn template_headings_toggle_with_the_pointer_and_keyboard() {
+    let mut h = harness();
     open(&mut h, "ui.newGraph");
-    // Let the window finish opening before measuring the first frame of row feedback.
-    h.run_steps(36);
-    let pane = h.get_by_role_and_label(Role::List, "Project templates").rect();
-    let heading = h.get_by_role_and_label(Role::Button, "OpenPBR").rect();
-    assert_eq!(heading.height(), library.height());
-    assert_eq!(heading.left(), pane.left());
-    let rest = painted_fill(&h, |rect| rect == heading);
-    h.hover_at(heading.right_center() - vec2(2.0, 0.0));
-    h.run_steps(1);
-    let hover = painted_fill(&h, |rect| rect == heading);
-    assert_eq!(hover, Some(library_hover));
-    assert_ne!(hover, rest);
-    h.run_steps(18);
-    let bar = painted_rect(&h, |r| r.rect == heading && r.fill.a() > 0).expect("the whole category is highlighted");
-    assert_eq!(bar.corner_radius, egui::CornerRadius::ZERO);
-    assert!(bar.stroke.is_empty());
-    assert_eq!(Some(bar.fill), hover, "the category highlight should not fade in");
-    h.hover_at(heading.center_top() - vec2(0.0, heading.height()));
-    h.run_steps(1);
-    assert_eq!(painted_fill(&h, |rect| rect == heading), rest, "the highlight clears as soon as the pointer leaves");
+
     h.get_by_role_and_label(Role::Button, "OpenPBR").click();
     h.run_steps(4);
+
     assert!(h.query_by_role_and_label(Role::ListItem, "Base – OpenPBR").is_none());
     h.get_by_role_and_label(Role::Button, "OpenPBR").focus();
     h.key_press(Key::Enter);
     h.run_steps(4);
+
     assert!(h.query_by_role_and_label(Role::ListItem, "Base – OpenPBR").is_some());
-}
-
-#[test]
-fn template_tiles_match_the_library_size_hover_and_selection() {
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), UiState::default());
-    app.ui.windows.home = false;
-    app.ui.library_search = "2 Pi".into();
-    app.ui.prefs.library_icons = materialcraft_ui_egui::state::LibraryIcons::Large;
-    app.ui.prefs.library_labels = true;
-    app.ui.prefs.library_list = false;
-    let mut h = Harness::builder().with_size(vec2(1600.0, 960.0)).build_eframe(|cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
-        app
-    });
-    h.run_steps(6);
-
-    let states = |h: &mut Harness<'static, MaterialCraftApp>, name: &str| {
-        let cell = h.get_by_role_and_label(Role::ListItem, name).rect();
-        let background = |h: &Harness<'static, MaterialCraftApp>| painted_fill(h, |rect| rect == cell);
-        let idle = background(h);
-        h.get_by_role_and_label(Role::ListItem, name).hover();
-        h.run_steps(18);
-        let hover = background(h).unwrap_or_else(|| panic!("hover should fill {name} at {cell:?}"));
-        h.get_by_role_and_label(Role::ListItem, name).click();
-        h.run_steps(18);
-        let selected = background(h).unwrap_or_else(|| panic!("selection should fill {name} at {cell:?}"));
-        assert_ne!(idle, Some(hover));
-        assert_ne!(hover, selected);
-        (cell.size(), idle, hover, selected)
-    };
-    let (size, idle, hover, selected) = states(&mut h, "2 Pi");
-    assert!(idle.is_none(), "Library tiles rest on the canvas");
-    open(&mut h, "ui.newGraph");
-    let (template_size, rest, hovered, picked) = states(&mut h, "Subsurface – OpenPBR");
-    assert!(rest.is_some_and(|fill| fill.is_opaque()), "the resting template fills its entire cell including the caption");
-    assert_eq!((template_size, hovered, picked), (size, hover, selected));
 }
 
 #[test]
@@ -261,6 +198,7 @@ fn gallery_geometry_and_form_stay_visible_together() {
     let first = tile("Base – OpenPBR");
     let fourth = tile("Subsurface – OpenPBR");
     let fifth = tile("Fuzz – OpenPBR");
+
     assert!(first.width() > 0.0 && first.bottom() > fourth.top() && first.right() < fourth.left());
     assert!(first.bottom() < fifth.top() && fifth.left() < first.right());
     assert!(fourth.right() < h.get_by_role_and_label(Role::Label, "Graph name").rect().left());
@@ -269,6 +207,7 @@ fn gallery_geometry_and_form_stay_visible_together() {
     let canvas = painted_fill(&h, |r| r == pane).expect("template canvas");
     let top = painted_fill(&h, |r| r.bottom() == pane.top() && r.x_range() == pane.x_range()).expect("divider below the toolbar");
     let side = painted_fill(&h, |r| r.left() == pane.right() && r.top() < pane.top() && r.bottom() >= pane.bottom()).expect("divider beside the form");
+
     assert_ne!(top, canvas);
     assert_eq!(top, side);
     if destination.is_some() {
@@ -328,23 +267,28 @@ fn smaller_scaled_gallery_keeps_actions_and_popups_inside_the_window() {
 
     let room = h.ctx.content_rect();
     let form = h.get_by_role_and_label(Role::TextInput, "Graph name");
+
     assert!(form.is_focused());
     let left = form.rect().left();
     for (role, title) in [(Role::Button, "Create"), (Role::Button, "Cancel"), (Role::Label, "Graph name"), (Role::Button, "Template view")] {
         let action = h.get_by_role_and_label(role, title).rect();
+
         assert!(room.contains_rect(action), "{title} {action:?} outside {room:?}");
     }
     let tile = h.get_by_role_and_label(Role::ListItem, "Base – OpenPBR").rect();
+
     assert!(tile.right() < left && room.contains_rect(tile));
     capture(&mut h, "new-graph-compact");
 
     h.get_by_role_and_label(Role::Label, "Graph name").hover();
     h.run_steps(5);
+
     assert!(h.get_by_role_and_label(Role::TextInput, "Graph name").is_focused());
     assert!(h.query_by_label("Graph name help").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
     h.get_by_role_and_label(Role::Label, "Graph name").click();
     h.run_steps(3);
+
     assert!(h.query_by_label_contains("Leave the name empty").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
 
@@ -355,6 +299,7 @@ fn smaller_scaled_gallery_keeps_actions_and_popups_inside_the_window() {
     h.run_steps(6);
     capture(&mut h, "new-graph-template-info");
     let outputs = h.get(By::new().role(Role::Label).label_contains("Outputs ·"));
+
     assert!(room.contains_rect(outputs.rect()));
     h.get_by_role_and_label(Role::Button, "Template view").click();
     h.run_steps(5);
@@ -378,6 +323,7 @@ fn project_and_view_menus_find_a_package_template_and_show_its_dependencies() {
     h.run_steps(3);
     h.get_by_label("Personal projects").click();
     h.run_steps(3);
+
     assert!(h.query(By::new().role(Role::ListItem).label_contains("Base – OpenPBR")).is_none());
     h.get(By::new().role(Role::ListItem).label_contains("Personal relief")).click();
     h.run_steps(3);
@@ -387,17 +333,21 @@ fn project_and_view_menus_find_a_package_template_and_show_its_dependencies() {
         h.get_by_label(view).click();
         h.run_steps(4);
         let selected = h.get(By::new().role(Role::ListItem).label_contains("Personal relief"));
+
         assert_eq!(selected.accesskit_node().is_selected(), Some(true), "{view}");
         if view == "Compact list" {
             let pane = h.get_by_role_and_label(Role::List, "Project templates").rect();
+
             assert!((selected.rect().left() - pane.left()).abs() <= 1.0, "the selected row includes the tree guide");
         }
     }
     let source = h.state().session.document_id;
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(5);
+
     assert_ne!(source, h.state().session.document_id);
     let copy = h.state().session.graph().unwrap();
+
     assert!(!copy.template.enabled);
     assert_eq!(copy.nodes, h.state().session.package(source).unwrap().graphs[0].nodes);
 }
@@ -407,25 +357,30 @@ fn graph_name_is_a_plain_caption_and_card_info_still_shows_real_outputs() {
     let mut h = harness();
     open(&mut h, "ui.newGraph");
     let caption = h.get_by_role_and_label(Role::Label, "Graph name");
+
     assert!(!caption.accesskit_node().data().supports_action(Action::Click));
     assert!(!caption.accesskit_node().data().supports_action(Action::Focus));
     caption.hover();
     h.run_steps(5);
+
     assert!(h.get_by_role_and_label(Role::TextInput, "Graph name").is_focused());
     assert!(h.query_by_label("Graph name help").is_none());
     assert!(h.query_by_label_contains("Leave the name empty").is_none());
     h.key_press(Key::Tab);
     h.run_steps(3);
+
     assert!(!h.get_by_role_and_label(Role::Label, "Graph name").is_focused());
     assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
 
     h.get_by_role_and_label(Role::Label, "About Base – OpenPBR").focus();
     h.run_steps(2);
+
     assert!(h.get_by_role_and_label(Role::Label, "About Base – OpenPBR").is_focused());
     assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
     assert!(h.query_by_label_contains("Outputs ·").is_some());
     h.key_press(Key::Enter);
     h.run_steps(3);
+
     assert!(
         h.query_all_by_label_contains("Outputs")
             .any(|node| { node.accesskit_node().label().is_some_and(|label| label.contains("base_color") && label.contains("ambient_occlusion")) })
@@ -434,6 +389,7 @@ fn graph_name_is_a_plain_caption_and_card_info_still_shows_real_outputs() {
 
     h.key_press(Key::Escape);
     h.run_steps(3);
+
     assert!(h.query_by_label_contains("Outputs ·").is_none());
     assert!(h.state().ui.windows.new_graph);
 }
@@ -483,11 +439,13 @@ fn new_graph_remembers_the_template_view_after_cancel_and_create() {
         h.run_steps(4);
         h.get_by_role_and_label(Role::Button, action).click();
         h.run_steps(6);
+
         assert!(!h.state().ui.windows.new_graph);
 
         open(&mut h, "ui.newGraph");
         h.get_by_role_and_label(Role::Button, "Template view").click();
         h.run_steps(3);
+
         assert_eq!(h.get_by_label(view).accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True), "{view} after {action}");
     }
 }

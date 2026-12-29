@@ -20,6 +20,9 @@ pub struct Node {
     /// User label; empty = the definition's label
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// Only labels assigned by the output creation commands may yield to the channel name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_output_label: bool,
     /// Graph-space position of the node's top-left corner
     pub pos: [f32; 2],
     /// Values that differ from the catalog defaults
@@ -54,6 +57,7 @@ impl Node {
             instance: None,
             dependency_aliases: None,
             label: String::new(),
+            automatic_output_label: false,
             pos,
             params: BTreeMap::new(),
             bindings: BTreeMap::new(),

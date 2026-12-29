@@ -251,6 +251,7 @@ pub(crate) fn angle_control(
     let degrees = turns * 360.0;
     let turns_label = format!("{label} {}", tr("in turns"));
     let drag = ui.make_persistent_id(("angle drag", &key));
+
     // Typing can extend either track up to the engine limits
     let range = soft_track(ui, key, nominal, turns, &typed, reset);
     let degree_range = range.start() * 360.0..=range.end() * 360.0;
@@ -276,8 +277,8 @@ pub(crate) fn angle_control(
 
 fn dial_edits(ui: &mut Ui, drag: egui::Id, label: &str, turns: f64, (low, high): (f64, f64)) -> EditEvents<f32> {
     let degrees = turns * 360.0;
-    // Echo the dial's own reading during a drag. Converting f32 turns back to degrees can
-    // lose precision near noon or flip -180 to +180, which the dial treats as an external edit.
+
+    // Echo dial turns to avoid rounding and signed half-turn jumps during drags
     let previous = ui.data(|data| data.get_temp::<(f32, f64)>(drag));
     let reading = previous.filter(|(stored, _)| f64::from(*stored) == turns).map_or_else(|| dial_reading(degrees - 90.0), |(_, angle)| angle);
     let env = craft_ui::runtime::env::Env::of(ui);
@@ -782,6 +783,7 @@ fn literal_at(
                         json!(Value::Gradient(updated))
                     });
                 }
+
                 // The stop's own well and keyboard activation open the same picker as a color parameter
                 let owner = (target, node, parameter.id, index);
                 if output.color_requested.is_some() {

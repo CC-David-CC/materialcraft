@@ -552,7 +552,7 @@ and changes nothing. One mesh unit is 50 scene units; a built-in mesh is 100 acr
 |---|---|
 | Scene | `scene` (`cube`, `cylinder`, `hollow_box`, `inner_box`, `plane`, `plane_hi_res`, `sphere`, `cloth`, `material_ball`, `rounded_cube`, `rounded_cylinder`, `sphere_2_tiles`, `torus`, or `custom` after `view.3d.loadMesh`) |
 | Camera | `yaw`, `pitch` (degrees), `distance` (mesh radii), `target` (`[x, y, z]` in mesh radii from the center, within the pan limit preference), `focalLength` (mm on a 36 × 24 frame, 0.01 to 100), `projection` (`perspective`, `orthographic`), `background` (`studio`: the default, a gray backdrop that darkens toward the corners; `color`: one uniform color; `environment`), `backgroundColor` (linear `[r, g, b]`, for `color`), `backgroundAlpha` (0 to 1, default 1), `autoClip`, `nearClip`, `farClip` (scene units) |
-| Render resolution | `rendererResolution` accepts individual edits to `viewport`, `size` (width and height, 8 to 4096), and `scale` (25, 50, 66, 100 or 200 percent). New scenes use the viewport at 100 percent. Set `viewport` to false to use a fixed size, initially 1920 by 1080. The camera has independent `viewportResolution`, `renderResolution` and `renderScale` settings that take precedence while `overrideResolution` is on. A resolution of its own is shown fitted in the view, with bars around it |
+| Render resolution | `rendererResolution` accepts individual edits to `viewport`, `size` (width and height, 8 to 4096), and `scale` (25, 50, 66, 100 or 200 percent). New scenes use the viewport at 100 percent. A saved resolution object without `viewport` keeps the older fixed mode. An edit omitting `viewport` keeps the current mode. Set `viewport` to false to use a fixed size, initially 1920 by 1080. The camera has independent `viewportResolution`, `renderResolution` and `renderScale` settings that take precedence while `overrideResolution` is on. A resolution of its own is shown fitted in the view, with bars around it |
 | Environment | `environment` accepts the EXR filename from `library.tree` with `{"canvas":"view3d"}`. The saved IDs `studio`, `sunset`, `overcast` and `night` also work. `envEnabled` controls image-based lighting, `envRotation` rotates the panorama in degrees (0 to 360 inclusive) and `exposure` adjusts exposure in stops (-10 to 10). In the desktop app, drag an EXR from Library → 3D view → HDRI environments onto the viewport. |
 | Lights | `ambient` (`{enabled?, color?, alpha?}`), `light1`, `light2` (`{enabled?, color?, alpha?, intensity?, yaw?, pitch?, distance?}`: a point light that orbits the scene's center), `shadows` (the point lights cast them; on by default), `shadowSamples` (rays toward each light per shaded point, 1..16, default 4: more give softer edges), `shadowOpacity` (how much light a shadow takes away, 0..1, default 0.75) |
 | Display | `wireframe`, `backfaceCulling` (on by default), `axis` (the world axes with a scale), `grid`, `boundingBox`, `lightHelpers`, `vertexTangentSpace`, `sceneStats`, `resolution`, `fps`, `renderTime` and `showSamples` (both off by default) |
@@ -818,7 +818,9 @@ Dot nodes cannot be designated as outputs, including through commands.
 `session.inspect` reports incomplete functions in `graph.functionWarnings`, with a `target` and
 `messages` for each affected function. It warns when no output is defined or no input path from
 the output reaches a value source such as a constant or variable input. One such path is enough;
-unused nodes and other unconnected pins do not warn. A constant output needs no input connection.
+ordinary unused nodes and other unconnected pins do not warn. A constant output needs no input connection.
+Samplers in embedded functions also report missing image inputs, even outside the output branch.
+Image slots exclude value inputs and the FX-Map background. Standalone functions get their images from the caller.
 Warnings do not prevent editing or saving, including inside Pixel Processor and Value Processor nodes.
 `graph.function.node.info {id, target?}` returns a `text` field with the node's operation, values,
 connections and output designation. The node context menu copies this text to the system clipboard;
@@ -860,7 +862,15 @@ embedded graph, pass `function: <FunctionGraphTarget>` or `pattern: <owner node 
 Function and FX-Map targets with explicit IDs. Its `grid` mode snaps one or more nodes to
 the active grid size in a single undo step, even when snapping during drags is off. With
 `stack: true`, an align mode moves the nodes that would overlap once aligned apart, in their order,
-by whole grid steps; nodes that do not overlap stay. `graph.find` takes `recursive: true` to match a
+by whole grid steps; nodes that do not overlap stay.
+
+`graph.removeUnused` accepts `function` (a FunctionGraphTarget) or `pattern` (the FX-Map owner ID).
+With neither, it cleans the active graph. Pass `functions: true` to also clean functions retained
+by the material graph. The result counts `nodes` and `functionNodes` removed in one undo step.
+A direct target without an output or root returns an error. Recursive cleanup leaves unfinished
+functions alone. Duplicate IDs in an embedded graph or a dangling root refuse the edit.
+
+`graph.find` takes `recursive: true` to match a
 node by the nodes inside it too. With `fuzzy: true`, it matches names that hold the query's letters in
 order or differ by one substitution or adjacent transposition. Use `type: "input"` to match all
 material input variants, or pass an exact definition ID such as `input_value`.

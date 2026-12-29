@@ -23,7 +23,8 @@ pub(crate) fn show(ui: &mut Ui, thumbs: &Thumbs) -> Option<String> {
     let env = Env::of(ui);
     let tokens = &env.tokens;
     let painter = ui.painter().clone();
-    // Keep four starters in one row until their captions would be narrower than Library tiles.
+
+    // Keep four starters in one row until their captions would be narrower than Library tiles
     let columns = if ui.available_width() < cards.len() as f32 * library::large_tile(ui).x { 2 } else { cards.len() };
     let grid = TileGrid::new(tr("Templates"))
         .select(SelectMode::Single)

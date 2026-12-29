@@ -93,7 +93,7 @@ impl PackageSave {
                     crate::appearance::dialog::field_group(ui, tr("Package")).show(ui, |ui, _| {
                         Field::new(tr("Name")).show(ui, |ui, _| {
                             if dark {
-                                // Align the input with the format text, leaving room for the radio mark.
+                                // Align the input with the format text, leaving room for the radio mark
                                 let mark = Radio::new(false).measure_in(ui, Proposal::Ideal).x;
                                 Grid::of_columns(vec![ColumnWidth::Fixed(mark), ColumnWidth::fill(1.0)]).fill_width().gap(Gap::Inline).show(ui, |ui, _| {
                                     Row::new().show(ui, |_, _| {});

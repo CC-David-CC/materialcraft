@@ -22,6 +22,7 @@ fn port_labels_share_the_graphs_free_names_across_creation_commands() {
     let gray = add(&mut session, "input_grayscale");
     let value = add(&mut session, "input_value");
     let label = |s: &Session, id| s.graph().unwrap().node(id).unwrap().label.clone();
+
     assert_eq!(label(&session, first), "Output");
     assert_eq!(label(&session, second), "Output 1");
     assert_eq!(identifier(session.graph().unwrap().node(second).unwrap()), "albedo");
@@ -29,10 +30,12 @@ fn port_labels_share_the_graphs_free_names_across_creation_commands() {
 
     execute(&mut session, "graph.node.rename", &json!({"id":gray,"label":"Mask"})).unwrap();
     let replacement = add(&mut session, "input_value");
+
     assert_eq!(label(&session, replacement), "Input 1");
     assert_eq!(label(&session, gray), "Mask");
     assert_eq!(label(&session, value), "Input 2");
     let named = execute(&mut session, "graph.node.add", &json!({"def":"output","label":"Roughness"})).unwrap();
+
     assert_eq!(label(&session, NodeId(named["id"].as_u64().unwrap())), "Roughness");
 }
 

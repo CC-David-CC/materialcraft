@@ -100,8 +100,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Label new graph ports independently of the identifiers used by wires and exports.
-/// All input types share one sequence. A rename or deletion frees the old label.
+/// Reuse free port labels across input types without changing wire or export identifiers.
 pub(crate) fn default_port_label(graph: &materialcraft_core::Graph, definition: &str) -> String {
     let base = match definition {
         "input_color" | "input_grayscale" | "input_value" => "Input",
@@ -161,10 +160,12 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
 
     session.edit("Add node", |session| {
         let graph = session.graph_mut()?;
+        let automatic_output_label = definition == "output" && label.is_none();
         let label = label.map_or_else(|| default_port_label(graph, &definition), str::to_owned);
         let id = graph.add_node(&definition, position);
         let node = graph.node_mut(id)?;
         node.label = label;
+        node.automatic_output_label = automatic_output_label;
         if let Some(parameter) = catalog.param("pattern") {
             node.params.insert("pattern".into(), parameter.default.clone());
         }
@@ -255,7 +256,10 @@ fn rename(s: &mut Session, p: &J) -> Result<J> {
     let (target, id) = targeted_node(s, "graph.node.rename", p)?;
     let label = strp(p, "label").unwrap_or("").trim().to_string();
     target.edit_merged(s, &format!("rename:{}:{}", target.graph, id.0), "Rename node", |pkg| {
-        pkg.graph_mut(target.graph)?.node_mut(id)?.label = label;
+        let node = pkg.graph_mut(target.graph)?.node_mut(id)?;
+        node.label = label;
+        node.automatic_output_label = false;
+
         Ok(J::Null)
     })
 }

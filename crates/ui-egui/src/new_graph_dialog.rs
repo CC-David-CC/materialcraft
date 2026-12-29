@@ -168,18 +168,27 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         cards.insert(0, blank.into());
     }
 
-    let mut open = true;
+    // The gallery needs room for a complete tile beside the form
+    const GALLERY_SIZE: egui::Vec2 = egui::Vec2::new(774.0, 671.0);
+    const GALLERY_MINIMUM: egui::Vec2 = egui::Vec2::new(480.0, 360.0);
+    const FUNCTION_SIZE: egui::Vec2 = egui::Vec2::new(380.0, 286.0);
+    const FUNCTION_MINIMUM: egui::Vec2 = egui::Vec2::new(280.0, 278.0);
+    const FUNCTION_CHOOSER_SIZE: egui::Vec2 = egui::Vec2::new(380.0, 355.0);
+    const FUNCTION_CHOOSER_MINIMUM: egui::Vec2 = egui::Vec2::new(280.0, 340.0);
+
     let (size, minimum) = if !function {
         // Four large Library tiles beside the form at the default scale
-        (vec2(774.0, 671.0), vec2(480.0, 360.0))
+        (GALLERY_SIZE, GALLERY_MINIMUM)
     } else if cards.len() > 1 {
-        (vec2(380.0, 355.0), vec2(280.0, 340.0))
+        (FUNCTION_CHOOSER_SIZE, FUNCTION_CHOOSER_MINIMUM)
     } else {
-        (vec2(380.0, 286.0), vec2(280.0, 278.0))
+        (FUNCTION_SIZE, FUNCTION_MINIMUM)
     };
     let room = dialog::room(ui);
     let title =
         if function { crate::i18n::dialog_title("New Function Graph", "New function graph") } else { crate::i18n::dialog_title("New Graph", "New graph") };
+
+    let mut open = true;
     let shown = Dialog::new(title)
         .id_salt(("project-creation", function))
         .opened(Bind::bound(&mut open))
@@ -187,8 +196,8 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         .overlay(|window| window.body_scroll(false).min_size(minimum.min(room)).size(size.min(room)))
         .show(ui, |ui, _| {
             let body = ui.available_rect_before_wrap();
-            // The body fills the dialog. Register each interactive surface only
-            // on the real pass, once its final position has been established.
+
+            // Only the placed pass knows where to register interactive surfaces
             if craft_ui::runtime::measure::active(ui.ctx()) || ui.is_sizing_pass() {
                 return (false, false);
             }
@@ -196,10 +205,13 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             let env = Env::of(ui);
             let pane = dialog::pane(&env, body);
             let outer = env.tokens.space.pad.regular;
-            // The shell already contributes its margin at the window edge. Only
-            // the internal divider needs the full inset on a wide split.
-            let split = if body.width() < 580.0 { outer } else { outer + env.tokens.space.pad.dialog };
-            let width = 285.0_f32.min(body.width() * 0.42);
+
+            // The shell supplies the outer margin so only the split needs an inset
+            const WIDE_SPLIT_POINTS: f32 = 580.0;
+            const FORM_WIDTH_POINTS: f32 = 285.0;
+            const MAX_FORM_SHARE: f32 = 0.42;
+            let split = if body.width() < WIDE_SPLIT_POINTS { outer } else { outer + env.tokens.space.pad.dialog };
+            let width = FORM_WIDTH_POINTS.min(body.width() * MAX_FORM_SHARE);
             let start = if function { body.left() + outer } else { body.right() - width - split };
             let right = pane.with_min_x(start).with_max_x(body.right() - outer);
             let activated = if function {
@@ -276,7 +288,8 @@ fn form(app: &mut MaterialCraftApp, ui: &mut Ui, rect: Rect, draft: &mut NewGrap
         .placeholder(tr("Choose a package"))
         .show_picker_at(ui, field(destination));
     let issue = draft.problem(app, cards);
-    // Keeping the buttons in this column leaves the gallery its full height.
+
+    // Keeping the buttons in this column leaves the gallery its full height
     let gap = tokens.space.gap.section;
     let button = vec2(tokens.size.dialog.button.min((rect.width() - gap) / 2.0), tokens.size.dialog.button_height.max(control));
     let cancel = Rect::from_min_size(rect.max - button, button);

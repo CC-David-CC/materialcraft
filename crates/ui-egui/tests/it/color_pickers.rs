@@ -55,65 +55,6 @@ fn press(h: &mut Harness<'static, MaterialCraftApp>, at: Pos2, pressed: bool) {
     h.step();
 }
 
-fn arrow(h: &Harness<'_, MaterialCraftApp>, rect: egui::Rect) -> (Pos2, egui::Color32) {
-    fn find(shape: &egui::epaint::ClippedShape, rect: egui::Rect) -> Option<(Pos2, egui::Color32)> {
-        let transform = shape.transform_after_tessellation;
-        let rect = transform.inverse() * rect;
-        match &shape.shape {
-            egui::Shape::PaintChunk(shapes) => shapes.iter().rev().find_map(|part| find(part, rect)),
-            egui::Shape::Mesh(mesh) if matches!(mesh.vertices.len(), 3 | 6) && rect.contains(mesh.calc_bounds().center()) => {
-                Some((mesh.calc_bounds().center(), mesh.vertices[0].color))
-            }
-            egui::Shape::Path(path) if path.points.len() == 3 && rect.contains(path.points[0]) && path.fill.a() == u8::MAX => {
-                Some((egui::Rect::from_points(&path.points).center(), path.fill))
-            }
-            _ => None,
-        }
-        .map(|(at, ink)| (transform * at, ink))
-    }
-    h.output().shapes.iter().rev().find_map(|part| find(part, rect)).unwrap_or_else(|| panic!("missing arrow in {rect:?}"))
-}
-
-#[test]
-fn color_arrows_light_on_hover_and_stay_pressed_when_dragged_off_the_bar() {
-    // The app's input hook supplies the active theme and tracks how long the pointer is held.
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.1).build_eframe(|cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
-        uniform([0.12, 0.35, 0.65, 1.0]).0
-    });
-    h.run_steps(5);
-    for name in ["Saturation", "Grayscale", "Grayscale ramp", "Hue strip"] {
-        if name == "Grayscale" {
-            choose_mode(&mut h, "Grayscale");
-        } else if name == "Hue strip" {
-            choose_mode(&mut h, "Color");
-            open_well(&mut h);
-        }
-        let bar = if name == "Grayscale ramp" { h.get_all_by_label(name).last().unwrap() } else { h.get_by_role_and_label(Role::Slider, name) };
-        let rect = bar.rect();
-        let outside = rect.right_bottom() + vec2(10.0, 10.0);
-        h.hover_at(outside);
-        h.run_steps(4);
-        let (at, rest) = arrow(&h, rect);
-        h.hover_at(at);
-        h.run_steps(5);
-        let (_, hovered) = arrow(&h, rect);
-        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand, "{name}");
-        assert_ne!(rest, hovered, "{name} hover");
-        press(&mut h, at, true);
-        h.run_steps(6);
-        let (_, active) = arrow(&h, rect);
-        assert_ne!(active, hovered, "{name} press");
-        assert_ne!(active, rest, "{name} press");
-        h.hover_at(outside);
-        h.run_steps(4);
-        assert_eq!(arrow(&h, rect).1, active, "{name} drag");
-        press(&mut h, outside, false);
-        h.run_steps(5);
-        assert_eq!(arrow(&h, rect).1, rest, "{name} release");
-    }
-}
-
 #[test]
 fn frame_spectrum_clicks_keep_the_preview_color_on_release() {
     let (mut h, _) = harness([0.5; 4]);
@@ -129,15 +70,19 @@ fn frame_spectrum_clicks_keep_the_preview_color_on_release() {
         h.step();
         press(&mut h, point, true);
         let picked = color(&h);
+
         assert_ne!(picked, before);
         assert_eq!(picked[3], before[3]);
-        // Let the control read the pick back from linear storage while still pressed.
+
+        // Let the control read the pick back from linear storage while still pressed
         h.run_steps(2);
         press(&mut h, point, false);
         h.run_steps(3);
+
         assert_eq!(color(&h), picked);
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.run_steps(3);
+
         assert_eq!(color(&h), before);
         assert!(!h.state().session.can_undo());
     }

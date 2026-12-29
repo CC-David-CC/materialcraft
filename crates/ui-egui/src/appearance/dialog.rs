@@ -70,6 +70,7 @@ pub(crate) fn tabbed<T: Default>(ui: &mut egui::Ui, mut content: impl FnMut(&mut
     if !is_graphite(&env) {
         return content(ui);
     }
+
     let labels = InspectorLabelColumn::at_least((columns_width(&env) - 2.0 * env.tokens.space.pad.regular) * LABEL_SHARE);
     let form = with_values(
         ui,
@@ -88,6 +89,7 @@ pub(crate) fn form(ui: &mut egui::Ui, mut content: impl FnMut(&mut egui::Ui)) ->
         content(ui);
         return ui.min_rect();
     }
+
     body().labels(LabelScheme::Inspector).show(ui, |ui, _| content(ui)).output.rect
 }
 
@@ -111,6 +113,7 @@ pub(crate) fn rule(ui: &egui::Ui, body: egui::Rect, y: f32) {
     if !is_graphite(&env) || !body.is_positive() || !body.is_finite() || ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
         return;
     }
+
     let edge = env.tokens.stroke.thin;
     let bleed = panes::bleed(&env);
     let line = egui::Rect::from_center_size(egui::pos2(body.center().x, y), egui::vec2(body.width() + 2.0 * bleed, edge));
@@ -131,9 +134,11 @@ pub(crate) fn split(ui: &egui::Ui, body: egui::Rect, a: egui::Rect, b: egui::Rec
     if !is_graphite(&env) || !body.is_positive() || !body.is_finite() || !a.is_positive() || !b.is_positive() || a.intersects(b) {
         return;
     }
+
     if a.bottom() <= b.top() || b.bottom() <= a.top() {
         return rule(ui, body, (a.bottom().min(b.bottom()) + a.top().max(b.top())) * 0.5);
     }
+
     let x = (a.right().min(b.right()) + a.left().max(b.left())) * 0.5;
     let edge = env.tokens.stroke.thin;
     let inset = panes::title_inset(&env);
@@ -164,6 +169,7 @@ pub(crate) fn prompt_band(ui: &egui::Ui, layer: egui::LayerId) {
     if !is_graphite(&env) || ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
         return;
     }
+
     let style = StyleCx::of_env(ui.ctx(), &env);
     let surface = style.surface(SurfaceKind::Dialog);
     let tokens = &env.tokens;
@@ -176,6 +182,7 @@ pub(crate) fn prompt_band(ui: &egui::Ui, layer: egui::LayerId) {
         if list.next_idx().0 == 0 {
             return;
         }
+
         list.mutate_shape(egui::layers::ShapeIdx(0), |frame| {
             let Shape::Vec(parts) = &mut frame.shape else { return };
             let Some(panel) = parts.iter().find_map(|part| match part {
@@ -184,6 +191,7 @@ pub(crate) fn prompt_band(ui: &egui::Ui, layer: egui::LayerId) {
             }) else {
                 return;
             };
+
             if panel.height() > height {
                 let bar = panel.shrink(edge).with_max_y(panel.top() + height);
                 parts.push(Shape::rect_filled(bar, corners, fill));

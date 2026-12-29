@@ -74,6 +74,7 @@ pub(super) fn custom_row(model: &mut super::PrefsDraft<'_>, ui: &mut Ui, key: &s
     if key == LIST {
         return super::check(ui, tr("Show the library as a list"), &mut model.draft_mut().prefs.library_list);
     }
+
     if key == REBUILD && Button::new(tr("Rebuild thumbnails")).variant(Variant::PRIMARY).show(ui).clicked() {
         model.app.run("library.cache.clear", serde_json::json!({}));
     }

@@ -80,8 +80,8 @@ impl ColorControl {
         Stack::new().fill_width().show(ui, |ui, _| {
             Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                 eyedropper(app, ui, self.id);
-                // Read the actual RGBA through the well and alpha track. Show the RGB unobscured
-                // by the checker even for low-opacity frame fills.
+
+                // Show RGB independently of the checker so translucent fills remain legible
                 let preview = self.preview(color, modes);
                 open = Swatch::new(label.to_owned(), preview).drawn(preview.with_alpha(1.0)).show(ui).clicked;
                 let (name, kind) = if self.channels == Channels::Gray { ("Grayscale ramp", RampKind::Between) } else { ("Color spectrum", RampKind::Spectrum) };

@@ -1,6 +1,9 @@
 //! Help ▸ About. Keep the credit controls in the same field columns as Export Outputs.
 mod credits;
 
+mod page;
+use page::Page;
+
 use craft_behavior::IconId;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Gap, LeastWidth, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, clicked};
@@ -9,7 +12,7 @@ use craft_ui::display::{Picture, PictureSize, Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::list::ThumbSize;
-use craft_ui::patterns::form_dialogs::{AboutTab, AboutWords, ContributorSort, NameMode};
+use craft_ui::patterns::form_dialogs::{AboutTab, AboutWords, NameMode};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::Env;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -20,15 +23,6 @@ use egui::Ui;
 use crate::appearance::dialog;
 use crate::toolbar::{dialog_tabs, dropdown::Picker as _};
 use crate::{MaterialCraftApp, i18n::tr, os_window, properties};
-
-#[derive(Clone, Default, PartialEq)]
-struct Page {
-    tab: AboutTab,
-    names: NameMode,
-    sort: ContributorSort,
-    descending: bool,
-    table: bool,
-}
 
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let identity = os_window::identity();
@@ -89,8 +83,8 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
                 _ => identity_page(ui, app, &words, name, nightly),
             }
         });
-        // A full-height table already uses all the space above the pinned actions.
-        // Keep the separator inside the original body even if a child extends its UI.
+
+        // Keep the separator inside the body even when a child overflows
         let gap = Env::of(ui).tokens.space.gap.section;
         let remaining = room.bottom() - ui.min_rect().bottom();
         if remaining > 0.0 {

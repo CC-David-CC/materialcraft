@@ -178,9 +178,11 @@ impl NodeKind<()> for FunctionKind<'_> {
         {
             return Some(tone);
         }
+
         let output = port == self.output_port();
         let declared = self.node.instance.as_ref().and_then(|instance| if output { instance.outputs.first() } else { instance.inputs.get(port) });
-        // A variable's stored value names it, so only constants get their type from a literal.
+
+        // A variable's stored value names it, so only constants get their type from a literal
         let kind = if let Some(socket) = declared {
             ValueType::from_code(socket.type_code)
         } else if output && self.node.op.starts_with("const_") {

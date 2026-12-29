@@ -13,6 +13,7 @@ pub(crate) fn body(app: &mut MaterialCraftApp, ui: &mut Ui, host: GraphTarget, d
     if target.in_graph(document).is_err() {
         return;
     }
+
     if let FunctionGraphTarget::GraphBase { parameter } = target {
         crate::properties::plain_page(ui, |ui| {
             let fallback = if *parameter == BaseParameter::RandomSeed { Value::Int(document.seed) } else { Value::Int2(document.output_size_setting().1) };
@@ -64,6 +65,7 @@ pub(crate) fn show_at(
     if node.missing.is_some() {
         return true;
     }
+
     let portal = (op == "passthrough").then(|| {
         let peers = graph
             .nodes
@@ -170,7 +172,8 @@ pub(crate) fn show_at(
             |value| serde_json::json!({"document":document_graph.document, "graph":document_graph.graph, "target":target, "edit":{"action":"value", "id":id, "value":value}, "merge":true}),
         );
     };
-    // The portal's disclosure spans the dock and supplies its own field insets.
+
+    // The portal's disclosure spans the dock and supplies its own field insets
     if portal.is_some() {
         crate::properties::inspect(app, ui, salt, fields);
     } else {

@@ -77,6 +77,7 @@ pub(crate) fn dialog_title(title: &'static str, sentence: &'static str) -> &'sta
     if translated != title || lang() == Lang::EN {
         return translated;
     }
+
     let existing = tr(sentence);
     if existing == sentence { title } else { existing }
 }

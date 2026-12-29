@@ -1,5 +1,8 @@
 //! A pinned action group for forms that validate and submit a draft.
 
+mod actions;
+use actions::Actions;
+
 use craft_behavior::Value;
 use craft_host::target::Os;
 use craft_ui::contract::{Remember as _, RowAlign, ShowContainer as _};
@@ -10,14 +13,6 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use egui::Ui;
-
-#[derive(Clone, Default)]
-struct Actions<T> {
-    opened: Option<T>,
-    changed: bool,
-    enabled: bool,
-    picked: Option<DialogRole>,
-}
 
 /// FormDialog owns the draft, validation, undo and held answers. Its fixed footer
 /// runs after the body, so route a pick back through FormCx on the next pass.
@@ -33,6 +28,7 @@ pub(crate) fn show_form<'a, T: Value + Default>(
     if !super::is_graphite(&env) {
         return form.shaped(shape).show(ui, |ui, _, draft| body(ui, draft));
     }
+
     let ok = label.unwrap_or_else(|| env.words::<CommonWords>().ok.clone());
     let reset = ResetFooter::new(ui, None, true);
     let windows = env.os == Os::Windows;

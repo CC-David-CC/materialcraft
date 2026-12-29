@@ -114,6 +114,7 @@ mod tests {
             .unwrap();
 
         let (mut store, report) = open(&files, legacy);
+
         assert_eq!(report.source, Source::Legacy(legacy.to_path_buf()));
         let imported = store.get().clone();
         let mut expected = UiState::default();
@@ -126,7 +127,7 @@ mod tests {
         assert_eq!(imported.prefs.accent, crate::theme::Accent::Copper, "the accent carried over");
         assert_ne!(imported.prefs.appearance, UiState::default().prefs.appearance);
 
-        // Every kind of field TOML has to hold: an `Option` inside a table, maps, sets, the dock layout.
+        // Every kind of field TOML has to hold: an `Option` inside a table, maps, sets, the dock layout
         store.update(|ui| {
             ui.prefs.default_view3d = Some(materialcraft_engine::View3d { focal_length: 50.0, ..Default::default() });
             ui.prefs.ui_scale = 1.25;
@@ -142,6 +143,7 @@ mod tests {
         let saved = store.get().clone();
 
         let (reopened, report) = open(&files, legacy);
+
         assert_eq!(report.source, Source::File, "the old file is not imported again");
         assert_eq!(*reopened.get(), saved);
         assert!(files.text(legacy).is_some(), "the old file is never removed");
@@ -149,6 +151,15 @@ mod tests {
 
     /// Guards the browser build's settings (review on #347): a browser resolves `Location::Auto` to memory, which saves
     /// nothing, so the web app names a localStorage key prefix, imports eframe's `"ui"` item once and keeps what it saves.
+    #[test]
+    fn unknown_template_grouping_preserves_the_other_preferences() {
+        let saved = r#"{"newGraphGrouping":"somethingNew","newGraphList":true}"#;
+        let state: UiState = serde_json::from_str(saved).unwrap();
+
+        assert!(state.new_graph_list);
+        assert_eq!(state.new_graph_grouping, None);
+    }
+
     #[test]
     fn the_browser_options_keep_settings_and_import_the_old_ui_item() {
         let options = crate::StartOptions::browser();

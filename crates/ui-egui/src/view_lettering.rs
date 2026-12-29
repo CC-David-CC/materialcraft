@@ -15,6 +15,7 @@ pub(crate) fn notices(painter: &ContentPainterCx<'_>, ink: &ViewportInk, notices
     if width <= 0.0 || !bounds.is_positive() {
         return;
     }
+
     let color = color32(ink.text);
     let mut top = bounds.top();
     for &(text, style, compact) in notices {
@@ -35,6 +36,7 @@ pub(crate) fn notices(painter: &ContentPainterCx<'_>, ink: &ViewportInk, notices
         if top + size.y > bounds.bottom() || size.x > bounds.width() {
             break;
         }
+
         if top == bounds.top() {
             top += margin.min((bounds.height() - size.y) / 2.0);
         }

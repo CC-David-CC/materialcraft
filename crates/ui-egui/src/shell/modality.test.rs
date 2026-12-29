@@ -46,8 +46,10 @@ fn expose_parameter(app: &mut MaterialCraftApp) {
 #[test]
 fn home_leaves_input_free() {
     let mut app = app();
+
     assert_eq!(capture(&app), Modality::Free);
     app.ui.windows.home = true;
+
     assert_eq!(capture(&app), Modality::Free, "Home is modeless");
 }
 

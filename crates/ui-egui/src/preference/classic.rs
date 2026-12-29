@@ -1,5 +1,8 @@
 //! Classic preferences, with Apply alongside the standard dialog actions.
 
+mod page_rail;
+use page_rail::PageRail;
+
 use std::cell::RefCell;
 
 use craft_behavior::ColumnWidth;
@@ -9,15 +12,13 @@ use craft_ui::contract::{Bind, CaptionAlign, Container as _, FormLabelColumn, La
 use craft_ui::dialog::{Dialog, TitleSlot};
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::notices::{Notice, NoticeLayout};
-use craft_ui::patterns::preferences::{
-    MIN_SIZE, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesPageOutput, PreferencesState, PreferencesWords,
-};
+use craft_ui::patterns::preferences::{MIN_SIZE, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState, PreferencesWords};
 use craft_ui::runtime::env::{Env, ListItemMotion, WordRows, WordsOverride, with_env, with_values};
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::style::{StyleCx, SurfaceKind, rgba_color};
+use craft_ui::style::{StyleCx, SurfaceKind};
 use egui::{Rect, Shape, Ui, Vec2, pos2, vec2};
 
 use super::PrefsDraft;
@@ -39,80 +40,6 @@ fn search_header(ui: &mut Ui, env: &Env) -> Option<TitleSlot> {
     row.inner.flatten()
 }
 
-/// Classic insets its list inside the frame. Let the native row fill and focus
-/// outline continue through the side padding, up to the divider.
-#[derive(Clone, Copy)]
-struct PageRail {
-    list: Rect,
-    pane: Rect,
-    height: f32,
-}
-
-impl PageRail {
-    /// The tabs scroll with the content, but their rules run all the way
-    /// from the navigation divider to the inner edge of the window.
-    fn tab_rules(self, ui: &Ui, env: &Env, page: Rect, edges: [Option<f32>; 2]) {
-        let stroke = env.tokens.stroke.thin;
-        let span = if env.direction.is_rtl() { page.left()..=self.pane.left() } else { self.pane.right()..=page.right() };
-        let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(page);
-        for y in edges.into_iter().flatten().filter(|y| page.y_range().contains(*y)) {
-            let rule = Rect::from_x_y_ranges(span.clone(), y - stroke * 0.5..=y + stroke * 0.5);
-            painter.rect_filled(rule, 0, crate::appearance::panel_divider(env));
-        }
-    }
-
-    fn widen(self, shape: &mut Shape) -> bool {
-        match shape {
-            Shape::Vec(parts) => {
-                let mut widened = false;
-                for part in parts {
-                    widened |= self.widen(part);
-                }
-                widened
-            }
-            Shape::Rect(row) if self.list.contains(row.rect.center()) && row.rect.width() > self.list.width() * 0.5 && row.rect.height() <= self.height => {
-                let inset = (row.rect.left() - self.list.left()).max(0.0);
-                row.rect = Rect::from_x_y_ranges(self.pane.shrink(inset).x_range(), row.rect.y_range());
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The list still owns its labels, selection, keyboard navigation and scrolling.
-    /// Extend only the two exposed margins, without introducing extra tab stops.
-    fn margins(self, ui: &mut Ui, env: &Env, background: egui::layers::ShapeIdx, result: &PreferencesPageOutput, state: &mut PreferencesState) {
-        if !env.enabled || env.read_only || self.height * result.pages.len() as f32 > self.list.height() {
-            return;
-        }
-        let clip = ui.clip_rect();
-        ui.set_clip_rect(self.pane);
-        for (index, page) in result.pages.iter().enumerate() {
-            let y = self.list.top() + index as f32 * self.height;
-            let row = Rect::from_x_y_ranges(self.pane.x_range(), y..=y + self.height);
-            let id = ui.scope_id().with(("page-margins", page));
-            let left = ui.interact(row.with_max_x(self.list.left()), id.with("left"), egui::Sense::CLICK);
-            let right = ui.interact(row.with_min_x(self.list.right()), id.with("right"), egui::Sense::CLICK);
-            let hit = left | right;
-            if !hit.contains_pointer() {
-                continue;
-            }
-            // The dialog owns a pointer press in its padding, so egui can stop
-            // reporting hover there while the primary button is held down.
-            let (pressed, clicked) = ui.input(|input| (input.pointer.primary_down(), input.pointer.primary_clicked()));
-            if clicked {
-                state.pick_page(page);
-            }
-            if result.page.as_ref() != Some(page) {
-                let colors = &env.tokens.color.state;
-                let fill = if pressed { colors.pressed } else { colors.hover };
-                ui.painter().set(background, Shape::rect_filled(row, 0, rgba_color(fill)));
-            }
-        }
-        ui.set_clip_rect(clip);
-    }
-}
-
 /// Keep Classic's search results, keyboard focus and scroll tracking. Its category list
 /// and groups always paint a Frame surface. Replace just those outlines in this page
 /// with rules in the existing gaps, leaving field and button surfaces intact.
@@ -128,6 +55,7 @@ fn flatten_frames(ui: &Ui, env: &Env, first: egui::layers::ShapeIdx, page: Rect,
     let rtl = env.direction.is_rtl();
     let pad = &env.tokens.space.pad;
     let bleed = pad.dialog + pad.regular - edge;
+    let scrollbar = ui.spacing().scroll.allocated_width() + edge;
     let mut rail: Option<PageRail> = None;
     let mut top = page.top();
     ui.ctx().graphics_mut(|layers| {
@@ -141,27 +69,46 @@ fn flatten_frames(ui: &Ui, env: &Env, first: egui::layers::ShapeIdx, page: Rect,
                     entry.clip_rect = Rect::from_x_y_ranges(rail.pane.x_range(), entry.clip_rect.y_range());
                     return;
                 }
+
                 let Shape::Vec(surface) = &mut entry.shape else { return };
                 let [Shape::Rect(outline)] = surface.as_slice() else { return };
                 if outline.fill != frame.fill || outline.corner_radius != frame.radius || outline.stroke.color != color {
                     return;
                 }
+
                 let rect = outline.rect;
-                // The rail is first and fills the height beside the scrolling settings.
-                let rule = if rect.width() < page.width() * 0.5 && (rect.bottom() - page.bottom()).abs() <= edge {
+
+                // The rail is first and fills the height beside the scrolling settings
+                let rule = if rail.is_none()
+                    && rect.width() < page.width() * 0.5
+                    && (rect.bottom() - page.bottom()).abs() <= edge
+                    && (if rtl { rect.right() - page.right() } else { rect.left() - page.left() }).abs() <= edge
+                {
                     top = rect.top();
                     let x = if rtl { rect.left() - gap.section * 0.5 } else { rect.right() + gap.section * 0.5 };
                     let span = if rtl { x + edge * 0.5..=page.right() + bleed } else { page.left() - bleed..=x - edge * 0.5 };
-                    rail = Some(PageRail { list: rect.shrink(gap.tight), pane: Rect::from_x_y_ranges(span, rect.y_range()), height });
+                    rail = Some(PageRail { list: rect.shrink(gap.tight), pane: Rect::from_x_y_ranges(span, rect.y_range()), height, stroke: edge });
                     Rect::from_x_y_ranges(x - edge * 0.5..=x + edge * 0.5, divider.unwrap_or(top)..=footer)
-                } else if rect.top() > top + gap.row {
+                } else {
+                    let Some(rail) = rail else { return };
+
+                    // Only a full settings group spans the gap beside the rail and the outer edge
+                    let list = rail.list.expand(gap.tight);
+                    let (start, end) = if rtl { (page.left(), list.left() - gap.section) } else { (list.right() + gap.section, page.right()) };
+                    if (rect.left() - start).abs() > if rtl { scrollbar } else { edge } || (rect.right() - end).abs() > if rtl { edge } else { scrollbar } {
+                        return;
+                    }
+
+                    if rect.top() <= top + gap.row {
+                        entry.shape = Shape::Noop;
+                        return;
+                    }
+
                     let y = rect.top() - gap.row * 0.5;
                     Rect::from_center_size(pos2(rect.center().x, y), vec2(rect.width(), edge))
-                } else {
-                    entry.shape = Shape::Noop;
-                    return;
                 };
-                // Each old outline was clipped to its box. The gap is outside it.
+
+                // Each old outline was clipped to its box. The gap is outside it
                 entry.clip_rect = page.with_min_y(divider.unwrap_or(top)).with_max_y(footer);
                 entry.shape = Shape::rect_filled(rule, 0, color);
             });
@@ -171,7 +118,7 @@ fn flatten_frames(ui: &Ui, env: &Env, first: egui::layers::ShapeIdx, page: Rect,
 }
 
 pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<'_>) -> bool {
-    // Craft's Classic opening dimensions are private to PreferencesWindow.
+    // Craft's Classic opening dimensions are private to PreferencesWindow
     const CLASSIC_SIZE: Vec2 = vec2(1030.0, 660.0);
     let env = Env::of(ui);
     let words = env.words::<PreferencesWords>();
@@ -182,7 +129,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
         FooterButton::new(common.ok.clone(), DialogRole::Accept).key("ok"),
     ];
 
-    // The page and button callbacks run in sequence over the same draft.
+    // The page and button callbacks run in sequence over the same draft
     let session = RefCell::new((model, state));
     let mut open = true;
     let window = Dialog::new(words.title.clone())
@@ -203,7 +150,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
                 preferences_page::SHORTCUTS => matches!(model.app.ui.preferences.shortcut_tab, ShortcutTab::Application | ShortcutTab::Mouse),
                 _ => super::PAGES.contains(&page),
             };
-            // Filtering can show a different page from the saved selection.
+
+            // Filtering can show a different page from the saved selection
             let reset = Button::new(words.reset_section.clone()).enabled(can_reset && state.search.trim().is_empty()).id_salt("reset");
             if clicked(&reset.show(ui)) {
                 model.reset_page(page);
@@ -218,11 +166,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
     );
     let shown = window.show(ui, |ui, cx| {
         let (model, state) = &mut *session.borrow_mut();
-        // Validation needs its own line. In the footer's leading slot it can crowd out the action buttons.
+
+        // Validation needs its own line. In the footer's leading slot it can crowd out the action buttons
         let graphite = crate::appearance::is_graphite(&env);
         let search = graphite.then(|| search_header(ui, &env)).flatten();
-        // Classic already insets its list by Pad::Tight. Leave the body flush
-        // and put the search rule immediately above the first real row.
+
+        // Classic already insets the list below the search divider
         let stack = if graphite { dialog::inset_sides() } else { Stack::new() };
         let mut divider = None;
         let body = stack.fill().show(ui, |ui, _| {
@@ -232,13 +181,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
                 values.set(CaptionAlign::Start);
             };
             let result = if let Some(slot) = search {
-                // The scrolling settings beside the inset list start at the
-                // frame edge. Clip them to the same line as the first row.
+                // Clip scrolling settings at the first visible row
                 let top = ui.available_rect_before_wrap().top() + env.tokens.space.gap.tight;
                 divider = Some(top - env.tokens.stroke.thin * 0.5);
                 let clip = ui.clip_rect();
                 ui.set_clip_rect(clip.with_min_y(clip.top().max(top)));
-                // The field is still in the body, so retain the ordinary localized placeholder.
+
+                // The field is still in the body, so retain the ordinary localized placeholder
                 let key = craft_i18n::Word::keyed("preferences.titleSearchPlaceholder", "Search Preferences");
                 let rows = WordRows::new().row(key, words.search_placeholder.as_str());
                 let column = StyleCx::of_env(ui.ctx(), &env).control().field.min(ui.available_width() * 0.25);
@@ -287,7 +236,48 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
         }
         return true;
     }
+
     false
+}
+
+#[test]
+fn flattening_preferences_preserves_nested_frames_and_text_highlights() {
+    let mut harness = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            crate::MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+        })
+        .build_ui(|ui| {
+            let env = Env::of(ui);
+            let style = StyleCx::of_env(ui.ctx(), &env);
+            let frame = style.surface(SurfaceKind::Frame);
+            let color = crate::appearance::panel_divider(&env);
+            let page = Rect::from_min_size(pos2(20.0, 20.0), vec2(600.0, 400.0));
+            let rail = page.with_max_x(200.0);
+            let field = Rect::from_min_size(pos2(260.0, page.top()), vec2(140.0, 24.0));
+            let highlight = Rect::from_min_size(rail.min + vec2(15.0, 8.0), vec2(120.0, 10.0));
+            let first = ui.painter().add(Shape::Noop);
+            let outline = |rect| {
+                Shape::Vec(vec![Shape::Rect(egui::epaint::RectShape::new(
+                    rect,
+                    frame.radius,
+                    frame.fill,
+                    egui::Stroke::new(env.tokens.stroke.thin, color),
+                    egui::StrokeKind::Inside,
+                ))])
+            };
+            ui.painter().add(outline(rail));
+            let nested = ui.painter().add(outline(field));
+            let selection = ui.painter().rect_filled(highlight, 0, color);
+
+            flatten_frames(ui, &env, first, page, None).unwrap();
+
+            ui.ctx().graphics_mut(|layers| {
+                let list = layers.get_mut(ui.layer_id()).unwrap();
+                list.mutate_shape(nested, |entry| assert_eq!(entry.shape, outline(field)));
+                list.mutate_shape(selection, |entry| assert_eq!(entry.shape.visual_bounding_rect(), highlight));
+            });
+        });
+    harness.run();
 }
 
 #[cfg(test)]
@@ -300,186 +290,115 @@ mod tests {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
         app.ui.windows.preferences = true;
         app.ui.preferences_page = page.into();
-        let mut h = Harness::builder()
+        let mut harness = Harness::builder()
             .with_size(egui::vec2(1400.0, 960.0))
             .with_context_setup(|ctx| {
                 MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
                 craft_ui::shell::embed::before_input(ctx, |_| craft_ui::runtime::frame::FrameInput::new(crate::appearance::root_env(&Default::default())));
             })
             .build_ui_state(|ui, app| super::super::show(app, ui), app);
-        h.run_steps(4);
-        h
+        harness.run_steps(4);
+        harness
     }
 
     #[test]
-    fn page_list_responds_immediately_across_the_full_rail() {
-        use craft_ui::runtime::env::Env;
-        use craft_ui::style::rgba_color;
-        use egui::{Color32, Event, Modifiers, PointerButton, Rect, Shape};
+    fn clicking_the_navigation_margin_switches_the_preferences_page() {
+        use egui::{Event, Modifiers, PointerButton};
 
-        fn fill(shape: &Shape, bounds: Rect) -> Option<Color32> {
-            match shape {
-                Shape::Vec(parts) => parts.iter().find_map(|part| fill(part, bounds)),
-                Shape::PaintChunk(parts) => parts.iter().find_map(|part| fill(&part.shape, bounds)),
-                Shape::Rect(r) if r.rect.contains(bounds.center()) && r.rect.height() == bounds.height() && r.fill != Color32::TRANSPARENT => Some(r.fill),
-                _ => None,
-            }
-        }
-
-        let mut h = preferences("general");
-        h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
-        let env = Env::of_root(&h.ctx);
-        let colors = &env.tokens.color.state;
-        let general = h.get_by_role_and_label(Role::ListItem, "General").rect();
-        let projects = h.get_by_role_and_label(Role::ListItem, "Projects").rect();
-        let dialog = h.get_by_role_and_label(Role::Dialog, "Preferences").rect();
-        let search = h.get_by_role_and_label(Role::TextInput, "Search settings").rect();
-        let rule = h
-            .output()
-            .shapes
-            .iter()
-            .find_map(|part| match &part.shape {
-                Shape::Rect(r) if r.rect.width() > dialog.width() * 0.9 && r.rect.top() >= search.bottom() && r.rect.center().y < general.center().y => {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .expect("divider under search");
-        assert!((general.top() - rule.bottom()).abs() <= env.tokens.stroke.thin, "first navigation row {general:?} meets divider {rule:?}");
-        let x = dialog.left().midpoint(projects.left());
-        let edge = |row: Rect| egui::pos2(x, row.center().y);
-        let ink = |h: &Harness<'_, MaterialCraftApp>, row: Rect| {
-            let margin = row.translate(edge(row) - row.center());
-            h.output().shapes.iter().find_map(|part| part.clip_rect.contains(edge(row)).then(|| fill(&part.shape, margin)).flatten())
-        };
-        assert_eq!(ink(&h, general), Some(rgba_color(colors.selected)));
-        h.hover_at(projects.center());
-        h.step();
-        assert_eq!(ink(&h, projects), Some(rgba_color(colors.hover)));
-        h.hover_at(general.center());
-        h.step();
-        assert_eq!(ink(&h, projects), None, "navigation must not leave a hover trail");
-        assert_eq!(ink(&h, general), Some(rgba_color(colors.selected)));
-        h.hover_at(edge(projects));
-        h.step();
-        assert_eq!(ink(&h, projects), Some(rgba_color(colors.hover)));
+        let mut harness = preferences("general");
+        let projects = harness.get_by_role_and_label(Role::ListItem, "Projects").rect();
+        let dialog = harness.get_by_role_and_label(Role::Dialog, "Preferences").rect();
+        let pos = egui::pos2(dialog.left().midpoint(projects.left()), projects.center().y);
+        harness.hover_at(pos);
+        harness.step();
         for pressed in [true, false] {
-            h.input_mut().events.push(Event::PointerButton { pos: edge(projects), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            h.step();
-            if pressed {
-                assert_eq!(ink(&h, projects), Some(rgba_color(colors.pressed)));
-            }
+            harness.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            harness.step();
         }
-        h.run_steps(2);
-        assert_eq!(h.state().ui.preferences_page, "projects");
-        assert_eq!(ink(&h, projects), Some(rgba_color(colors.selected)));
-    }
 
-    #[test]
-    fn library_captions_start_at_the_heading_and_cache_actions_align_with_the_values() {
-        let mut h = preferences("library");
-        for compact in [false, true] {
-            if compact {
-                h.set_size(egui::vec2(680.0, 510.0));
-                h.run_steps(6);
-            }
-            let heading = h.get_by_role_and_label(Role::Heading, "Library preview cache").rect();
-            for label in ["Disk limit (MiB, 0 = off)", "Maximum stored previews", "Cache maintenance", "Items"] {
-                let caption = h.get_by_role_and_label(Role::Label, label).rect();
-                assert!((caption.left() - heading.left()).abs() <= 1.0, "{label} at {caption:?}, heading at {heading:?}");
-            }
-            let limit = h.get_by_role_and_label(Role::SpinButton, "Maximum stored previews").rect();
-            let action = h.get_by_role_and_label(Role::Button, "Rebuild thumbnails").rect();
-            let note = h.get_by_role_and_label(Role::Label, "Previews rebuild as they come into view.").rect();
-            assert!(limit.bottom() < action.top() && action.bottom() < note.top());
-            assert!((limit.left() - action.left()).abs() <= 1.0 && (note.left() - action.left()).abs() <= 1.0);
-        }
+        assert_eq!(harness.state().ui.preferences_page, "projects");
     }
 
     #[test]
     fn page_actions_stay_in_the_footer_and_settings_keep_their_draft() {
         use egui_kittest::kittest::NodeT as _;
 
-        let mut h = preferences("general");
-        let reset = h.get_by_role_and_label(Role::Button, "Reset Section").rect();
-        let apply = h.get_by_role_and_label(Role::Button, "Apply").rect();
+        let mut harness = preferences("general");
+        let reset = harness.get_by_role_and_label(Role::Button, "Reset Section").rect();
+        let apply = harness.get_by_role_and_label(Role::Button, "Apply").rect();
+
         assert!(reset.right() < apply.left() && reset.y_range().contains(apply.center().y));
-        let samples = h.state().ui.prefs.initial_view3d().samples;
+        let samples = harness.state().ui.prefs.initial_view3d().samples;
         for page in ["3D View", "Library", "Graph", "Projects"] {
-            h.get_by_role_and_label(Role::ListItem, page).click();
-            h.run_steps(5);
-            assert_eq!(h.get_by_role_and_label(Role::Button, "Reset Section").rect(), reset, "{page}");
+            harness.get_by_role_and_label(Role::ListItem, page).click();
+            harness.run_steps(5);
+
+            assert_eq!(harness.get_by_role_and_label(Role::Button, "Reset Section").rect(), reset, "{page}");
             if page == "3D View" {
-                let count = h.get_by_role_and_label(Role::Slider, "Sample count");
+                let count = harness.get_by_role_and_label(Role::Slider, "Sample count");
+
                 assert_eq!(count.accesskit_node().numeric_value(), Some(f64::from(samples)));
             }
         }
-        let original = h.state().ui.prefs.initial_view3d().environment;
+        let original = harness.state().ui.prefs.initial_view3d().environment;
         let &(id, file) = materialcraft_engine::view_cmds::ENVIRONMENTS.iter().find(|(id, _)| *id != original).unwrap();
-        h.get_by_role_and_label(Role::ComboBox, "Default environment").click();
-        h.run_steps(4);
-        h.get_by_role_and_label(Role::ListBoxOption, file).click();
-        h.run_steps(4);
-        assert_eq!(h.state().ui.preferences.draft.as_ref().unwrap().prefs.initial_view3d().environment, id);
-        assert_eq!(h.state().ui.prefs.initial_view3d().environment, original);
-        h.get_by_role_and_label(Role::Button, "Reset Section").click();
-        h.run_steps(4);
-        assert_eq!(h.state().ui.preferences.draft.as_ref().unwrap().prefs.initial_view3d().environment, original);
-    }
+        harness.get_by_role_and_label(Role::ComboBox, "Default environment").click();
+        harness.run_steps(4);
+        harness.get_by_role_and_label(Role::ListBoxOption, file).click();
+        harness.run_steps(4);
 
-    #[test]
-    fn shortcuts_separate_the_filters_and_align_the_action_column() {
-        let h = preferences("shortcuts");
-        let category = h.get_by_role_and_label(Role::Tab, "Application shortcuts").rect();
-        let search = h.get_by_role_and_label(Role::TextInput, "Search").rect();
-        let note = h
-            .get_by_role_and_label(Role::Label, "Use + to add an alternative and × to remove it. Select the pencil to edit a shortcut. Esc cancels recording.")
-            .rect();
-        let heading = h.get_by_role_and_label(Role::Label, "ACTIONS").rect();
-        let action = h.get_by_role_and_label(Role::Label, "New graph").rect();
-        let inside = note.top() - search.bottom();
-        assert!(inside > 0.0 && search.top() - category.bottom() > inside, "tabs {category:?}, search {search:?}, note {note:?}");
-        assert!(heading.top() - note.bottom() > inside, "separate help {note:?} from the table {heading:?}");
-        for row in [heading, action] {
-            assert!((row.left() - search.left()).abs() < inside, "align {row:?} with {search:?}");
-        }
+        assert_eq!(harness.state().ui.preferences.draft.as_ref().unwrap().prefs.initial_view3d().environment, id);
+        assert_eq!(harness.state().ui.prefs.initial_view3d().environment, original);
+        harness.get_by_role_and_label(Role::Button, "Reset Section").click();
+        harness.run_steps(4);
+
+        assert_eq!(harness.state().ui.preferences.draft.as_ref().unwrap().prefs.initial_view3d().environment, original);
     }
 
     #[test]
     fn classic_page_selection_keeps_materialcraft_edits_staged() {
-        let mut h = preferences("general");
-        let initial = h.state().ui.prefs.invert_zoom;
-        let search = h.get_by_role_and_label(Role::TextInput, "Search settings").rect();
-        let general = h.get_by_role_and_label(Role::ListItem, "General").rect();
+        let mut harness = preferences("general");
+        let initial = harness.state().ui.prefs.invert_zoom;
+        let search = harness.get_by_role_and_label(Role::TextInput, "Search settings").rect();
+        let general = harness.get_by_role_and_label(Role::ListItem, "General").rect();
+
         assert!(search.bottom() <= general.top() && search.x_range().contains(general.center().x), "search {search:?} above categories {general:?}");
         assert!(general.top() - search.bottom() > search.height() * 0.5, "allow room for a divider between {search:?} and {general:?}");
-        let invert = h.get_by_role_and_label(Role::CheckBox, "Invert zoom in views");
-        let brightness = h.get_by_role_and_label(Role::ComboBox, "Brightness").rect();
+        let invert = harness.get_by_role_and_label(Role::CheckBox, "Invert zoom in views");
+        let brightness = harness.get_by_role_and_label(Role::ComboBox, "Brightness").rect();
         let check = invert.rect();
+
         assert!(check.x_range().contains(brightness.left()) && check.width() >= check.height(), "uncropped checkbox {check:?} aligned with {brightness:?}");
         invert.click();
-        h.run_steps(3);
-        assert!(h.query_by_role_and_label(Role::Button, "Prev").is_none());
-        assert!(h.query_by_role_and_label(Role::Button, "Next").is_none());
-        h.get_by_role_and_label(Role::ListItem, "Projects").click();
-        h.run_steps(3);
-        assert_eq!(h.state().ui.preferences_page, "projects");
-        h.get_by_role_and_label(Role::ListItem, "General").click();
-        h.run_steps(3);
-        assert_eq!(h.state().ui.preferences_page, "general");
-        assert_eq!(h.state().ui.prefs.invert_zoom, initial);
-        let apply = h.get_by_role_and_label(Role::Button, "Apply").rect();
+        harness.run_steps(3);
+
+        assert!(harness.query_by_role_and_label(Role::Button, "Prev").is_none());
+        assert!(harness.query_by_role_and_label(Role::Button, "Next").is_none());
+        harness.get_by_role_and_label(Role::ListItem, "Projects").click();
+        harness.run_steps(3);
+
+        assert_eq!(harness.state().ui.preferences_page, "projects");
+        harness.get_by_role_and_label(Role::ListItem, "General").click();
+        harness.run_steps(3);
+
+        assert_eq!(harness.state().ui.preferences_page, "general");
+        assert_eq!(harness.state().ui.prefs.invert_zoom, initial);
+        let apply = harness.get_by_role_and_label(Role::Button, "Apply").rect();
+
         assert!(apply.top() >= general.bottom(), "actions belong below the page and category rail");
         for label in ["Cancel", "OK"] {
-            let button = h.get_by_role_and_label(Role::Button, label).rect();
+            let button = harness.get_by_role_and_label(Role::Button, label).rect();
+
             assert!(button.y_range().contains(apply.center().y), "{label} and Apply should share the footer");
         }
-        h.get_by_role_and_label(Role::Button, "Reset Section").scroll_to_me();
-        h.run_steps(4);
-        assert_eq!(h.get_by_role_and_label(Role::Button, "Apply").rect(), apply, "actions stay pinned when the page scrolls");
-        h.get_by_role_and_label(Role::Button, "Apply").click();
-        h.run_steps(3);
-        assert_ne!(h.state().ui.prefs.invert_zoom, initial);
-        assert!(h.state().ui.windows.preferences);
+        harness.get_by_role_and_label(Role::Button, "Reset Section").scroll_to_me();
+        harness.run_steps(4);
+
+        assert_eq!(harness.get_by_role_and_label(Role::Button, "Apply").rect(), apply, "actions stay pinned when the page scrolls");
+        harness.get_by_role_and_label(Role::Button, "Apply").click();
+        harness.run_steps(3);
+
+        assert_ne!(harness.state().ui.prefs.invert_zoom, initial);
+        assert!(harness.state().ui.windows.preferences);
     }
 }

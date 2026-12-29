@@ -16,13 +16,14 @@ pub fn node_label(n: &Node) -> String {
 /// the automatic Output sequence. Keep an authored label ahead of either.
 pub(crate) fn image_label(node: &Node) -> String {
     if node.def == "output"
-        && (node.label == "Output" || node.label.strip_prefix("Output ").is_some_and(|suffix| suffix.parse::<usize>().is_ok()))
+        && node.automatic_output_label
         && let Some(Value::Text(id)) = node.params.get("identifier")
         && !id.is_empty()
         && id != "output"
     {
         return default_node_label(node);
     }
+
     node_label(node)
 }
 

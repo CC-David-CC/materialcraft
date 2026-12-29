@@ -1,7 +1,8 @@
 //! Agent settings participate in the same searchable groups and field columns
 //! as other Preferences pages. Only the controls and the staged values live here.
 
-use std::sync::Arc;
+mod page_labels;
+pub(crate) use page_labels::PageLabels;
 
 use craft_automation::agents::{AgentLink, WhenAppClosed};
 use craft_automation::ui::agents::AgentsWords;
@@ -28,18 +29,6 @@ const PORT: &str = "agents.controlPort";
 const READ: &str = "agents.readRoot";
 const WRITE: &str = "agents.writeRoot";
 const CLOSED: &str = "agents.whenAppClosed";
-
-pub(crate) struct PageLabels {
-    words: Arc<AgentsWords>,
-    closed: String,
-}
-
-impl PageLabels {
-    pub(crate) fn new(ui: &Ui) -> Self {
-        let words = Env::of(ui).words::<AgentsWords>();
-        Self { closed: words.when_closed.fill(&[("app", APP_NAME)]), words }
-    }
-}
 
 impl Agents {
     pub(crate) fn page<'a>(&self, labels: &'a PageLabels) -> PageSpec<'a> {
@@ -79,6 +68,7 @@ impl Agents {
             status_line(ui, status, launcher);
             return false;
         }
+
         let settings = &self.settings;
         let draft = self.draft.get_or_insert_with(|| {
             let mut draft = SettingsDraft::default();
@@ -107,6 +97,7 @@ fn flag(ui: &mut Ui, draft: &mut SettingsDraft, key: &str, label: Label, default
         draft.set(key, &value);
         return true;
     }
+
     false
 }
 
@@ -121,6 +112,7 @@ fn port(ui: &mut Ui, draft: &mut SettingsDraft, words: &AgentsWords, default: u3
         draft.set(PORT, &port);
         return true;
     }
+
     false
 }
 
@@ -141,5 +133,6 @@ fn when_closed(ui: &mut Ui, draft: &mut SettingsDraft, labels: &PageLabels, defa
         draft.set(CLOSED, next);
         return true;
     }
+
     false
 }

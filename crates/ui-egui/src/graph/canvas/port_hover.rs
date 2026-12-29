@@ -74,6 +74,7 @@ impl PortHover {
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order > ui.layer_id().order) {
             return None;
         }
+
         let zoom = view.zoom as f32;
         let env = Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
@@ -104,11 +105,12 @@ impl PortHover {
         if kind.shape() == NodeShape::Dot {
             return;
         }
+
         let zoom = view.zoom as f32;
         let radius = port_radius(cx) * zoom;
         let text_size = title_size(cx, zoom, material) * zoom;
-        // Once the header reaches its minimum readable size, keep adjacent names
-        // clear of one another even as the card continues to shrink.
+
+        // Names need clearance even after the header reaches its minimum size
         let middle = super::to_screen(view, rect.center()).y;
         let mut pitch = [f32::INFINITY; 2];
         let mut last = [None; 2];
@@ -139,6 +141,7 @@ impl PortHover {
                     label.label_y = label_y;
                     return None;
                 }
+
                 Some(PortLabel {
                     center,
                     label_y,
@@ -221,7 +224,8 @@ impl PortLabel {
                 };
             let text = Rect::from_center_size(center, size);
             let bounds = text.expand2(pad);
-            // A displaced label must not cover its siblings or move the socket highlight.
+
+            // A displaced label must not cover its siblings or move the socket highlight
             if self.direct_port.is_some() && self.label_y != self.center.y {
                 painter.circle_filled(self.center, radius, fill);
                 plate = bounds;

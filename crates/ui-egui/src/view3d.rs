@@ -300,7 +300,7 @@ fn picture_with_graph_drop(app: &mut MaterialCraftApp, ui: &mut Ui, accepting_en
                     picture.show(ui);
                 });
 
-                // A fitted frame can be narrower or shorter than the viewport. Notices belong to the viewport.
+                // A fitted frame can be narrower or shorter than the viewport. Notices belong to the viewport
                 if !notices.is_empty() {
                     let painter = craft_ui::primitives::ContentPainterCx::new(ui.painter_at(rect), &env, Ink::OnPanel);
                     view_lettering::notices(&painter, &ink, &notices, caption.line_height / 2.0);
@@ -346,6 +346,7 @@ mod inspection_tests {
             h.run_steps(4);
             let frame = h.get_by_label("Rendered frame");
             let message = frame.accesskit_node().description().unwrap();
+
             assert!(message.contains("connect Output nodes"));
             let (clip, run) = h
                 .output()
@@ -357,6 +358,7 @@ mod inspection_tests {
                 })
                 .expect("assignment notice");
             let bounds = run.galley.rect.translate(run.pos.to_vec2());
+
             assert!(clip.contains_rect(bounds), "{size:?}: {bounds:?} clipped by {clip:?}");
             if let Some(wrapped) = wrapped {
                 assert_eq!(run.galley.text(), message);

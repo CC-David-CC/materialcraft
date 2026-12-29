@@ -11,6 +11,10 @@ use egui::{Color32, Rect, Shape, Stroke, Ui};
 
 pub(crate) const DISCLOSURE_STROKE: f32 = 1.6;
 
+// Leave clearance for the chevron and span its empty slot on a leaf
+const GROUP_ARM_ICONS: f32 = 0.4;
+pub(crate) const LEAF_ARM_ICONS: f32 = 1.4;
+
 /// The title already carries the full accent on light panels. Tint only the selected
 /// navigation row and keep its label, branch and disclosure in the panel's primary ink.
 pub(crate) fn selection_tint(fill: craft_theme::Rgba) -> SelectedTint {
@@ -47,8 +51,8 @@ pub(crate) fn tree<K: Clone + Eq + Hash + Send + Sync + 'static>(
         list.tree_leaves(TreeLeaves::Aligned).show_items(ui, rows, &mut |_, cx| {
             // On narrow splits, elide the name before it runs behind the scrollbar
             let item = row(cx.at).label_least(LabelLeast::Short);
-            // A custom hue resolves against the global selection ink. Selected icons
-            // need the row's own text ink on the lighter navigation highlight
+
+            // Selected icons need the lighter row's own foreground
             let item = if cx.row.selected { item } else { item.hue(muted, HueTarget::Icon) };
             links[cx.at].selected = cx.row.selected;
             if rows.has_children(cx.at) {
@@ -123,12 +127,13 @@ fn branches<K: Eq>(ui: &Ui, env: &Env, rows: &dyn ItemSource<K>, shown: &[ShownR
             continue;
         }
 
-        // A deep tree gives up its indent before the icon and label. Leave compressed rows clear.
+        // A deep tree gives up its indent before the icon and label. Leave compressed rows clear
         let disclosure = control.pad_x + (depth as f32 + 0.5) * control.icon;
         let label = env.tokens.size.control.sm;
         if disclosure + 1.5 * control.icon + control.gap + label + control.pad_x > item.rect.width() {
             continue;
         }
+
         let painter = ui.painter().with_clip_rect(item.visible_rect);
         let column = |depth: usize| {
             let offset = control.pad_x + (depth as f32 - 0.5) * control.icon;
@@ -145,7 +150,7 @@ fn branches<K: Eq>(ui: &Ui, env: &Env, rows: &dyn ItemSource<K>, shown: &[ShownR
             }
             parent = links[ancestor].parent;
         }
-        let arm = control.icon * if rows.has_children(at) { 0.4 } else { 1.4 };
+        let arm = control.icon * if rows.has_children(at) { GROUP_ARM_ICONS } else { LEAF_ARM_ICONS };
         branch(&painter, item.rect, x, if rtl { -arm } else { arm }, links[at].continues, stroke);
     }
 }

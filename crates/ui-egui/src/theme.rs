@@ -184,6 +184,7 @@ impl Tokens {
         if accent == Accent::Theme {
             return self;
         }
+
         let fill = craft_ui::style::rgba_color(crate::appearance::graphite::accent_fill(self.brightness, accent));
         Self { accent: fill, accent_strong: fill, row_selected: fill, tool_active: fill, ..self }
     }

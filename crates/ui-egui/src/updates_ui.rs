@@ -209,6 +209,7 @@ fn dialog_titles() -> Option<craft_ui::runtime::env::WordsOverride> {
     if crate::i18n::lang() != craft_i18n::Lang::EN {
         return None;
     }
+
     let available = craft_i18n::Word::keyed("updateDialog.availableTitle", "Update available");
     let check = craft_i18n::Word::keyed("updateDialog.checkTitle", "Check for Updates");
     Some(WordsOverride::Overlay(WordRows::new().row(available, crate::i18n::tr("Update Available")).row(check, crate::i18n::tr("Check For Updates"))))

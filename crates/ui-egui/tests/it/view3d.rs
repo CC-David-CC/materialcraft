@@ -125,11 +125,14 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     let mut h = harness();
     choose(&mut h, &["Renderer", "Edit settings"]);
     let initial = view(&h).renderer_resolution;
+
     assert!(initial.viewport);
     let viewport = h.get_by_role_and_label(Role::CheckBox, "Use viewport resolution");
+
     assert_eq!(viewport.accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True));
     viewport.click();
     h.run_steps(4);
+
     assert!(!view(&h).renderer_resolution.viewport);
     h.get_by_role_and_label(Role::SpinButton, "Render width").click();
     h.run_steps(2);
@@ -139,6 +142,7 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(2);
+
     assert_eq!(view(&h).renderer_resolution.size, [3000, initial.size[1]]);
     assert!(!view(&h).override_resolution);
 
@@ -155,6 +159,7 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     assert_eq!(view(&h).effective_resolution().size, [400, 300]);
     assert!(!view(&h).renderer_resolution.viewport);
     h.state_mut().run("view.3d.resetCamera", json!({"properties": true})).unwrap();
+
     assert_eq!(view(&h).effective_resolution().size, [3000, initial.size[1]]);
 }
 
@@ -166,10 +171,12 @@ fn renderer_properties_expose_shared_settings_on_cpu_and_only_offer_gpu_path_set
     h.state_mut().run("view.3d", json!({"pathTracer": true})).unwrap();
     choose(&mut h, &["Renderer", "Edit settings"]);
     let mode = h.get_by_role_and_label(Role::Group, "Render mode");
+
     assert!(mode.get_by_role_and_label(Role::CheckBox, "Path tracing").accesskit_node().is_disabled());
     assert!(mode.query_by_label_contains("CPU rendering is active").is_some());
     mode.get_by_role(Role::Button).click();
     h.run_steps(4);
+
     assert!(h.query_by_role_and_label(Role::CheckBox, "Path tracing").is_none());
     assert!(h.query_by_label_contains("CPU rendering is active").is_none());
     assert!(h.query_by_role_and_label(Role::CheckBox, "Use viewport resolution").is_some());
@@ -974,9 +981,11 @@ fn scene_browser_matches_library_row_spacing_and_keeps_selection_through_collaps
     let row = |name: &str| h.get_by_role_and_label(Role::TreeItem, name).rect();
     let camera = row("Camera");
     let favorite = row("Favorites");
+
     assert_eq!(camera.height(), favorite.height());
     assert_eq!(camera.top() - row("Root").top(), row("Graph items").top() - favorite.top());
     let scene = h.get_by_role_and_label(Role::List, "Scene").rect();
+
     assert!((scene.right() - picture(&h).left()).abs() < 1.0, "the tree extends to the viewport edge");
 
     click(&mut h, Role::TreeItem, "Camera");

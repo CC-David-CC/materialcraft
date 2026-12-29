@@ -51,6 +51,7 @@ pub(super) fn custom_row(prefs: &mut Prefs, ui: &mut Ui, key: &str) -> bool {
         }
         return changed;
     }
+
     if key == SAMPLES {
         let mut samples = f64::from(prefs.initial_view3d().samples);
         let changed = slider(ui, tr("Sample count"), &mut samples, 1.0..=f64::from(View3d::MAX_SAMPLES), 1.0, 0);
@@ -59,6 +60,7 @@ pub(super) fn custom_row(prefs: &mut Prefs, ui: &mut Ui, key: &str) -> bool {
         }
         return changed;
     }
+
     let (label, value, range, step, decimals) = match key {
         PAN_LIMIT => (tr("3D pan limit (mesh radii)"), &mut prefs.camera.pan_limit, 0.0..=MAX_PAN_LIMIT, 0.1, 1),
         PAN_SPEED => (tr("3D pan speed"), &mut prefs.camera.pan_speed, 0.1..=4.0, 0.01, 2),

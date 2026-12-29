@@ -406,6 +406,7 @@ fn legacy_bindings_for_removed_actions_do_not_return_to_shortcuts() {
     });
     let app = MaterialCraftApp::headless(materialcraft_engine::new_session(), serde_json::from_value(saved).unwrap());
     let restored = serde_json::to_value(&app.ui).unwrap();
+
     assert!(app.ui.prefs.invert_zoom);
     assert!(restored["windows"].get("pluginManager").is_none());
     assert!(restored["windows"].get("shortcuts").is_none());
@@ -422,6 +423,7 @@ fn legacy_bindings_for_removed_actions_do_not_return_to_shortcuts() {
     harness.step();
     harness.event(Event::Text("Plugin Manager".into()));
     harness.run_steps(3);
+
     assert!(harness.query_all_by_label("No matching shortcuts").next().is_some());
 }
 

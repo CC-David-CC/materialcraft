@@ -68,8 +68,7 @@ fn picked(selection: &Selection<NodeId>, ids: &[u32]) -> Vec<u32> {
 /// a press, a drag start and a release once, in the pass that took that input, and the given selection is rebuilt
 /// from `editor.selection` each pass, so a second pass in a frame applies nothing again.
 pub(super) fn canvas(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui: &mut Ui, properties: Option<GraphNodeId>) {
-    // Snapshot the shared document so events can edit the session without copying
-    // the function's nodes, values and annotations on every pass
+    // Share the snapshot so event handlers can edit without a deep copy
     let Some(target) = editor.command_target().filter(|_| editor.graph == app.session.graph) else { return };
     let Ok(document) = app.session.graph().cloned() else { return };
     let Ok(graph) = target.in_graph(&document) else { return };
@@ -421,8 +420,7 @@ pub(super) fn canvas(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui
         }
     }
 
-    // Match the stored camera precision and the snapshot actually drawn, even if
-    // an event above has already changed the document
+    // Publish the painted snapshot even if an event already changed the document
     let camera = crate::state::graph_view(view);
     app.graph.view = response.collection.response.rect;
     (app.graph.frames, app.graph.comments, app.graph.pins) = annotations::screen_rects(&response.annotation_rects);

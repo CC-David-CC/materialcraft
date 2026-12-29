@@ -319,6 +319,11 @@ impl<'text> SbsReader<'text, '_> {
                 if let Some(label) = child_value(*comp_node, "materialcraftLabel") {
                     document_node.label = label.to_owned();
                 }
+
+                // An external editor may have changed the label without updating our marker
+                document_node.automatic_output_label =
+                    document_node.def == "output" && child_value(*comp_node, "materialcraftAutomaticOutputLabel") == Some(document_node.label.as_str());
+
                 if let Some(drivers) = child_element(*comp_node, "materialcraftDrivers") {
                     self.read_extra_drivers(document_node, drivers, &name);
                 }

@@ -109,6 +109,10 @@ impl SbsWriter {
             if !node.is_graph_port() && !node.label.is_empty() {
                 let _ = write!(out, "<materialcraftLabel v=\"{}\"/>", xml_escape(&node.label));
             }
+            if node.automatic_output_label {
+                let _ = write!(out, "<materialcraftAutomaticOutputLabel v=\"{}\"/>", xml_escape(&node.label));
+            }
+
             self.write_extra_drivers(out, node)?;
             if !node.image_inputs.is_empty() {
                 out.push_str("<materialcraftImageInputs>");

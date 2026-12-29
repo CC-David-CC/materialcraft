@@ -128,7 +128,7 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
     let fill = accent.fill;
     let on_accent = level.on_accent();
     if level.mode() == Mode::Light {
-        // A single ink must also read on the darkest neutral row while it is pressed.
+        // A single ink must also read on the darkest neutral row while it is pressed
         for (role, ink) in [
             (StatusGoodText, Rgba::rgb(0x19, 0x5a, 0x40)),
             (StatusWarnText, Rgba::rgb(0x73, 0x48, 0x0e)),
@@ -148,15 +148,14 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
         (SurfaceControl, raised),
         (SurfaceSunken, window),
         (SurfaceInverse, text),
-        // Use the same black and opacity as the standard compact knob shadow.
+        // Use the same black and opacity as the standard compact knob shadow
         (SurfaceShadow, Rgba([0, 0, 0, 90])),
         (SurfacePrimaryDisabled, raised),
-        // Full-width chrome already separates a dialog title from its body. Keep the
-        // header padding without the inset rule. Docks set their own visible dividers.
+        // Full-width chrome replaces the inset header rule
         (LineDivider, Rgba::TRANSPARENT),
         (LineBorder, raised),
         (LineControlEdge, raised),
-        // The accent slider uses the button edge for its unfilled rail.
+        // The accent slider uses the button edge for its unfilled rail
         (LineButtonEdge, window),
         (LineKnobEdge, window),
         (LineFrame, window),
@@ -183,7 +182,8 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
         (AccentOnSoft, on_accent),
         (AccentText, text),
     ]);
-    // Keep every control on one accent, even in scopes with a separate selection indicator.
+
+    // Keep every control on one accent, even in scopes with a separate selection indicator
     pins.refs.extend([
         (LineFocus, AccentFill),
         (SurfaceKnob, AccentFill),
@@ -199,7 +199,8 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
         (SurfacePrimaryPressed, AccentFillPressed),
         (CaptionCloseHover, StatusBadText),
     ]);
-    // One ink per status, on the panel or as a solid button with inverse lettering.
+
+    // One ink per status, on the panel or as a solid button with inverse lettering
     for [ink, soft, border, solid, hover, pressed] in [
         [StatusGoodText, StatusGoodSoft, StatusGoodBorder, StatusGoodSolid, StatusGoodSolidHover, StatusGoodSolidPressed],
         [StatusWarnText, StatusWarnSoft, StatusWarnBorder, StatusWarnSolid, StatusWarnSolidHover, StatusWarnSolidPressed],

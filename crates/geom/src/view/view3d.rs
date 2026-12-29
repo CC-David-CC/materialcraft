@@ -601,9 +601,16 @@ mod tests {
 
     #[test]
     fn a_saved_fixed_resolution_survives_the_viewport_default() {
-        let saved: View3d = serde_json::from_str(r#"{"rendererResolution":{"viewport":false,"size":[640,480]}}"#).unwrap();
-        let resolution = saved.sanitized().effective_resolution();
-        assert!(!resolution.viewport);
-        assert_eq!(resolution.size, [640, 480]);
+        for saved in [r#"{"rendererResolution":{"viewport":false,"size":[640,480]}}"#, r#"{"rendererResolution":{"size":[640,480]}}"#] {
+            let view: View3d = serde_json::from_str(saved).unwrap();
+            let resolution = view.sanitized().effective_resolution();
+
+            assert!(!resolution.viewport);
+            assert_eq!(resolution.size, [640, 480]);
+        }
+
+        let missing: View3d = serde_json::from_str("{}").unwrap();
+
+        assert!(missing.effective_resolution().viewport);
     }
 }

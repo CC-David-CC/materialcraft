@@ -74,6 +74,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget,
         crate::menus::invoke(app, ui.ctx(), "graph.node.edit");
         return;
     }
+
     if !active {
         let _ = Text::new(subgraph.display_name().to_owned()).role(TypeRole::BodyStrong).show(ui);
         if !super::is_pinned(app)

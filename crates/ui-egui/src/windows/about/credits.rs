@@ -1,4 +1,7 @@
 //! About's linked names and sortable credit tables use the same baked credit data.
+mod column;
+use column::Column;
+
 use craft_behavior::{ColumnKey, ColumnWidth, keyed};
 use craft_i18n::{CalendarDate, DateStyle, DateTime};
 use craft_ui::buttons::Link;
@@ -9,19 +12,12 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::patterns::form_dialogs::{AboutWords, Contributor, ContributorSort as Sort};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::Env;
 use craft_ui::table::Table;
 use egui::Ui;
 use std::borrow::Cow;
 
 use super::Page;
-
-pub(super) struct Column<'a> {
-    pub sort: Sort,
-    pub option: &'a Label,
-    heading: &'a Label,
-    key: ColumnKey,
-}
 
 pub(super) fn columns(w: &AboutWords) -> [Column<'_>; 10] {
     [
@@ -72,6 +68,7 @@ fn day(env: &Env, iso: &str) -> String {
     if iso.is_empty() {
         return "—".to_owned();
     }
+
     let prefix = iso.get(..10).unwrap_or(iso);
     let mut parts = prefix.split('-');
     let mut parse = || CalendarDate::new(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
@@ -120,6 +117,7 @@ pub(super) fn people(ui: &mut Ui, w: &AboutWords, page: &mut Page) {
         Text::new(w.no_contributors.clone()).show(ui);
         return;
     }
+
     let counts = w.counts.fill(&[
         ("contributors", &w.contributor_count.text(total, &env.format().integer(total))),
         ("commits", &w.commit_count.text(commits, &env.format().integer(commits))),
@@ -145,6 +143,7 @@ pub(super) fn people(ui: &mut Ui, w: &AboutWords, page: &mut Page) {
         });
         return;
     }
+
     let fields = columns(w);
     let specs: Vec<_> = fields
         .iter()
@@ -188,6 +187,7 @@ pub(super) fn models(ui: &mut Ui, words: &AboutWords) {
         Text::new(words.no_models.clone()).show(ui);
         return;
     }
+
     let env = Env::of(ui);
     let format = env.format();
     let labels = [&words.company, &words.model, &words.model_version, &words.commits, &words.share, &words.lines];

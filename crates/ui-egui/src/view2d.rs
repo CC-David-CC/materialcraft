@@ -204,12 +204,21 @@ fn panel_image(app: &mut MaterialCraftApp, ctx: &egui::Context) -> Option<Shown>
     let shown = Shown::current(app)?;
     if let Some(pin) = &mut app.view2d.pinned {
         pin.image = Some(shown.clone());
-    } else if app.session.view2d.node.is_none() && !craft_ui::runtime::measure::active(ctx) {
-        // Remember the initial fallback image, too. A later change to the Properties
-        // selection must not redirect this view, even before the first double-click.
-        app.run("view.2d", json!({"node": shown.node}));
     }
     Some(shown)
+}
+
+/// Remember the first available image before canvas input can redirect the selection.
+pub(crate) fn remember_initial_image(app: &mut MaterialCraftApp) {
+    if app.view2d.pinned.is_some() || app.session.view2d.node.is_some() {
+        return;
+    }
+
+    if let Some((node, port)) = app.session.view2d_target()
+        && Shown::current(app).is_some()
+    {
+        app.run("view.2d", json!({"node": node, "port": port}));
+    }
 }
 
 /// Show the self-contained image viewer, including its optional inline panels.

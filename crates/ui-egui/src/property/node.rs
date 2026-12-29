@@ -142,7 +142,8 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
         }
 
         let driven = |id: &str| node.functions.contains_key(id) || node.bindings.contains_key(id);
-        // A vector driver overrides all four channel weights during evaluation.
+
+        // A vector driver overrides all four channel weights during evaluation
         let combined_weights = node.def == "grayscale_conversion" && driven("weights");
         let parameters: Vec<_> = inspector_parameters(definition)
             .into_iter()
@@ -163,7 +164,8 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
                     auto |= super::action_button(ui, tr("Auto level")).enabled(literal).show(ui).clicked();
                     edit_pattern |= super::action_button(ui, tr("Edit")).show(ui).clicked();
                 }
-                // Offer the same graph-input dialog as a row, for active literal controls.
+
+                // Offer the same graph-input dialog as a row, for active literal controls
                 let choices: Vec<_> = parameters
                     .iter()
                     .filter(|(p, enabled)| *enabled && !driven(p.id) && !p.resource && materialcraft_engine::core::ValueType::of(&p.default).is_some())

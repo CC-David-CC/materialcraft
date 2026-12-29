@@ -548,6 +548,7 @@ fn material_input(app: &mut MaterialCraftApp, ui: &mut Ui, index: usize, id: &st
         note(ui, tr("This input is unavailable on the current shader."));
         return;
     };
+
     let name = index.checked_sub(1).and_then(|i| view.materials.get(i)).map_or_else(|| tr("Default").to_owned(), |added| added.name.clone());
     Text::new(format!("{} · {}", name, tr(view.shader.label()))).role(TypeRole::BodyStrong).show(ui);
     note(ui, tr("The switch and value belong to this material. All materials share graph assignments."));
@@ -746,10 +747,12 @@ fn assignment_info(app: &mut MaterialCraftApp, ui: &mut Ui, binding: &super::pin
         note(ui, tr("Source graph unavailable"));
         return;
     };
+
     let Ok(node) = graph.node(source.node) else {
         note(ui, tr("Source node unavailable"));
         return;
     };
+
     let label = crate::graph::node_label(node);
     let pinned = super::pinned_material::is_pinned(app);
     let mode = if binding.explicit { tr("Explicit assignment") } else { tr("Automatic assignment") };

@@ -243,11 +243,14 @@ fn library_graph_items_work_in_material_function_and_embedded_canvases() {
             execute(&mut session, "library.add", &parameters).unwrap();
             let after = session.pkg.clone();
             session.undo().unwrap();
+
             assert_eq!(session.pkg, before, "{kind}: {entry} undo");
             session.redo().unwrap();
+
             assert_eq!(session.pkg, after, "{kind}: {entry} redo");
         }
         let items = target.items(&session).unwrap();
+
         assert_eq!((items.comments.len(), items.frames.len(), items.pins.len()), (1, 1, 1), "{kind}");
         let mut pin_parameters = target.parameters();
         pin_parameters["id"] = json!(items.pins[0].id);
@@ -282,6 +285,7 @@ fn library_graph_items_work_in_material_function_and_embedded_canvases() {
         execute(&mut session, "edit.delete", &json!({})).unwrap();
         assert!(target.items(&session).unwrap().pins.is_empty(), "{kind}");
         session.undo().unwrap();
+
         assert_eq!(target.items(&session).unwrap().pins[0].name, "Checkpoint & <finish>");
     }
 }

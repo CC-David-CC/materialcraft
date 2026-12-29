@@ -53,6 +53,7 @@ fn agent_preferences_fit_below_search_with_and_without_the_launcher() {
         click(&mut h, Role::ListItem, "AI Agents");
         let access = h.get_by_role_and_label(Role::Heading, "Window access").rect();
         let port = h.get_by_role_and_label(Role::SpinButton, "Control Port").rect();
+
         assert!(heading.left_top().distance(access.left_top()) <= 1.0, "the first heading should stay in place when switching pages");
         assert!((recent.left() - port.left()).abs() <= 1.0, "the port should line up with General's field column");
         for compact in [false, true] {
@@ -65,15 +66,18 @@ fn agent_preferences_fit_below_search_with_and_without_the_launcher() {
             let search = h.get_by_role_and_label(Role::TextInput, "Search settings").rect();
             let port = h.get_by_role_and_label(Role::SpinButton, "Control Port").rect();
             let footer = h.get_by_role_and_label(Role::Button, "Apply").rect();
+
             assert!(dialog.contains_rect(port) && search.bottom() < port.top() && port.bottom() < footer.top(), "{key}: {port:?}");
             assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Let AI agents use this window").is_some(), !launcher);
             if launcher {
                 let closed = h.get_by_role_and_label(Role::ComboBox, "When MaterialCraft is closed").rect();
+
                 assert!(dialog.contains_rect(closed) && closed.bottom() < footer.top(), "{key}: {closed:?}");
             } else {
                 let rail = h.get_by_role_and_label(Role::ListItem, "AI Agents").rect();
                 let access = h.get_by_role_and_label(Role::CheckBox, "Let AI agents use this window").rect();
                 let control = h.get_by_role_and_label(Role::CheckBox, "Allow Agent Control").rect();
+
                 assert!(access.left() > rail.right() && access.left() == control.left() && access.width() == control.width());
                 assert!(access.is_positive() && access.top() > search.bottom() && access.bottom() < control.top() && control.bottom() < port.top());
             }
@@ -85,12 +89,14 @@ fn agent_preferences_fit_below_search_with_and_without_the_launcher() {
         } else {
             click(&mut h, Role::CheckBox, "Allow Agent Control");
             let consent = h.get_by_role_and_label(Role::CheckBox, "Let AI agents use this window");
+
             assert_eq!(consent.accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::False));
         }
         assert!(!h.get_by_role_and_label(Role::Button, "Apply").accesskit_node().is_disabled());
         click(&mut h, Role::Button, "Cancel");
         h.state_mut().ui.windows.preferences = true;
         h.run_steps(8);
+
         assert!(h.get_by_role_and_label(Role::Button, "Apply").accesskit_node().is_disabled(), "Cancel must discard the agent draft");
     }
 }
@@ -105,6 +111,7 @@ fn closing_the_window_asks_once_for_all_modified_packages() {
     assert_eq!(unsaved::close_requested(h.state_mut()), CloseDecision::Hold);
     h.run_steps(8);
     let prompt = h.get_by_role_and_label(Role::AlertDialog, "Unsaved Changes");
+
     assert!(prompt.query_by_label_contains("all 2 modified packages").is_some());
     assert!(prompt.query(By::new().role(Role::CheckBox)).is_none());
     prompt.get_by_role_and_label(Role::Button, "Cancel").click();
@@ -132,15 +139,18 @@ fn canceling_the_save_prompt_preserves_edits_and_releases_focus_for_the_next_dia
     capture(&mut h, "unsaved");
     let prompt = h.get_by_role_and_label(Role::AlertDialog, "Unsaved Changes");
     let save = prompt.get_by_role_and_label(Role::Button, "Save");
+
     assert!(prompt.rect().contains_rect(save.rect()) && save.is_focused());
     let cancel = prompt.get_by_role_and_label(Role::Button, "Cancel").rect();
     let discard = prompt.get_by_role_and_label(Role::Button, "Don't Save").rect();
     let prompt_margin = prompt.rect().right_bottom() - save.rect().right_bottom();
     let gap = save.rect().left() - cancel.right();
+
     assert!(gap > 0.0 && (gap - (cancel.left() - discard.right())).abs() <= 1.0);
 
     h.key_press(Key::Escape);
     h.run_steps(4);
+
     assert!(unsaved::held(h.state()).is_none() && h.state().session.modified);
 
     h.state_mut().ui.windows.preferences = true;
@@ -152,12 +162,15 @@ fn canceling_the_save_prompt_preserves_edits_and_releases_focus_for_the_next_dia
     let apply = h.get_by_role_and_label(Role::Button, "Apply").rect();
     let edge = ok.max.max(apply.max);
     let near = if ok.left() > cancel.right() { ok } else { apply };
+
     assert!((settings.right_bottom() - edge - prompt_margin).length() <= 1.0);
     assert!((near.left() - cancel.right() - gap).abs() <= 1.0);
     let field = h.get_by_role_and_label(Role::TextInput, "Search settings");
+
     assert!(settings.contains_rect(field.rect()));
     field.focus();
     h.run_steps(3);
+
     assert!(h.get_by_role_and_label(Role::TextInput, "Search settings").is_focused());
 
     if std::env::var_os("MC_SNAPSHOT_DIR").is_some() && std::env::var_os("MC_DIALOG_REVIEW").is_some() {
@@ -175,12 +188,14 @@ fn about_keeps_its_width_and_footer_when_switching_credit_tabs() {
     h.run_steps(6);
     let about = h.get_by_role_and_label(Role::Dialog, title);
     let initial = about.rect();
+
     assert!(about.query(By::new().role(Role::Label).label_contains(&version)).is_some());
 
     for page in ["Contributors", "Models", "Contributors", "About"] {
         click(&mut h, Role::Tab, page);
         let dialog = h.get_by_role_and_label(Role::Dialog, title);
         let tab = dialog.get_by_role_and_label(Role::Tab, page);
+
         assert_eq!(tab.accesskit_node().is_selected(), Some(true), "{page}");
         assert_eq!(dialog.query(By::new().role(Role::Label).label_contains(&version)).is_some(), page == "About");
         assert_eq!(dialog.rect().width(), initial.width(), "{page}");
@@ -188,14 +203,16 @@ fn about_keeps_its_width_and_footer_when_switching_credit_tabs() {
             assert_eq!(dialog.rect().size(), initial.size());
         }
 
-        // The title bar also has a Close button.
+        // The title bar also has a Close button
         let footer = dialog.get_all(By::new().role(Role::Button).label("Close")).last().unwrap().rect();
         let visible = dialog.rect().intersect(h.ctx.content_rect());
+
         assert!(footer.is_positive() && footer.top() > tab.rect().bottom() && visible.contains_rect(footer), "{page}");
     }
 
     h.get_by_role_and_label(Role::Dialog, title).get_all(By::new().role(Role::Button).label("Close")).last().unwrap().click();
     h.run_steps(4);
+
     assert!(h.query_by_role_and_label(Role::Dialog, title).is_none());
 
     menus::invoke(h.state_mut(), &ctx, "ui.about");
@@ -217,6 +234,7 @@ fn contributors_controls_align_and_sort_order_follows_the_selected_view() {
     let sort = about.get_by_role_and_label(Role::ComboBox, "Sort").rect();
     let reverse = about.get_by_role_and_label(Role::Button, "Reverse the order").rect();
     let view = about.get_by_role_and_label(Role::RadioButton, "Grab bag").rect();
+
     assert!(show.bottom() < sort.top() && sort.bottom() < view.top(), "{show:?} {sort:?} {view:?}");
     assert!(reverse.left() >= sort.right() && sort.y_range().contains(reverse.center().y));
     for editor in [show, view] {
@@ -232,6 +250,7 @@ fn contributors_controls_align_and_sort_order_follows_the_selected_view() {
             .collect::<Vec<_>>()
     };
     let mut expected = names(&h);
+
     assert!(expected.len() > 1);
     expected.sort();
 
@@ -240,8 +259,8 @@ fn contributors_controls_align_and_sort_order_follows_the_selected_view() {
     click(&mut h, Role::ComboBox, "Sort");
     click(&mut h, Role::ListBoxOption, "Name (A–Z)");
     click(&mut h, Role::Button, "Reverse the order");
-    // The table can fill the remaining body height. Its divider must stay
-    // above the pinned actions even when the table needs a scrollbar.
+
+    // Keep the divider above pinned actions even when the table scrolls
     let website = h.get_by_role_and_label(Role::Button, "Website").rect();
     let community = h.get_by_role_and_label(Role::Button, "Community").rect();
     let rule = h
@@ -293,6 +312,7 @@ fn review_app_windows(h: &mut Harness<'static, MaterialCraftApp>) {
     }
     h.get_by_role_and_label(Role::Label, "Graph name").hover();
     h.run_steps(5);
+
     assert!(h.query_by_label("Graph name help").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
     h.state_mut().ui.windows = Default::default();
@@ -304,7 +324,7 @@ fn review_app_windows(h: &mut Harness<'static, MaterialCraftApp>) {
     review(h, "material-name", Role::Dialog, "Enter Material Name");
     escape(h);
 
-    // An unused filter gives the cleanup report a node to remove.
+    // An unused filter gives the cleanup report a node to remove
     h.state_mut().run("graph.node.add", json!({"def":"blur", "at":[0, 270]})).unwrap();
     h.run_steps(6);
     click(h, Role::Button, "Expose as graph input");
@@ -347,6 +367,7 @@ fn short_forms_align_actions_with_the_fields_and_submit_once() {
     let cancel = graph.get_by_role_and_label(Role::Button, "Cancel").rect();
     let margin = graph.rect().bottom() - cancel.bottom();
     let gap = cancel.left() - create.right();
+
     assert!(gap > 0.0 && margin > gap && (graph.rect().right() - cancel.right() - margin).abs() <= 1.0);
     escape(&mut h);
 
@@ -359,10 +380,12 @@ fn short_forms_align_actions_with_the_fields_and_submit_once() {
     let form = h.get_by_role_and_label(Role::Dialog, "Enter Material Name");
     let ok = form.get_by_role_and_label(Role::Button, "OK");
     let cancel = form.get_by_role_and_label(Role::Button, "Cancel").rect();
+
     assert!(ok.accesskit_node().is_disabled());
     let first = ok.rect().left().min(cancel.left());
     let last = ok.rect().right().max(cancel.right());
     let field = form.get_by_role_and_label(Role::TextInput, "Name").rect();
+
     assert!((last - field.right()).abs() <= 1.0 && (form.rect().bottom() - cancel.bottom() - margin).abs() <= 1.0);
     assert!((last - first - ok.rect().width() - cancel.width() - gap).abs() <= 1.0);
     h.event(egui::Event::Text("Copper".into()));
@@ -391,8 +414,10 @@ fn canceling_a_material_name_does_not_hide_a_parameter_draft_or_prevent_reopenin
         click(&mut h, Role::Button, button);
         click(&mut h, Role::MenuItem, item);
         let dialog = h.get_by_role_and_label(Role::Dialog, "Expose Parameter");
+
         assert!(dialog.get_by_role_and_label(Role::TextInput, "Identifier").is_focused());
         let help = dialog.get(By::new().role(Role::Label).label_contains("MCMAT"));
+
         assert!(dialog.rect().contains_rect(help.rect()));
         escape(&mut h);
         assert!(h.query_by_role_and_label(Role::Dialog, "Expose Parameter").is_none());
@@ -402,9 +427,11 @@ fn canceling_a_material_name_does_not_hide_a_parameter_draft_or_prevent_reopenin
     h.run_steps(3);
     h.key_press(Key::Enter);
     h.run_steps(4);
+
     assert!(h.get_by_role_and_label(Role::MenuItem, "Intensity").is_focused());
     h.key_press(Key::Enter);
     h.run_steps(5);
+
     assert!(h.query_by_role_and_label(Role::Dialog, "Expose Parameter").is_some(), "Enter on Intensity opens its draft");
     click(&mut h, Role::Button, "OK");
     assert!(h.query_by_role_and_label(Role::Dialog, "Expose Parameter").is_none());

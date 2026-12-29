@@ -796,9 +796,10 @@ pub(crate) fn list_body<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> 
     let id = ui.scope_id().with("dock collection");
     let layer = egui::LayerId::new(parent.order, id);
     if !rect.is_positive() || craft_ui::runtime::measure::active(ui.ctx()) {
-        // Keep the child scope and layer identical between measurement and painting.
+        // Keep the child scope and layer identical between measurement and painting
         return contents(&mut ui.new_child(egui::UiBuilder::new().layer_id(layer)));
     }
+
     let ctx = ui.ctx().clone();
     ctx.set_sublayer(parent, layer);
     egui::Area::new(id)

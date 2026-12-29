@@ -221,26 +221,30 @@ fn color_arrows<T: craft_ui::contract::Outcome>(ui: &mut Ui, show: impl FnOnce(&
     if !crate::appearance::is_graphite(&env) || !env.enabled || env.read_only || craft_ui::runtime::measure::active(ui.ctx()) {
         return show(ui);
     }
+
     let layer = ui.layer_id();
     let first = ui.ctx().graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0));
     let output = show(ui)?;
-    // The adjacent numeric editor in a channel row has its own hover and press.
+
+    // The adjacent numeric editor in a channel row has its own hover and press
     let child = craft_ui::contract::response_of(ui, output.response().id.with("slider"));
     let slider = child.as_ref().unwrap_or_else(|| output.response());
     if !slider.enabled() {
         return Some(output);
     }
+
     let colors = &env.tokens.color;
     let ink = arrow_ink(ui, &env, slider);
     let halo = rgba_color(colors.accent.soft);
     let face = rgba_color(if child.is_some() { colors.surface.knob } else { colors.text.normal });
     ui.ctx().graphics_mut(|layers| {
         let Some(list) = layers.get_mut(layer) else { return };
-        // The halo can use the same accent as the thumb. It is painted behind the face.
+
+        // The halo can use the same accent as the thumb. It is painted behind the face
         let mut found_face = false;
         for index in (first..list.next_idx().0).rev() {
             list.mutate_shape(egui::layers::ShapeIdx(index), |entry| {
-                // A feathered triangle has a transparent outer vertex per corner.
+                // A feathered triangle has a transparent outer vertex per corner
                 if let egui::Shape::Mesh(mesh) = &mut entry.shape
                     && mesh.texture_id == egui::TextureId::default()
                     && matches!(mesh.vertices.len(), 3 | 6)
@@ -252,6 +256,7 @@ fn color_arrows<T: craft_ui::contract::Outcome>(ui: &mut Ui, show: impl FnOnce(&
                         if face == ink {
                             return;
                         }
+
                         for vertex in &mut std::sync::Arc::make_mut(mesh).vertices {
                             if vertex.color == face {
                                 vertex.color = ink;
@@ -417,9 +422,8 @@ fn editor(app: &mut MaterialCraftApp, ui: &mut Ui, control: &mut ColorControl, m
     let padding = if graphite { 2.0 * tokens.space.pad.regular } else { 0.0 };
     let width = dialog::columns_width(&env) + padding;
     let height = tokens.size.plot.width + tokens.space.gap.item + tokens.size.thumb.md + padding;
-    // A graph swatch opens inside the narrow, scrolling Properties dock. Its measuring pass
-    // can see stacked panes even when the floating editor has room for both side by side.
-    // Keep the full two-column layout as the resize floor, bounded by the actual viewport.
+
+    // Use both panes for the resize floor even when the measuring dock stacks them
     let title = craft_ui::style::StyleCx::of_env(ui.ctx(), &env).control().height + 2.0 * tokens.space.pad.dialog + tokens.stroke.thin + tokens.space.gap.row;
     let footer = tokens.space.gap.section + tokens.size.dialog.button_height + tokens.space.pad.regular + tokens.space.pad.dialog;
     let minimum = egui::vec2(width + 2.0 * tokens.space.pad.dialog, height + title + footer);
@@ -443,6 +447,7 @@ fn editor(app: &mut MaterialCraftApp, ui: &mut Ui, control: &mut ColorControl, m
         if control.channels != Channels::Swatch {
             return bar;
         }
+
         bar.footer(|ui, _| {
             Text::new(tr("Alpha is saved with the swatch only. It does not affect the render.")).shade(Shade::Muted).show(ui);
         })
@@ -451,8 +456,8 @@ fn editor(app: &mut MaterialCraftApp, ui: &mut Ui, control: &mut ColorControl, m
     dialog.show(ui, |ui, _| {
         let tokens = &Env::of(ui).tokens;
         let stacked = ui.available_width() < 2.0 * (tokens.size.plot.width + padding);
-        // Give each pane its own inset next to the vertical divider. The stacked layout
-        // already shares one full-width inset above and below the horizontal divider.
+
+        // Only side-by-side panes need separate divider insets
         let pane = || {
             let fields = dialog::fields();
             if stacked { fields } else { fields.pad(pad).pad_edges(PadEdges::Inline) }
@@ -475,8 +480,7 @@ fn editor(app: &mut MaterialCraftApp, ui: &mut Ui, control: &mut ColorControl, m
         };
         let body = content.output.rect;
         if let Some((plane, fields)) = content.inner {
-            // ColorStrip reserves a pointer on either side of the hue band. Measure
-            // the gutter from the visible color, keeping the entire hit target.
+            // Measure the visible hue band while keeping both pointer gutters clickable
             let band = if stacked { plane } else { plane.shrink2(egui::vec2(tokens.size.handle.sm, 0.0)) };
             dialog::split(ui, body, band, fields);
         }
@@ -608,7 +612,8 @@ mod tests {
         let hex = editor.get_by_role_and_label(Role::TextInput, "Hex color").rect();
         let last = editor.get_by_role_and_label(Role::CheckBox, "Float").rect();
         let close = editor.query_all_by_role_and_label(Role::Button, "Close").map(|b| b.rect()).find(|b| b.top() > last.bottom()).unwrap();
-        // A gutter reserved for a scrollbar moves every field left of the footer's right edge.
+
+        // A gutter reserved for a scrollbar moves every field left of the footer's right edge
         assert!(last.is_positive() && editor.rect().contains_rect(last));
         assert!((hex.right() - close.right()).abs() <= 1.0, "field {hex:?}, action {close:?}");
     }
@@ -658,19 +663,21 @@ mod tests {
             }
             let plane = h.get_by_label("Saturation and brightness").rect();
             let hex = h.get_by_role_and_label(Role::TextInput, "Hex color").rect();
+
             assert!(!plane.intersects(hex));
             let screen = h.ctx.content_rect();
+
             assert!(screen.contains_rect(plane) && screen.contains_rect(hex));
             assert!(h.query_all(By::new().role(Role::Button).label("Close")).any(|b| b.rect().top() > hex.bottom() && screen.contains_rect(b.rect())));
 
-            // At less than two panes wide the controls stack. Scrolling must still
-            // expose the last row without moving the footer off the screen.
+            // Stacked controls must scroll to the last row above the fixed footer
             h.set_size(egui::vec2(460.0, 360.0));
             h.run_steps(6);
             h.get_by_role_and_label(Role::CheckBox, "Float").scroll_to_me();
             h.run_steps(8);
             let last = h.get_by_role_and_label(Role::CheckBox, "Float").rect();
             let screen = h.ctx.content_rect();
+
             assert!(last.is_positive() && screen.contains_rect(last), "last row {last:?} in {screen:?}");
             assert!(h.query_all(By::new().role(Role::Button).label("Close")).any(|b| b.rect().top() > last.bottom() && screen.contains_rect(b.rect())));
         }

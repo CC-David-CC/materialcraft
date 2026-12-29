@@ -90,21 +90,21 @@ impl ExposeParameterDialog {
 
         let Self { target, node, parameter, mut draft, mut held } = dialog;
         let issue = validation(&draft.0, app);
-        // A pending draft opens this form even if another dialog was just canceled.
+
+        // A pending draft opens this form even if another dialog was just canceled
         let mut open = true;
         let mut form =
             FormDialog::new(tr("Expose Parameter"), Bind::bound(&mut draft)).opened(Bind::bound(&mut open)).held(&mut held).ok_enabled(issue.is_none());
         let env = Env::of(ui);
         let graphite = crate::appearance::is_graphite(&env);
         let size = graphite.then(|| {
-            // Keep the footer in place when the chosen editor adds or removes its limits.
-            // Allow thirteen field rows, the extra description lines, help and a validation message.
+            // Reserve thirteen rows plus description, help and validation to stabilize the footer
             let tokens = &env.tokens;
             let row = crate::toolbar::field_height(tokens) + tokens.space.gap.item;
             egui::vec2(tokens.size.dialog.wrap, 13.0 * row + 5.0 * tokens.typography.body.line_height)
         });
         if let Some((_, message)) = issue {
-            // A rule whose field is hidden still explains the disabled OK.
+            // A rule whose field is hidden still explains the disabled OK
             form = form.ok_reason(tr(message));
         }
         let reason = issue.map(|(_, message)| tr(message).into());
@@ -152,7 +152,7 @@ impl ExposeParameterDialog {
                     return;
                 }
             } else {
-                // `app.run` already toasted the engine's reason.
+                // `app.run` already toasted the engine's reason
                 held.refuse(tr("The input could not be added.").into(), filed);
             }
         }
@@ -210,7 +210,8 @@ fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedPara
                 input.editor = Some(picked);
             }
         });
-        // The field provides the caption here. Only a check box carries its own visible label.
+
+        // The field provides the caption here. Only a check box carries its own visible label
         let mut default = row("Default", issue);
         if matches!(input.default, Value::Bool(_)) && input.widget.as_ref().is_none_or(|w| w.name != "enumbuttons") {
             default = default.side(SideLabel::new().kind(LabelKind::Hidden));

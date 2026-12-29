@@ -1996,17 +1996,20 @@ mod resolution_tests {
     fn a_view_with_its_own_resolution_is_fitted_and_rendered_at_that_size() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
         let view = View3d::default();
+
         assert_eq!(frame_area(&view, rect), rect);
         assert_eq!(frame_pixels(&view, rect, 2.0), (800, 800));
 
         // The view's size on screen, scaled
         let scaled = View3d { override_resolution: true, render_scale: 50, ..view.clone() };
+
         assert_eq!(frame_area(&scaled, rect), rect);
         assert_eq!(frame_pixels(&scaled, rect, 2.0), (400, 400));
 
         // A resolution of its own: bars above and below a wide frame
         let fixed = View3d { override_resolution: true, viewport_resolution: false, render_resolution: [1920, 1080], render_scale: 50, ..view.clone() };
         let area = frame_area(&fixed, rect);
+
         assert_eq!((area.width(), area.height(), area.center()), (400.0, 225.0, rect.center()));
         assert_eq!(frame_pixels(&fixed, rect, 2.0), (960, 540));
 

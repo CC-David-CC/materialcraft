@@ -647,6 +647,7 @@ mod tests {
         for label in ["Mask input", "Mask output"] {
             h.get(row(label)).click_secondary();
             h.run_steps(3);
+
             assert_eq!(menu_items(&h), menu_bar, "{label} opened a menu");
         }
     }

@@ -58,8 +58,7 @@ fn button_cursor(ui: &Ui) {
         return;
     }
 
-    // Menu rows have the same click sense as buttons. Check the popup that
-    // owns the pointer, including nested menus and a dropdown's option list.
+    // Nested popups share button click sense so check which popup owns the pointer
     if overlay::open_popups(ctx)
         .into_iter()
         .rfind(|(_, _, rect)| rect.contains(at))
@@ -68,6 +67,7 @@ fn button_cursor(ui: &Ui) {
     {
         return;
     }
+
     let Some(control) = craft_ui::contract::response_of(ui, id) else { return };
 
     // Docks can register the click on the container and report only hover on each member
@@ -75,7 +75,7 @@ fn button_cursor(ui: &Ui) {
     let button = match part {
         None => control.sense == egui::Sense::click() || member,
         Some(part) => {
-            // Shared controls mix button parts with drags, resize handles and graph ports
+            // Mirror the action parts in craft-ui buttons, choice, text, panels and docks
             const ACTIONS: &[&str] = &["item", "more", "segment", "arrow", "clear", "action", "dismiss", "step_up", "step_down"];
             const PANEL: &[&str] = &["fold", "close", "panel_menu", "collapse", "float", "chevron", "overflow", "end"];
             let key = part.key.name();
@@ -103,6 +103,7 @@ pub(crate) fn request_hand(ctx: &egui::Context) {
     }
 }
 
+/// Run after all cursor requests so explicit cursors take priority.
 /// Button faces and checkbox wells clip their own paint. Put the ring outside the
 /// focused control, in its own layer, once all the toolbar and dialog rows are laid out.
 pub(crate) fn finish(ui: &Ui) {
@@ -189,10 +190,12 @@ fn buttons_share_the_checkbox_cursor_without_claiming_disabled_or_text_controls(
     let dial = h.get_by_label("Rotation").rect();
     h.hover_at(dial.left_top() + dial.size() * 0.05);
     h.run();
+
     assert_ne!(cursor::current(&h.ctx), hand, "outside the round dial");
     let combo = h.get_by_label("Variable").rect();
     h.hover_at(combo.right_center() - egui::vec2(10.0, 0.0));
     h.run();
+
     assert_ne!(cursor::current(&h.ctx), hand, "editable combo chevron");
 }
 
@@ -211,6 +214,7 @@ fn dropdowns_and_menus_keep_the_normal_pointer() {
     h.run_steps(6);
     let check = |h: &mut Harness<'_, crate::MaterialCraftApp>, label: &str| {
         h.run_steps(5);
+
         assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "{label}");
     };
     let field = h.get_by_role_and_label(Role::ComboBox, "Value type").rect();

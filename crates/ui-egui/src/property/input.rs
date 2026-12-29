@@ -56,8 +56,8 @@ pub(crate) fn button_choices<'a, T: craft_behavior::Value>(
     if !crate::appearance::is_graphite(&env) {
         return show(ui).events;
     }
-    // Animated faces gate the held shade themselves and still need it during release.
-    // Static faces keep the pointer gate so a quick click never shows the held shade.
+
+    // Animated faces handle release timing but static faces still need the pointer gate
     let pressed = crate::appearance::motion::enabled(&env) || crate::toolbar::ButtonHeld::visible(&env);
     let theme = super::section::themes(ui).map(|themes| if pressed { themes.choices_pressed } else { themes.choices }).unwrap_or_default();
     Stack::new()
@@ -68,8 +68,7 @@ pub(crate) fn button_choices<'a, T: craft_behavior::Value>(
             let plate = ui.painter().add(egui::Shape::Noop);
             let shown = show(ui);
 
-            // The faces and radio states come from the selection before this pass's edit.
-            // Let the caller apply the edit, then show the updated selection in the same frame.
+            // Apply the edit before painting so the radio state updates in the same frame
             if shown.events.landed().is_some() {
                 craft_ui::runtime::frame::discard_pass(ui.ctx(), "Properties choice changed");
             }

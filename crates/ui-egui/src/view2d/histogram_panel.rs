@@ -46,8 +46,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown) {
     let mut bits_pick = None;
     let mut sqrt_pick = None;
 
-    // Reserve room for both the plot and the readouts in a wide dock. In a split
-    // dock, put the readouts below the plot so the range remains easy to drag.
+    // Stack readouts in narrow docks to leave the range draggable
     const SIDE_BY_SIDE_CONTROLS: f32 = 16.0;
     let wide = ui.available_width() >= craft_ui::runtime::env::Env::of(ui).tokens.size.control.md * SIDE_BY_SIDE_CONTROLS;
     let mut plot = |ui: &mut Ui, height| {
@@ -77,7 +76,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown) {
             let pick = Select::new(tr("Histogram bit depth"), Bind::given(bits), &entries).show_picker(ui);
             bits_pick = pick.value().copied();
 
-            // The check distinguishes the active scale when both states use the accent.
+            // The check distinguishes the active scale when both states use the accent
             sqrt_pick = ToggleButton::new(tr("Sqrt"), Bind::given(sqrt))
                 .variant(crate::toolbar::ACCENT_TOGGLE)
                 .on_icon(IconId::new("check"))

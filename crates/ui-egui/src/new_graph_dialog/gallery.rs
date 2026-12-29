@@ -14,15 +14,23 @@ use craft_ui::{
     list::{HueTarget, LabelLeast, ListRow, ThumbAspect},
     menu::MenuItem,
     primitives::{ContentPainterCx, IconSpec},
-    runtime::{env::with_env, keys},
+    runtime::{
+        env::with_env,
+        focus::{self, FocusTarget},
+        keys,
+    },
     style::{DataColor, StyleCx, UiTokens, rgba_color},
 };
 use egui::{Align2, Response, Sense, Stroke, StrokeKind, TextStyle, UiBuilder};
 use materialcraft_engine::samples::CATEGORIES;
+use std::collections::HashMap;
 
 fn help_rect(ui: &Ui, rect: Rect) -> Rect {
-    let side = Env::of(ui).tokens.size.control.sm.min(rect.height());
-    Rect::from_center_size(pos2(rect.right() - side * 0.5, rect.center().y), egui::Vec2::splat(side))
+    let env = Env::of(ui);
+    let side = env.tokens.size.control.sm.min(rect.height());
+    let x = if env.view().direction().is_rtl() { rect.left() + side * 0.5 } else { rect.right() - side * 0.5 };
+
+    Rect::from_center_size(pos2(x, rect.center().y), egui::Vec2::splat(side))
 }
 
 fn template_info(ui: &mut Ui, square: Rect, id: &str, name: &str, visible: bool) -> Option<Response> {
@@ -49,7 +57,7 @@ fn help(ui: &Ui, marker: Response, name: &str) -> Option<Response> {
         ui.painter().rect_stroke(marker.rect, tk.radius, Stroke::new(tokens.stroke.focus, tk.accent), StrokeKind::Outside);
     }
 
-    // Keep the details visible while the pointer moves from the marker to the scrolling panel.
+    // Keep the details visible while the pointer moves from the marker to the scrolling panel
     let popup = marker.id.with("description");
     let panel = ui.ctx().widget_rect_last_pass(popup);
     let in_panel =
@@ -224,9 +232,13 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, rect: Rect, draft: &
 }
 
 fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft: &mut NewGraph, cards: &'a [CatalogEntry]) -> (bool, Option<Details<'a>>) {
+    // A short scan handles the built-in catalog without allocating another index
+    const INDEX_AFTER_GROUPS: usize = 32;
+
     let env = Env::of(ui);
     let tokens = &env.tokens;
     let mut groups: Vec<(String, Vec<&CatalogEntry>)> = Vec::new();
+    let mut index = HashMap::new();
     for card in cards.iter().filter(|card| draft.visible(card)) {
         let heading = match (draft.grouping, &card.source) {
             (Some(TemplateGrouping::Package), None) => tr("Built-in projects").to_owned(),
@@ -237,12 +249,28 @@ fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft:
             (_, Some(_)) => card.section.clone(),
             _ => tr(&card.section).to_owned(),
         };
-        if let Some((_, entries)) = groups.iter_mut().find(|(label, _)| *label == heading) {
-            entries.push(card);
+        let row = if index.is_empty() { groups.iter().position(|(label, _)| *label == heading) } else { index.get(&heading).copied() };
+        if let Some(row) = row {
+            groups[row].1.push(card);
         } else {
-            groups.push((heading, vec![card]));
+            // Lend headings to the index until the rows are in display order
+            if groups.len() == INDEX_AFTER_GROUPS {
+                index.extend(groups.iter_mut().enumerate().map(|(row, (label, _))| (std::mem::take(label), row)));
+            }
+
+            if index.is_empty() {
+                groups.push((heading, vec![card]));
+            } else {
+                index.insert(heading, groups.len());
+                groups.push((String::new(), vec![card]));
+            }
         }
     }
+
+    for (heading, row) in index {
+        groups[row].0 = heading;
+    }
+
     let list = ui.interact(viewport, ui.scope_id().with("templates"), Sense::hover());
     list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), tr("Project templates")));
     ui.ctx().accesskit_node_builder(list.id, |node| node.set_role(egui::accesskit::Role::List));
@@ -252,14 +280,16 @@ fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft:
     let cx = StyleCx::of_env(ui.ctx(), &env);
     let tile = library::large_tile(ui);
     let control = cx.control();
+    let rtl = env.view().direction().is_rtl();
     let indent = control.pad_x + 2.0 * control.icon + control.gap;
+    let arm = control.icon * crate::sidebar::LEAF_ARM_ICONS;
     let gap = tokens.space.gap.stack;
     let available = (viewport.width() - cx.scroll_bar().thickness - indent - gap).max(1.0);
     let columns = if draft.list { 1 } else { ((available + gap) / (tile.x + gap)).floor().max(1.0) as usize };
     let tile = tile - egui::Vec2::splat((tile.x - available).max(0.0));
     let mut activated = false;
-    let mut focus = None;
-    let mut keys = Vec::new();
+    let mut focused = None;
+    let mut items = Vec::new();
     let mut picked = None;
     let mut details = None;
 
@@ -275,13 +305,19 @@ fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft:
                 if !heading(ui, title, draft) {
                     continue;
                 }
+
                 let mut rows = entries.chunks(columns).peekable();
                 while let Some(row) = rows.next() {
                     let height = if draft.list { library::LIST_ROW } else { tile.y + gap };
                     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-                    let content = line.with_min_x(line.left() + indent);
                     for (column, card) in row.iter().enumerate() {
-                        let rect = if draft.list { line } else { Rect::from_min_size(content.min + vec2(column as f32 * (tile.x + gap), 0.0), tile) };
+                        let rect = if draft.list {
+                            line
+                        } else {
+                            let offset = indent + column as f32 * (tile.x + gap);
+                            let x = if rtl { line.right() - offset - tile.x } else { line.left() + offset };
+                            Rect::from_min_size(pos2(x, line.top()), tile)
+                        };
                         let info = if draft.list {
                             rect.shrink2(vec2(gap, 0.0))
                         } else {
@@ -289,26 +325,11 @@ fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft:
                         };
                         let square = help_rect(ui, info);
                         let response = cell(app, ui, rect, card, draft, square, &mut details);
-                        let at = keys.len();
-                        keys.push((response.id, *card));
                         if response.has_focus() {
-                            let movement = ui.input(|i| {
-                                if i.key_pressed(egui::Key::ArrowRight) {
-                                    1
-                                } else if i.key_pressed(egui::Key::ArrowLeft) {
-                                    -1
-                                } else if i.key_pressed(egui::Key::ArrowDown) {
-                                    columns as isize
-                                } else if i.key_pressed(egui::Key::ArrowUp) {
-                                    -(columns as isize)
-                                } else {
-                                    0
-                                }
-                            });
-                            if movement != 0 {
-                                focus = Some(at.saturating_add_signed(movement));
-                            }
+                            focused = Some(items.len());
                         }
+                        items.push((response.id, *card));
+
                         if response.gained_focus() {
                             body.reveal_widget(&response);
                         }
@@ -322,11 +343,12 @@ fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft:
                     }
 
                     // Paint the tree guide above the full-width row fill, like the Explorer
-                    let start = line.left() + control.pad_x + control.icon * 0.5;
+                    let inset = control.pad_x + control.icon * 0.5;
+                    let start = if rtl { line.right() - inset } else { line.left() + inset };
                     let selected = draft.list && row.first().is_some_and(|card| card.id == draft.template);
                     let ink = if selected { tokens.color.text.on_selected } else { tokens.color.line.control_edge };
                     let stroke = Stroke::new(tokens.stroke.thin, rgba_color(ink));
-                    crate::sidebar::branch(ui.painter(), line, start, control.icon * 1.4, rows.peek().is_some(), stroke);
+                    crate::sidebar::branch(ui.painter(), line, start, if rtl { -arm } else { arm }, rows.peek().is_some(), stroke);
                 }
             }
             if let Some((marker, _, _)) = &details
@@ -336,12 +358,33 @@ fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft:
             }
         },
     );
-    if let Some(at) = focus
-        && let Some((id, card)) = keys.get(at.min(keys.len().saturating_sub(1)))
-    {
-        ui.memory_mut(|m| m.request_focus(*id));
-        picked = Some(*card);
+
+    // The runtime routes arrows before egui exposes the frame's input
+    if let Some(at) = focused {
+        let arrows = [Key::Left, Key::Right, Key::Up, Key::Down].map(Chord::plain);
+        let mut owner = items[at].0;
+        if let Some(press) = keys::take_first_claimed(ui.ctx(), owner, &arrows) {
+            let right = if rtl { -1 } else { 1 };
+            let movement = match press.key {
+                Key::Right => right,
+                Key::Left => -right,
+                Key::Down => columns as isize,
+                Key::Up => -(columns as isize),
+                _ => 0,
+            };
+            let (id, card) = items[at.saturating_add_signed(movement).min(items.len() - 1)];
+            if focus::request(ui.ctx(), FocusTarget::Id(id)) {
+                ui.memory_mut(|memory| memory.request_focus(id));
+                owner = id;
+                picked = Some(card);
+            }
+        }
+
+        for arrow in arrows {
+            keys::claim(ui.ctx(), owner, arrow);
+        }
     }
+
     if let Some(card) = picked {
         draft.choose(card);
     }
@@ -356,12 +399,14 @@ fn heading(ui: &mut Ui, title: &str, draft: &NewGraph) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let id = ui.scope_id().with(("heading", title));
     let mut expanded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(true);
-    // Keep the Library tree's edge-to-edge row, with one disclosure action across the entire heading.
+
+    // Keep the Library tree's edge-to-edge row, with one disclosure action across the entire heading
     let icon = if draft.grouping == Some(TemplateGrouping::Package) { "mc-cube" } else { "mc-folder" };
     let colors = &env.tokens.color;
     let row = ListRow::new(title.to_owned()).id(id).icon(IconSpec::svg(IconId::new(icon))).group(expanded).disclosure_by_host().label_least(LabelLeast::Short);
     let row = if crate::appearance::is_graphite(&env) { row.hue(DataColor::new(rgba_color(colors.text.muted)), HueTarget::Icon) } else { row.strong(true) };
-    // Category navigation responds immediately even inside the animated asset pane.
+
+    // Category navigation responds immediately even inside the animated asset pane
     let response = with_env(ui, |env| env.motion = Some(MotionMode::Off), |ui| row.show_at(ui, rect)).response;
     if response.clicked() {
         expanded = !expanded;
@@ -375,8 +420,10 @@ fn heading(ui: &mut Ui, title: &str, draft: &NewGraph) -> bool {
     let rtl = env.view().direction().is_rtl();
     let offset = vec2(control.pad_x + control.icon * 0.5, 0.0);
     let center = if rtl { rect.right_center() - offset } else { rect.left_center() + offset };
-    let r = control.icon * 0.25;
-    let points = [vec2(-r, -r * 0.5), vec2(0.0, r * 0.5), vec2(r, -r * 0.5)];
+
+    // Center a half-width chevron in the disclosure slot
+    let radius = control.icon * 0.25;
+    let points = [vec2(-radius, -radius * 0.5), vec2(0.0, radius * 0.5), vec2(radius, -radius * 0.5)];
     let chevron = points.map(|v| {
         center
             + if expanded {
@@ -420,7 +467,7 @@ fn cell<'a>(
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_role(egui::accesskit::Role::ListItem));
         response
     } else {
-        // The Library tile paints hover and selection over an otherwise transparent surface.
+        // The Library tile paints hover and selection over an otherwise transparent surface
         let tokens = &Env::of(ui).tokens;
         ui.painter().rect_filled(rect, UiTokens::corner(tokens.shape.radius.control), library::template_fill(&tokens.color));
         library::asset_tile(name.to_owned())
@@ -469,4 +516,50 @@ fn picture(app: &mut MaterialCraftApp, cx: &ContentPainterCx, picture: Rect, car
     } else if !app.thumbs.paint_template(cx, picture, &card.id) {
         app.ui.new_graph_previews_pending += 1;
     }
+}
+
+#[test]
+fn right_to_left_gallery_moves_focus_in_the_drawn_direction() {
+    use egui::accesskit::Role;
+    use egui_kittest::{
+        Harness,
+        kittest::{By, Queryable},
+    };
+
+    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+    let cards = catalog(&app.session);
+    let mut draft = NewGraph::draft(&app.ui);
+    draft.list = false;
+    let mut harness = Harness::builder()
+        .with_size(vec2(880.0, 600.0))
+        .with_context_setup(|ctx| {
+            MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+        })
+        .build_ui(|ui| {
+            with_env(
+                ui,
+                |scope| scope.direction = Some(craft_i18n::Direction::Rtl),
+                |ui| {
+                    templates(&mut app, ui, ui.available_rect_before_wrap(), &mut draft, &cards);
+                },
+            );
+        });
+    harness.run_steps(4);
+
+    let first = harness.get_by_role_and_label(Role::ListItem, "Base – OpenPBR");
+    let start = first.rect();
+    let neighbor = harness.get_by_role_and_label(Role::ListItem, "Anisotropy – OpenPBR").rect();
+    first.focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run_steps(3);
+
+    let focused = harness.query_all(By::new().role(Role::ListItem)).find(|node| node.is_focused()).unwrap();
+    assert!(focused.rect().right() < start.left(), "start {start:?}, next {neighbor:?}, focused {:?}", focused.rect());
+    assert_eq!(focused.rect(), neighbor);
+
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(3);
+
+    assert!(harness.get_by_role_and_label(Role::ListItem, "Base – OpenPBR").is_focused());
 }

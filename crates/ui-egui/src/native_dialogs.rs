@@ -111,7 +111,7 @@ impl Then {
 }
 
 /// The active graph when a dialog was requested. Its index can pass to another graph when one is deleted, so its folder-qualified path is part of the identity
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub(crate) struct GraphRef {
     document: u64,
     generation: u64,
@@ -160,11 +160,13 @@ pub(crate) fn ask(app: &mut MaterialCraftApp, mut request: PickRequest, then: Th
 /// The same one-pick rule as [`ask`] applies.
 pub(crate) fn save(app: &mut MaterialCraftApp, mut request: PickRequest, bytes: Vec<u8>, then: Then) {
     request.title.get_or_insert_with(|| then.picker_title().to_owned());
+
     // A batch export hands over several downloads in one pass: the others wait for the one in flight
     if pending(app) && is_export_download(&then) {
         app.downloads.push_back((request, bytes));
         return;
     }
+
     start(app, then, |files| files.save(request, bytes));
 }
 

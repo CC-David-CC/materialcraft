@@ -68,8 +68,8 @@ pub(crate) fn apply(
         wire(app, *event);
     }
     let platform = craft_ui::runtime::windows::os_of(ui.ctx());
-    // A card can report selection on press without a separate body click. Only
-    // the configured preview click on release should switch the 2D view.
+
+    // A press can select a card but only a configured release changes the preview
     if !port_click
         && response.wires.is_empty()
         && let Some((Some(pos), mods)) =
@@ -78,14 +78,18 @@ pub(crate) fn apply(
         && !app.graph.hits_port(pos)
     {
         let press = app.pointer_press.graph_input(mods);
-        if let Some(&(node, _)) = app.graph.rects.iter().rev().find(|(_, rect)| rect.contains(pos)) {
+        const DOT_INSERTION_POINTS: f32 = 6.0;
+        if let Some(node) = app.graph.body_at(pos) {
             if crate::gesture::Gesture::Preview.matches(&app.ui.prefs, platform, press) {
                 preview_first(app, node);
             }
         } else if crate::gesture::Gesture::Dot.matches(&app.ui.prefs, platform, press)
             && !app.graph.frames.iter().chain(&app.graph.comments).chain(&app.graph.pins).any(|(_, rect)| rect.contains(pos))
-            && let Some((wire, _)) =
-                app.graph.wires.iter().find(|(_, curve)| super::graph_view::crosses(*curve, egui::Rect::from_center_size(pos, Vec2::splat(6.0))))
+            && let Some((wire, _)) = app
+                .graph
+                .wires
+                .iter()
+                .find(|(_, curve)| super::graph_view::crosses(*curve, egui::Rect::from_center_size(pos, Vec2::splat(DOT_INSERTION_POINTS))))
         {
             insert_dot(app, wire.clone(), to_graph(app, pos));
         }
@@ -166,7 +170,7 @@ fn menu_at(app: &mut MaterialCraftApp, at: Pos2, node: Option<NodeId>) {
 fn item(app: &mut MaterialCraftApp, ctx: &egui::Context, nodes: &[NodeId], id: NodeId, event: &NodeEvent<()>, drop: super::canvas::PortDrop) {
     match event {
         _ if let Some((from, to, detached)) = drop.resolve(event) => {
-            // The graph orders the ends (output first), a reverse wire's included.
+            // The graph orders the ends (output first), a reverse wire's included
             let (Some((from, true)), Some((to, false))) = (port_ref(app, nodes, from), port_ref(app, nodes, to)) else { return };
             let mut params = json!({"from": from.0.0, "fromPort": from.1, "to": to.0.0, "toPort": to.1});
             if !app.graph.branch

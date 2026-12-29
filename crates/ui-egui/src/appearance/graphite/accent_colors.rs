@@ -59,7 +59,7 @@ impl AccentColors {
         Self::neutral(colors, 0x8d9199, muted, raised)
     }
 
-    // The pale tint reads as an icon on an accent bar and as a selected tree row under dark text.
+    // The pale tint reads as an icon on an accent bar and as a selected tree row under dark text
     const fn colored([fill, hover, dock_glyph, dock_disabled, pinned, pinned_hover, tab_hover]: [u32; 7]) -> Self {
         Self {
             fill: rgb(fill),

@@ -187,8 +187,7 @@ pub(crate) fn route(app: &mut MaterialCraftApp, ctx: &egui::Context, raw: &mut R
                         *slot = Some(input);
                     }
                 } else if matches!(panel, Panel::Graph | Panel::View2d) {
-                    // A frame intercepts presses before the canvas background can begin its middle drag.
-                    // Route that press through the same pan as the other navigation bindings.
+                    // Frames intercept middle presses before the canvas can pan
                     let middle = physical == Button::Middle;
                     if middle
                         && crate::gesture::Gesture::Pan.matches(&app.ui.prefs, platform, input)

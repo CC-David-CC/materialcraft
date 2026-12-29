@@ -24,6 +24,7 @@ fn bundled_cards_are_ready_during_foreground_cooks() {
         let cx = craft_ui::primitives::ContentPainterCx::new(ui.painter().clone(), &env, craft_ui::style::Ink::OnPanel);
         for card in crate::template_card::cards() {
             let key = ThumbKey::Template(card.id.to_owned());
+
             assert!(
                 matches!(thumbs.bundled_templates(ui.ctx()).state(ui.ctx(), &source, &key, &request, Priority::VISIBLE), TextureState::Ready(_)),
                 "{} missing on Home",

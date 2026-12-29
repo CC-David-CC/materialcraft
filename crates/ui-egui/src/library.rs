@@ -237,7 +237,8 @@ fn tile_grid<'a>(env: &Env, icons: LibraryIcons, labels: bool, size: egui::Vec2)
     // Zoom preserves fractional theme sizes and wide cells beyond the maximum thumbnail size
     let base = ThumbPoints::new(size.x.round() as u16);
     let graphite = crate::appearance::is_graphite(env);
-    // The grid adds its own inset around bare pictures. Keep the full Tiny row as tall as List.
+
+    // The grid adds its own inset around bare pictures. Keep the full Tiny row as tall as List
     let height = if graphite && icons == LibraryIcons::Tiny { LIST_ROW - 2.0 * env.tokens.space.gap.tight } else { size.y };
 
     let grid = TileGrid::<String>::new(tr("Library entries"))
@@ -337,8 +338,7 @@ fn panes(app: &mut MaterialCraftApp, ui: &mut Ui, all: &Arc<Vec<LibraryEntry>>, 
     let (tree_min, tiles_min) = pane_minimums(ui, app.ui.prefs.library_icons, app.ui.prefs.library_labels);
     let room = ui.available_width();
 
-    // In Dark the search toolbar can fold into More before we narrow the tree.
-    // Always leave room for a full tile, and honor an explicit divider position.
+    // Reserve a full tile and respect the divider before collapsing search into More
     let env = Env::of(ui);
     let graphite = crate::appearance::is_graphite(&env);
     let tokens = &env.tokens;
@@ -372,6 +372,7 @@ fn panes(app: &mut MaterialCraftApp, ui: &mut Ui, all: &Arc<Vec<LibraryEntry>>, 
                     LibraryPane::Tree => {
                         heading =
                             crate::toolbar::section(ui, "Library folder tools").show(ui, |ui, _| tree_actions::toolbar_buttons(app, ui)).output.response.rect;
+
                         // Widget IDs retain a debug description of every distinct filter revision
                         let version = egui::util::hash((
                             app.session.document_id,
@@ -429,7 +430,8 @@ fn search_bar(app: &mut MaterialCraftApp, ui: &mut Ui, target: &LibraryTarget) {
     let tokens = &env.tokens;
     let width = ui.available_width() + tokens.stroke.thin;
     let buttons = (2..=4).rev().find(|&n| width >= tools_width(tokens, n)).unwrap_or(1);
-    // Multi-row bars provide a bounded row, so the search field uses only the space the actions leave.
+
+    // Multi-row bars provide a bounded row, so the search field uses only the space the actions leave
     let rows = std::num::NonZeroU8::MIN.saturating_add(1);
     crate::toolbar::section(ui, "Library tools").rows(rows).pad(Pad::None).gap(Gap::None).show(ui, |ui, _| {
         let row = Row::new().fill_width().pad(Pad::Control).gap(Gap::Tight);
@@ -444,7 +446,7 @@ fn search_bar(app: &mut MaterialCraftApp, ui: &mut Ui, target: &LibraryTarget) {
             if width >= tools_width(tokens, buttons) + tokens.size.control.sm {
                 search = search.placeholder(hint);
             } else {
-                // Leave space to read a short query. Escape still clears the field.
+                // Leave space to read a short query. Escape still clears the field
                 search = search.clear_button(false);
             }
             search.show(ui);
@@ -467,7 +469,8 @@ fn search_bar(app: &mut MaterialCraftApp, ui: &mut Ui, target: &LibraryTarget) {
                         view_actions(app, ui, true);
                     });
                 });
-                // When More was closed, its filter menu had no opportunity to consume a close.
+
+                // When More was closed, its filter menu had no opportunity to consume a close
                 if buttons == 1 && app.hooks.library_filter == Some(false) && craft_ui::runtime::measure::effect(ui.ctx(), "Library filter menu") {
                     app.hooks.library_filter = None;
                 }
@@ -477,7 +480,7 @@ fn search_bar(app: &mut MaterialCraftApp, ui: &mut Ui, target: &LibraryTarget) {
             }
         };
         if crate::appearance::is_graphite(&env) {
-            // Centre the field and buttons on the same line as the adjacent folder tools.
+            // Centre the field and buttons on the same line as the adjacent folder tools
             let height = tokens.size.control.sm + 2.0 * tokens.space.pad.control;
             let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
             row.center_line().pad_edges(craft_ui::contract::PadEdges::Inline).show_at(ui, rect, contents);
@@ -1196,8 +1199,7 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
                 .tooltip(entry_tooltip(target, entry));
                 let dimmed = !target.takes(entry);
                 let mut tile = if labels && compact {
-                    // Small and Tiny draw their own captions beside the picture. Follow the
-                    // selection fill when the theme switches to a different foreground ink.
+                    // Small and Tiny captions need the foreground paired with the selection fill
                     let selection = if graphite && env.tokens.color.text.normal != env.tokens.color.text.on_selected {
                         motion::fade(&ctx, &env, caption.with(id), item.row.selected, motion::Trigger::State)
                     } else {
@@ -1241,7 +1243,8 @@ fn items(app: &mut MaterialCraftApp, ui: &mut Ui, entries: &Arc<Vec<LibraryEntry
             });
 
         let opener = &out.response.response;
-        // The grid itself receives the kit's focus ring. Indicate the item Enter will activate.
+
+        // The grid itself receives the kit's focus ring. Indicate the item Enter will activate
         if focus.is_positive() && opener.has_focus() {
             let stroke = egui::Stroke::new(env.tokens.stroke.focus, rgba_color(env.tokens.color.text.normal));
             ui.painter().with_clip_rect(opener.rect).rect_stroke(

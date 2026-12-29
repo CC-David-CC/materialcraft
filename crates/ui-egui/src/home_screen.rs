@@ -59,7 +59,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             painter.rect_filled(rail, 0, rgba_color(tokens.color.surface.canvas));
             painter.rect_filled(rail.with_min_x(split - edge), 0, crate::appearance::panel_divider(&env));
 
-            // Keep both scroll areas and the footer independent when the window is shortened.
+            // Keep both scroll areas and the footer independent when the window is shortened
             let pane = dialog::pane(&env, body);
             let left = pane.with_max_x(split - inset);
             let right = pane.with_min_x(split + inset);
@@ -79,7 +79,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
 
 fn scroll_pane(ui: &mut Ui, area: Rect, id: &'static str, mut contents: impl FnMut(&mut Ui)) {
     Stack::new().fill().scroll(Scroll::vertical()).id_salt(id).show_at(ui, area, |ui, _| {
-        // Keep the padding between the scrollbar and the contents, even on narrow screens.
+        // Keep the padding between the scrollbar and the contents, even on narrow screens
         dialog::inset_sides().show(ui, |ui, _| contents(ui));
     });
 }
@@ -132,7 +132,7 @@ fn page(ui: &mut Ui, app: &MaterialCraftApp, action: &mut Option<StartAction>) {
         *action = Some(StartAction::UseTemplate(id));
     }
 
-    // Browser packages have no path that can be reopened.
+    // Browser packages have no path that can be reopened
     #[cfg(not(target_arch = "wasm32"))]
     {
         use craft_ui::contract::{ActivateOn, CollectionEvent, SelectMode, ShowCollection as _};
@@ -144,6 +144,7 @@ fn page(ui: &mut Ui, app: &MaterialCraftApp, action: &mut Option<StartAction>) {
             Text::new(tr("No recent packages")).shade(Shade::Muted).show(ui);
             return;
         }
+
         let source = craft_behavior::keyed(&app.ui.recent, |path| path.clone());
         let list = List::new(tr("Recent packages")).natural_height(true).select(SelectMode::Single).activate(ActivateOn::Click);
         let out = list.show_items(ui, &source, &mut |path, _| {
@@ -241,6 +242,7 @@ mod tests {
         h.run_steps(3);
         h.key_press(egui::Key::Enter);
         h.run_steps(5);
+
         assert!(!h.state().ui.windows.home && h.state().ui.windows.new_graph);
         assert_eq!(h.state().ui.new_graph_template, "layered_direction");
     }

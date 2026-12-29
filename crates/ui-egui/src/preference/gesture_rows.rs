@@ -41,6 +41,7 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State, platform: Platform) -> bool {
             {
                 continue;
             }
+
             if first {
                 first = false;
                 if found {
@@ -74,6 +75,7 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State, platform: Platform) -> bool {
                         state.recorded = None;
                         continue;
                     }
+
                     Edit::Key(_) | Edit::Clear => action.assign(prefs, platform, slot, None),
                     Edit::Pointer(input) => action.assign(prefs, platform, slot, Some(input)),
                     Edit::TooMany => {

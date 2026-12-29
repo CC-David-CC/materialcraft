@@ -221,7 +221,7 @@ pub(crate) fn point(p: &J, key: &str) -> Option<[f32; 2]> {
     (x.is_finite() && y.is_finite()).then_some([x, y])
 }
 
-/// Snap a new position only when the command requested it. Text and size edits leave the old position alone.
+/// Snap only requested positions so unrelated edits preserve off-grid coordinates.
 pub(crate) fn snap_at(session: &Session, parameters: &J, at: [f32; 2]) -> [f32; 2] {
     crate::graph_grid::snap_position(at, session.snap_grid(boolp(parameters, "snapToGrid").unwrap_or(false)))
 }

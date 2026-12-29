@@ -9,6 +9,8 @@ pub struct Cooked {
     /// Derived planes for packed graph outputs. Shared while these cooked pixels are retained.
     pub material_planes: BTreeMap<(NodeId, &'static str), Result<crate::NodeOutput, String>>,
     pub nodes: BTreeMap<NodeId, NodeResult>,
+    /// The failing graph driver, including when the graph has no nodes to carry the error.
+    pub graph_base_error: Option<(materialcraft_core::BaseParameter, String)>,
     /// Authored Parent Size when these pixels were generated
     pub parent_size: Option<[u32; 2]>,
     /// Completed device operations across this graph and its instances, excluding cache hits.

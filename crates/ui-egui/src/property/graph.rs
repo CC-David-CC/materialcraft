@@ -185,6 +185,7 @@ fn base_functions(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget, 
                 }
                 return;
             };
+
             if super::action_button(ui, tr("Edit function graph...")).icon(IconId::new("mc-edit-graph")).show(ui).clicked() {
                 open_base_function(app, target, param);
             }

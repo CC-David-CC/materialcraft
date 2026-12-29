@@ -130,6 +130,7 @@ impl CardPaint {
         if self.cards.is_empty() && self.ports.is_empty() {
             return;
         }
+
         let ctx = ui.ctx();
         let colors = NodeColors::for_ports(&StyleCx::of_env(ctx, &env));
         let layers: Vec<_> = ctx.memory(|memory| memory.areas().child_layers(ui.layer_id()).collect());
@@ -160,21 +161,22 @@ impl CardPaint {
                 }
                 return;
             }
+
             Shape::Rect(fill) => {
                 if let Some(card) = self.cards.get(&point(fill.rect.min))
                     && (card.width() - fill.rect.width()).abs() < 0.5
                 {
                     if (card.height() - fill.rect.height()).abs() < 0.5 {
                         fill.corner_radius = corners;
-                        // Keep the card's own edge visible at low zoom and suppress Craft's
-                        // interior selection stroke underneath it
+
+                        // The outer edge replaces the inner selection stroke at low zoom
                         if graphite && fill.stroke_kind == egui::StrokeKind::Middle && !fill.stroke.is_empty() {
                             fill.stroke.width = fill.stroke.width.max(feather);
                         } else if graphite && fill.stroke.color == rgba_color(colors.wire_selected) {
                             fill.stroke = Stroke::NONE;
                         }
                         if graphite && fill.fill == rgba_color(colors.card_fill) {
-                            // Cast the popup shadow in graph units behind the card, above the wires.
+                            // Cast the popup shadow in graph units behind the card, above the wires
                             let offset = egui::Vec2::from(elevation.offset) * GRAPH_UNIT;
                             let rect = card.translate(offset).expand(elevation.spread * GRAPH_UNIT);
                             let shadow =
@@ -189,7 +191,8 @@ impl CardPaint {
                 }
                 return;
             }
-            // Keep the texture, tint and disabled opacity. Round the inset after clipping the header.
+
+            // Keep the texture, tint and disabled opacity. Round the inset after clipping the header
             Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && mesh.vertices.len() == 4 => {
                 let bounds = mesh.calc_bounds();
                 let first = mesh.vertices[0];
@@ -210,11 +213,11 @@ impl CardPaint {
                 }
                 return;
             }
+
             Shape::Circle(circle) => {
                 let key = point(circle.center);
                 if (circle.radius - radius).abs() < 0.01 {
-                    // All sockets and Dot centres paint their own rim. A second disk
-                    // under an antialiased rim leaves a fringe even without its stroke.
+                    // A second disk leaves a fringe under the antialiased socket rim
                     let socket = self.ports.contains(&key);
                     let rim = rgba_color(if socket { colors.port_rim } else { colors.ground() });
                     let body = self.dots.contains(&key);
@@ -226,8 +229,8 @@ impl CardPaint {
                 }
                 circle.center
             }
-            // Follow the exact curve the graph hit-tests. Leave focused, hovered and loose
-            // wires with their interactive look, and keep at least one device pixel at any zoom
+
+            // Match hit testing without thinning idle wires below one pixel or changing active wires
             Shape::Path(path) if graphite && !path.closed && path.fill.a() == 0 => {
                 const IDLE_WIDTH: f32 = 1.75 * GRAPH_UNIT;
                 const SELECTED_WIDTH: f32 = 2.2 * GRAPH_UNIT;
@@ -244,13 +247,15 @@ impl CardPaint {
                 } else {
                     return;
                 };
+
                 path.stroke.width = width.max(feather);
                 let underlay = Shape::line(path.points.clone(), Stroke::new(UNDERLAY_WIDTH, rgba_color(colors.ground())));
                 let line = std::mem::replace(&mut clipped.shape, Shape::Noop);
                 clipped.shape = Shape::Vec(vec![underlay, line]);
                 return;
             }
-            // A two-type input has a second, half-disc fill with diametrically opposite ends.
+
+            // A two-type input has a second, half-disc fill with diametrically opposite ends
             Shape::Path(path) if path.fill.a() > 0 => {
                 let (Some(start), Some(end)) = (path.points.first(), path.points.last()) else { return };
                 start.lerp(*end, 0.5)

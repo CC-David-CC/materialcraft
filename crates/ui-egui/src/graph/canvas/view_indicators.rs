@@ -23,6 +23,7 @@ pub(crate) fn properties_node(app: &MaterialCraftApp) -> Option<NodeId> {
     if !app.ui.prefs.display_node_badges || !app.ui.dock.is_open(Panel::Properties) || app.graph.view_export.is_some() {
         return None;
     }
+
     let current;
     let target = if let Some(pin) = &app.pinned_properties {
         pin
@@ -34,6 +35,7 @@ pub(crate) fn properties_node(app: &MaterialCraftApp) -> Option<NodeId> {
     if tab.target != GraphTarget::active(&app.session) {
         return None;
     }
+
     match (owner, &app.function_editor, &app.pattern_editor) {
         (OwnerProperties::Material(id), None, None) => Some(*id),
         (OwnerProperties::Function { target, node }, Some(editor), _) if editor.command_target().as_ref() == Some(target) => Some(NodeId(u64::from(*node))),
@@ -64,6 +66,7 @@ pub(super) fn paint(app: &MaterialCraftApp, ui: &Ui, canvas: Rect, zoom: f32, to
     if image.is_none() && material.is_empty() && properties.is_none() {
         return;
     }
+
     paint_badges(
         app,
         ui,
@@ -91,7 +94,8 @@ fn paint_badges(
     let tokens = &env.tokens;
     let layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("node-view-indicators"));
     ui.ctx().set_sublayer(ui.layer_id(), layer);
-    // The transformed graph can be raised above existing siblings when the canvas is recreated.
+
+    // The transformed graph can be raised above existing siblings when the canvas is recreated
     ui.ctx().move_to_top(layer);
     let painter = ui.ctx().layer_painter(layer).with_clip_rect(canvas.intersect(ui.clip_rect()));
     let ink = rgba_color(tokens.color.text.normal);
@@ -150,8 +154,7 @@ fn paint_badges(
         }
     }
 
-    // The canvas owns pointer hits, including the space over a badge. Read the pointer
-    // without registering an overlapping widget that could interfere with a marquee.
+    // Registering a badge widget would intercept marquee gestures
     if let Some((at, id, tooltip)) = hint
         && !ui.ctx().layer_id_at(at).is_some_and(|over| over.order > layer.order)
         && !ui.input(|i| i.pointer.any_down())

@@ -83,10 +83,12 @@ fn export_tabs_share_the_form_edges_and_keep_the_window_and_footer_in_place() {
     let dialog = harness.get_by_role_and_label(Role::Dialog, "Export Outputs").rect();
     let save = harness.get_by_role_and_label(Role::Button, "Save settings").rect();
     let field = harness.get_by_role_and_label(Role::ComboBox, "Format").rect().x_range();
+
     assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "Pattern").rect().x_range(), field);
     let outputs = harness.get_by_role_and_label(Role::Label, "Outputs").rect();
     for name in ["All", "None"] {
         let button = harness.get_by_role_and_label(Role::Button, name).rect();
+
         assert!(button.left() > outputs.right() && button.y_range().contains(outputs.center().y));
     }
 
@@ -102,6 +104,7 @@ fn export_tabs_share_the_form_edges_and_keep_the_window_and_footer_in_place() {
         if tab == ExportTab::Batch {
             let width = harness.get_by_role_and_label(Role::ComboBox, "Output width").rect();
             let height = harness.get_by_role_and_label(Role::ComboBox, "Output height").rect();
+
             assert!(width.left() == field.min && height.right() == field.max);
             assert!((width.width() - height.width()).abs() < 1.0);
         } else {
@@ -134,6 +137,7 @@ fn a_queued_image_export_finishes_its_submitted_document_after_the_editor_closes
     harness.run_steps(4);
 
     let app = harness.state_mut();
+
     assert!(!app.ui.windows.export && app.material_export.busy());
     assert!(files(directory.path()).is_empty());
     assert!(!export(app, &settings), "an overlapping submission cannot replace the accepted job");

@@ -69,6 +69,7 @@ fn status_line(ui: &mut egui::Ui, status: &AgentLinkStatus, launcher: bool) {
             if *last == line {
                 return false;
             }
+
             last.clone_from(&line);
             true
         });
@@ -208,6 +209,10 @@ impl Agents {
     /// Saves `settings` and applies them on the next [`Self::sync`].
     pub fn set(&mut self, settings: AgentPrefs) -> Result<(), String> {
         (self.save)(&settings)?;
+        if self.edited().is_none() {
+            self.discard_draft();
+        }
+
         self.settings = settings;
         Ok(())
     }
@@ -293,6 +298,19 @@ mod tests {
             .with_inline_jobs()
     }
 
+    #[test]
+    fn an_untouched_page_does_not_undo_a_newer_agent_setting() {
+        let mut agents = agents_with(Path::new("."), AgentSwitch::fixed(false, false), AgentPrefs::default());
+        agents.stage_page(&AgentPrefs::default());
+        let mut settings = AgentPrefs::default();
+        settings.connect_agents = !settings.connect_agents;
+
+        agents.set(settings.clone()).unwrap();
+
+        assert_eq!(agents.settings(), &settings);
+        assert!(agents.edited().is_none());
+    }
+
     /// The link starts off the UI thread, and the page doesn't call it off meanwhile.
     #[test]
     fn a_starting_link_is_not_shown_as_off() {
@@ -310,6 +328,7 @@ mod tests {
         };
         let off = crate::i18n::tr("Off: agents can't use this window.");
         let starting = status_shapes(true);
+
         assert!(shows(&status_shapes(false), off));
         assert!(!shows(&starting, off));
         assert!(shows(&starting, "Starting the connection for agents…"));
