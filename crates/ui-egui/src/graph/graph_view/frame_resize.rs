@@ -13,7 +13,7 @@ use craft_behavior::{CanvasView, CursorPriority, Selection, SelectionChange};
 use craft_ui::contract::{Bind, CollectionEvent, LeadSource};
 use craft_ui::graph::{AnnotationEvent, AnnotationKey, NodeGraphResponse};
 use craft_ui::runtime::{cursor, env::Env};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Pos2, Rect, Ui, Vec2};
 
 impl GraphView {
     /// A move, resize or interior sweep owns the press until release.
@@ -21,9 +21,26 @@ impl GraphView {
         self.frame_drag.is_some()
     }
 
-    /// Isolate direct marquee writes when NodeGraph mistakes a frame handle or title for blank canvas.
-    pub(crate) fn bind_wires<'a>(&self, wires: &'a mut Selection<u64>) -> Bind<'a, Selection<u64>> {
-        if self.frame_owns_press() { Bind::given(wires.clone()) } else { Bind::bound(wires) }
+    /// NodeGraph writes the wire selection before frame hit testing decides who owns the press.
+    pub(crate) fn bind_wires<'a>(&self, ui: &Ui, wires: &'a mut Selection<u64>, pending: &'a mut Option<Selection<u64>>) -> Bind<'a, Selection<u64>> {
+        if self.frame_owns_press() {
+            return Bind::given(wires.clone());
+        }
+
+        if ui.input(|input| input.pointer.primary_pressed()) {
+            return Bind::bound(pending.insert(wires.clone()));
+        }
+
+        Bind::bound(wires)
+    }
+
+    /// A frame move or resize preserves the selection. A frame sweep handles its own modifiers.
+    pub(crate) fn apply_wire_press(&self, wires: &mut Selection<u64>, pending: Option<Selection<u64>>) {
+        if !self.frame_owns_press()
+            && let Some(selection) = pending
+        {
+            *wires = selection;
+        }
     }
 
     pub(super) fn route_frame_input(&mut self, response: &mut NodeGraphResponse<()>, view: &CanvasView, grid: Option<u32>, over_node: impl Fn(Pos2) -> bool) {

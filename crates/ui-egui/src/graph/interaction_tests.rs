@@ -690,6 +690,41 @@ fn check_resize_cancellation(release_with_escape: bool) {
 }
 
 #[test]
+fn frame_resize_preserves_a_selected_wire_on_an_outer_edge_press() {
+    let mut frames = Frames::new(new_session());
+    let [first, second] = [("uniform", [128, 96]), ("blur", [640, 320])]
+        .map(|(def, at)| NodeId(frames.app.run("graph.node.add", json!({"def":def, "at":at})).unwrap()["id"].as_u64().unwrap()));
+    frames.app.run("graph.connect", json!({"from":first, "to":second})).unwrap();
+    frames.app.run("graph.frame.add", json!({"rect":[0,0,960,640]})).unwrap();
+    frames.app.ui.frame_all = true;
+    let modifiers = Modifiers::NONE;
+    frames.run(Vec::new(), modifiers);
+    let (wire, curve) = frames.app.graph.wires[0].clone();
+    frames.click(Frames::wire_midpoint(&curve), modifiers);
+    let selected = frames.app.graph.selected_wire_refs();
+
+    assert_eq!(selected, [wire]);
+
+    let before = frames.app.graph.frames[0].1;
+    let from = before.left_center() - vec2(2.0, 0.0);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+
+    frames.run(vec![Event::PointerMoved(from)], modifiers);
+    frames.run(vec![button(from, true)], modifiers);
+
+    assert!(frames.app.graph.frame_owns_press());
+    assert_eq!(frames.app.graph.selected_wire_refs(), selected);
+
+    let to = from + vec2(48.0, 0.0);
+    frames.run(vec![Event::PointerMoved(to)], modifiers);
+    frames.run(vec![button(to, false)], modifiers);
+    frames.run(Vec::new(), modifiers);
+
+    assert!(frames.app.graph.frames[0].1.left() > before.left());
+    assert_eq!(frames.app.graph.selected_wire_refs(), selected);
+}
+
+#[test]
 fn frame_resize_keeps_wires_and_ports_above_the_edge() {
     let mut frames = Frames::new(new_session());
     let [first, second] = [("uniform", 0), ("blur", 352)]

@@ -301,6 +301,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                         let mut hover =
                             if exporting { PortHover::default() } else { PortHover::at_pointer(ui, &space.view, &list.positions, &kinds, &list.kinds) };
                         let title_size = crate::graph::title_size(&label_style, space.view.zoom as f32, true);
+                        let mut pending_wires = None;
                         let mut graph = NodeGraph::new(&list.positions, &kinds, &list.topology.wires)
                             .label(tr("Node graph"))
                             .command_scope(crate::graph::editor_target::EditorTarget::Material.node_scope())
@@ -308,7 +309,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             .keeps_tab(tab_search)
                             .allow_empty(true)
                             .selection(Bind::given(selection.clone()))
-                            .wire_selection(app.graph.bind_wires(&mut wire_selection))
+                            .wire_selection(app.graph.bind_wires(ui, &mut wire_selection, &mut pending_wires))
                             .port_labels(craft_ui::graph::PortLabels::Hidden)
                             .backdrops(&backdrops)
                             .notes(&notes)
@@ -359,6 +360,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                         let origin = response.collection.response.rect.min.to_vec2();
                         app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected());
                         app.graph.route_node_input(&mut response, &space.view, snap_grid, &list.positions, &kinds, &selection);
+                        app.graph.apply_wire_press(&mut wire_selection, pending_wires);
                         layers.style_frames(app, ui, origin);
                         Some((response, space.view, hover, drop, radius))
                     })

@@ -209,6 +209,7 @@ pub(super) fn canvas(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui
                         crate::graph::CardFace::match_dot_ports(&kinds, &graph_wires, &label_style, |row| &cards[row].face, &[]);
                         let mut hover = PortHover::at_pointer(ui, &space.view, &rects, &kinds, &[]);
                         let title_size = crate::graph::title_size(&label_style, space.view.zoom as f32, false);
+                        let mut pending_wires = None;
                         let mut nodes = NodeGraph::new(&rects, &kinds, &graph_wires)
                             .label(crate::i18n::tr("Function nodes"))
                             .command_scope(crate::graph::editor_target::EditorTarget::Function.node_scope())
@@ -216,7 +217,7 @@ pub(super) fn canvas(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui
                             .keeps_tab(tab_search)
                             .allow_empty(true)
                             .selection(Bind::given(given.clone()))
-                            .wire_selection(app.graph.bind_wires(wire_selection))
+                            .wire_selection(app.graph.bind_wires(ui, wire_selection, &mut pending_wires))
                             .port_labels(craft_ui::graph::PortLabels::Hidden)
                             .backdrops(&backdrops)
                             .notes(&notes)
@@ -292,6 +293,7 @@ pub(super) fn canvas(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui
                         let origin = response.collection.response.rect.min.to_vec2();
                         app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected());
                         app.graph.route_node_input(&mut response, &space.view, snap_grid, &rects, &kinds, &given);
+                        app.graph.apply_wire_press(wire_selection, pending_wires);
                         layers.style_frames(app, ui, origin);
                         Some((response, space.view, hover, drop, radius))
                     })
