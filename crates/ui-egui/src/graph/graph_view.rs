@@ -81,7 +81,7 @@ pub struct GraphView {
     /// The backdrop gesture that belongs to a routing Dot above it.
     dot_drag: Option<GestureId>,
     marquee_seed: Option<(Vec<NodeId>, Selection<u64>)>,
-    /// Ignore framework sweeps from a cancelled overview press until the button is released.
+    /// Ignore framework sweeps from a cancelled press through the release pass.
     marquee_cancelled: bool,
     /// The backdrop resize preview: the frame and its rect
     pub(crate) resizing: Option<(u64, Rect)>,
@@ -271,17 +271,16 @@ impl GraphView {
                 self.cancel_marquee();
                 return;
             }
+
             for event in &input.events {
-                if let egui::Event::PointerButton { button: egui::PointerButton::Primary, pos, pressed, .. } = event {
-                    if *pressed {
-                        self.marquee_cancelled = false;
-                        self.primary_origin = Some(*pos);
-                    } else {
-                        self.primary_origin = None;
-                    }
+                if let egui::Event::PointerButton { button: egui::PointerButton::Primary, pos, pressed: true, .. } = event {
+                    self.marquee_cancelled = false;
+                    self.primary_origin = Some(*pos);
                 }
             }
-            if !input.pointer.primary_down() {
+
+            // The last pointer movement can arrive with the release
+            if !input.pointer.primary_down() && !input.pointer.primary_released() {
                 self.primary_origin = None;
                 self.marquee_cancelled = false;
             }
@@ -301,7 +300,10 @@ impl GraphView {
         nodes: impl Iterator<Item = NodeId>,
         wires: &mut Selection<u64>,
     ) -> Option<(Vec<NodeId>, Selection<u64>)> {
-        self.remember_primary(ctx);
+        // drag_offset already processed cancellation before the canvas routed the press
+        let (pressed, released, dragging, current) =
+            ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.is_decidedly_dragging(), i.pointer.interact_pos()));
+        let primary_origin = if released { self.primary_origin.take() } else { self.primary_origin };
         let sweep_origin = self.frame_sweep_origin();
         let body = sweep_origin.is_some();
         if !body && self.frame_drag.is_some() {
@@ -311,17 +313,19 @@ impl GraphView {
 
         let subtract = self.subtract;
         let custom = body || subtract || zoom < f64::from(f32::EPSILON);
-        let released = body && self.finish_frame_drag();
+        if body && released {
+            self.finish_frame_drag();
+        }
+
         if self.marquee_cancelled && custom {
             return Some((nodes.collect(), wires.clone()));
         }
 
-        let Some(origin) = sweep_origin.or(self.primary_origin).filter(|_| custom) else {
+        let Some(origin) = sweep_origin.or(primary_origin).filter(|_| custom) else {
             self.marquee_seed = None;
             return None;
         };
 
-        let (pressed, dragging, current) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.is_decidedly_dragging(), i.pointer.interact_pos()));
         if pressed {
             let mods = craft_ui::runtime::pointer::mods(ctx);
             let keep = mods.shift || mods.cmd || subtract;

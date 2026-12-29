@@ -76,7 +76,9 @@ impl GraphView {
         // The shared widget treats the entire backdrop as a move target
         response.annotations.retain(|event| !matches!(event, AnnotationEvent::Selected(_) | AnnotationEvent::Move { .. } | AnnotationEvent::Resize { .. }));
         response.collection.events.retain(|event| !matches!(event, CollectionEvent::Selection { .. } | CollectionEvent::Move(_)));
-        if !released && self.primary_origin.is_none() {
+
+        // Cancellation clears the press even when Escape and release arrive together
+        if self.primary_origin.is_none() {
             self.frame_drag = None;
             self.resizing = None;
             self.moving = None;
@@ -129,7 +131,7 @@ impl GraphView {
         }
     }
 
-    /// The pointer's primary origin is already gone on the release pass.
+    /// A frame sweep starts at the point that claimed the backdrop.
     pub(super) fn frame_sweep_origin(&self) -> Option<Pos2> {
         self.frame_drag.as_ref().filter(|drag| drag.sweeps()).map(|drag| drag.origin)
     }

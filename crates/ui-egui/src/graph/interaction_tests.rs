@@ -522,6 +522,35 @@ fn frame_sweep_uses_the_release_position_for_nodes_and_wires() {
 }
 
 #[test]
+fn blank_canvas_subtract_uses_the_release_position_for_nodes_and_wires() {
+    let mut frames = Frames::new(new_session());
+    let [first, second] = [("uniform", [0, 0]), ("blur", [512, 256])]
+        .map(|(def, at)| NodeId(frames.app.run("graph.node.add", json!({"def":def, "at":at})).unwrap()["id"].as_u64().unwrap()));
+    frames.app.run("graph.connect", json!({"from":first, "to":second})).unwrap();
+    frames.app.run("graph.select", json!({"ids":[first, second]})).unwrap();
+    frames.app.ui.frame_all = true;
+    frames.run(Vec::new(), Modifiers::NONE);
+    let wire = super::wire_id(&frames.app.graph.wires[0].0);
+    frames.app.graph.selected_wires = craft_behavior::Selection::new(vec![wire], Some(wire), Some(wire));
+    let from = frames.app.graph.rects[0].1.left_top() - vec2(24.0, 24.0);
+    let release = frames.center(second);
+    let modifiers = Modifiers::SHIFT;
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+
+    frames.run(vec![Event::PointerMoved(from)], modifiers);
+    frames.run(vec![button(from, true)], modifiers);
+    frames.run(vec![Event::PointerMoved(frames.center(first))], modifiers);
+
+    assert_eq!(frames.app.session.selection, [second]);
+    assert_eq!(frames.app.graph.selected_wire_refs().len(), 1);
+
+    frames.run(vec![Event::PointerMoved(release), button(release, false)], modifiers);
+
+    assert!(frames.app.session.selection.is_empty());
+    assert!(frames.app.graph.selected_wire_refs().is_empty());
+}
+
+#[test]
 fn opening_the_canvas_menu_preserves_a_selected_frame() {
     for edge in [true, false] {
         let mut frames = Frames::new(new_session());
@@ -617,6 +646,15 @@ fn an_overlapping_frame_body_leaves_the_lower_title_and_resize_handles_active() 
 
 #[test]
 fn frame_resize_cancel_discards_the_preview() {
+    check_resize_cancellation(false);
+}
+
+#[test]
+fn frame_resize_cancel_on_release_discards_the_preview() {
+    check_resize_cancellation(true);
+}
+
+fn check_resize_cancellation(release_with_escape: bool) {
     let mut frames = Frames::new(new_session());
     frames.app.run("graph.frame.add", json!({"rect":[0,0,400,320]})).unwrap();
     frames.app.ui.frame_all = true;
@@ -627,17 +665,28 @@ fn frame_resize_cancel_discards_the_preview() {
     let from = before.left_center();
     let to = from + vec2(60.0, 20.0);
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    let escape = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers };
+
     frames.run(vec![Event::PointerMoved(from), button(from, true)], modifiers);
     frames.run(vec![Event::PointerMoved(to)], modifiers);
     frames.run(Vec::new(), modifiers);
+
     assert!(frames.app.graph.frames[0].1.width() < before.width());
-    for pressed in [true, false] {
-        frames.run(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers }], modifiers);
+
+    if release_with_escape {
+        let release = to + vec2(20.0, 0.0);
+        frames.run(vec![escape(true), Event::PointerMoved(release), button(release, false)], modifiers);
+        frames.run(vec![escape(false)], modifiers);
+    } else {
+        frames.run(vec![escape(true)], modifiers);
+        frames.run(vec![escape(false)], modifiers);
+        frames.run(vec![button(to, false)], modifiers);
     }
-    frames.run(vec![button(to, false)], modifiers);
     frames.run(Vec::new(), modifiers);
+
     assert_eq!(frames.app.session.history(), history);
     assert_eq!(frames.app.graph.frames[0].1, before);
+    assert!(!frames.app.graph.frame_owns_press());
 }
 
 #[test]
@@ -2089,8 +2138,7 @@ fn the_fx_map_toolbar_adds_its_nodes() {
     assert!(pattern.nodes.iter().any(|node| node.kind == materialcraft_engine::core::PatternNodeKind::Dot));
 }
 
-#[test]
-fn tiny_zoom_marquee_picks_nodes_where_they_are_drawn() {
+fn tiny_zoom_canvas() -> (Frames, NodeId) {
     let mut session = new_session();
     let mut next = materialcraft_engine::core::Graph::new("Widely spaced");
     next.add_node("uniform", [-1e11; 2]);
@@ -2104,6 +2152,32 @@ fn tiny_zoom_marquee_picks_nodes_where_they_are_drawn() {
     frames.app.ui.graph_camera = crate::state::GraphCamera { pan: [0.0; 2], zoom: 2.0f32.powi(-24), ..Default::default() };
     frames.app.run("graph.select", json!({"ids":[]}));
     frames.run(Vec::new(), Modifiers::NONE);
+
+    (frames, id)
+}
+
+#[test]
+fn tiny_zoom_marquee_uses_the_release_position() {
+    let (mut frames, id) = tiny_zoom_canvas();
+    let target = frames.center(id);
+    let start = target - vec2(16.0, 16.0);
+    let modifiers = Modifiers::NONE;
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+
+    frames.run(vec![Event::PointerMoved(start)], modifiers);
+    frames.run(vec![button(start, true)], modifiers);
+    frames.run(vec![Event::PointerMoved(start + vec2(8.0, 8.0))], modifiers);
+
+    assert!(frames.app.session.selection.is_empty());
+
+    frames.run(vec![Event::PointerMoved(target), button(target, false)], modifiers);
+
+    assert_eq!(frames.app.session.selection, [id]);
+}
+
+#[test]
+fn tiny_zoom_marquee_picks_nodes_where_they_are_drawn() {
+    let (mut frames, id) = tiny_zoom_canvas();
     let target = frames.center(id);
     assert!(frames.app.graph.view.contains(target));
     let start = target - vec2(16.0, 16.0);
