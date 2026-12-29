@@ -302,7 +302,8 @@ impl GraphView {
         wires: &mut Selection<u64>,
     ) -> Option<(Vec<NodeId>, Selection<u64>)> {
         self.remember_primary(ctx);
-        let body = self.frame_drag.as_ref().is_some_and(|drag| drag.sweeps());
+        let sweep_origin = self.frame_sweep_origin();
+        let body = sweep_origin.is_some();
         if !body && self.frame_drag.is_some() {
             self.marquee_seed = None;
             return None;
@@ -310,11 +311,12 @@ impl GraphView {
 
         let subtract = self.subtract;
         let custom = body || subtract || zoom < f64::from(f32::EPSILON);
+        let released = body && self.finish_frame_drag();
         if self.marquee_cancelled && custom {
             return Some((nodes.collect(), wires.clone()));
         }
 
-        let Some(origin) = self.primary_origin.filter(|_| custom) else {
+        let Some(origin) = sweep_origin.or(self.primary_origin).filter(|_| custom) else {
             self.marquee_seed = None;
             return None;
         };
@@ -338,10 +340,15 @@ impl GraphView {
             self.marquee_seed = blank.then(|| if keep { (nodes.collect(), wires.clone()) } else { Default::default() });
         }
         if !dragging {
+            if released {
+                self.marquee_seed = None;
+            }
             return None;
         }
 
-        let (mut selected, mut edges) = self.marquee_seed.clone()?;
+        // A completed sweep can consume its seed because no later pass will reuse it
+        let seed = if released { self.marquee_seed.take() } else { self.marquee_seed.clone() };
+        let (mut selected, mut edges) = seed?;
         let rect = Rect::from_two_pos(origin, current?);
         if subtract {
             let removed: std::collections::HashSet<_> = self.rects.iter().filter(|(_, bounds)| rect.intersects(*bounds)).map(|(id, _)| *id).collect();

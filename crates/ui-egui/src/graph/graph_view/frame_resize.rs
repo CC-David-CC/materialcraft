@@ -105,9 +105,7 @@ impl GraphView {
                 let dash = env.tokens.stroke.dash.max(1.0);
                 ctx.layer_painter(canvas.layer_id).with_clip_rect(view.rect).extend(egui::Shape::dashed_line(&path, stroke, dash, dash));
             }
-            if released {
-                self.frame_drag = None;
-            }
+
             return;
         }
 
@@ -129,6 +127,11 @@ impl GraphView {
                 self.moving = Some((key, delta));
             }
         }
+    }
+
+    /// The pointer's primary origin is already gone on the release pass.
+    pub(super) fn frame_sweep_origin(&self) -> Option<Pos2> {
+        self.frame_drag.as_ref().filter(|drag| drag.sweeps()).map(|drag| drag.origin)
     }
 
     pub(in crate::graph) fn finish_frame_drag(&mut self) -> bool {

@@ -493,6 +493,35 @@ fn frame_title_and_top_strip_select_but_the_body_is_canvas() {
 }
 
 #[test]
+fn frame_sweep_uses_the_release_position_for_nodes_and_wires() {
+    let mut frames = Frames::new(new_session());
+    let [first, second] = [("uniform", [128, 96]), ("blur", [640, 320])]
+        .map(|(def, at)| NodeId(frames.app.run("graph.node.add", json!({"def":def, "at":at})).unwrap()["id"].as_u64().unwrap()));
+    frames.app.run("graph.connect", json!({"from":first, "to":second})).unwrap();
+    frames.app.run("graph.frame.add", json!({"rect":[0,0,960,640]})).unwrap();
+    frames.app.ui.frame_all = true;
+    let modifiers = Modifiers::NONE;
+    frames.run(Vec::new(), modifiers);
+
+    let from = frames.app.graph.frames[0].1.left_top() + vec2(30.0, 40.0);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    let release = frames.center(second);
+
+    frames.run(vec![Event::PointerMoved(from)], modifiers);
+    frames.run(vec![button(from, true)], modifiers);
+    frames.run(vec![Event::PointerMoved(frames.center(first))], modifiers);
+
+    assert_eq!(frames.app.session.selection, [first]);
+    assert!(frames.app.graph.selected_wire_refs().is_empty());
+
+    frames.run(vec![Event::PointerMoved(release), button(release, false)], modifiers);
+
+    assert_eq!(frames.app.graph.selected_wire_refs().len(), 1);
+    assert_eq!(frames.app.session.selection, [first, second]);
+    assert!(!frames.app.graph.frame_owns_press());
+}
+
+#[test]
 fn opening_the_canvas_menu_preserves_a_selected_frame() {
     for edge in [true, false] {
         let mut frames = Frames::new(new_session());

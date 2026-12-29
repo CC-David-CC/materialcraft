@@ -210,7 +210,8 @@ fn panel_image(app: &mut MaterialCraftApp, ctx: &egui::Context) -> Option<Shown>
 
 /// Remember the first available image before canvas input can redirect the selection.
 pub(crate) fn remember_initial_image(app: &mut MaterialCraftApp) {
-    if app.view2d.pinned.is_some() || app.session.view2d.node.is_some() {
+    // Running a command would commit text that the user can still cancel
+    if app.pending_text.is_some() || app.view2d.pinned.is_some() || app.session.view2d.node.is_some() {
         return;
     }
 
@@ -366,6 +367,44 @@ pub(crate) fn save_image(app: &mut MaterialCraftApp) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn initial_preview_keeps_a_description_draft_cancellable() {
+        use craft_behavior::value::{CancelReason, EditEvent, EditEvents, GestureId, Mixed};
+
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let graph = app.session.graph_mut().unwrap();
+        graph.size = [4; 2];
+        let source = graph.add_node("uniform", [0.0; 2]);
+        let original = graph.attributes.description.clone();
+        app.session.selection = vec![source];
+        let target = materialcraft_engine::GraphTarget::active(&app.session);
+        let params = |text: &String| json!({"document":target.document, "graph":target.graph, "description":text});
+        let gesture = GestureId::new(1);
+        let mut events = EditEvents::new();
+        events.push(EditEvent::begin(gesture, Mixed::Same(original.clone()), "Description".into(), None));
+        events.push(EditEvent::update(gesture, "Draft".to_owned()));
+        crate::edit_commit::commit_only(&mut app, &events, "graph.attributes", params);
+        let ctx = egui::Context::default();
+        MaterialCraftApp::install_headless_runtime(&ctx, None).unwrap();
+
+        app.session.cook();
+        assert!(Shown::current(&app).is_some());
+
+        app.step(&ctx);
+
+        assert_eq!(app.session.graph().unwrap().attributes.description, original);
+        assert!(app.pending_text.is_some());
+
+        let mut cancel = EditEvents::new();
+        cancel.push(EditEvent::cancel(gesture, CancelReason::Escape, Some(Mixed::Same(original.clone()))));
+        crate::edit_commit::commit_only(&mut app, &cancel, "graph.attributes", params);
+        app.step(&ctx);
+
+        assert!(app.pending_text.is_none());
+        assert_eq!(app.session.graph().unwrap().attributes.description, original);
+        assert_eq!(app.session.view2d.node, Some(source));
+    }
 
     #[test]
     fn detached_panels_follow_a_pinned_source_without_drawing_a_canvas() {
