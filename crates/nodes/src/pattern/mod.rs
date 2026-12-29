@@ -8,6 +8,7 @@ mod footprint;
 mod gpu_raster;
 mod gpu_traversal;
 mod mixed_depth_runs;
+mod pattern_budget;
 mod pattern_stamp;
 mod pattern_visit;
 mod quadrant_fork;
@@ -35,11 +36,12 @@ pub use crate::texture_sampler::next_filter_size;
 pub use catalog::{definition, definitions};
 pub(crate) use evaluation::{accumulate_execution, cook};
 pub use evaluation::{
-    cook_with_base_level_inputs, cook_with_bound_properties, cook_with_executor, cook_with_image_dependencies, cook_with_material_inputs, fixed_image_slot,
-    image_pattern, quadrant_mode,
+    cook_with_base_level_inputs, cook_with_bound_properties, cook_with_executor, cook_with_image_dependencies, cook_with_material_inputs, cook_within_budget,
+    fixed_image_slot, image_pattern, quadrant_mode,
 };
 pub use gpu_raster::{GpuRaster, TILE_SIDE};
 pub use gpu_traversal::{BLOCK_STATUS_BYTES, GpuTraversal, TRAVERSAL_WORDS};
+pub use pattern_budget::PatternBudget;
 
 #[cfg(test)]
 mod tests;

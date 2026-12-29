@@ -111,6 +111,8 @@ pub struct Session {
     pub cache: Arc<Mutex<Cache>>,
     pub blur_executor: Option<Arc<dyn materialcraft_nodes::atomic::BlurExecutor>>,
     pub cook_resources: crate::CookResources,
+    /// Allowance of each FX-Map in the cooks this session runs itself
+    pub pattern_budget: materialcraft_nodes::pattern::PatternBudget,
     pub(crate) blur_factory: Option<crate::cook_resources::BlurFactory>,
     /// A mesh loaded for the 3D view (`scene: "custom"`): its file name and geometry.
     pub custom_mesh: Option<(String, Arc<materialcraft_geom::Mesh>)>,
@@ -298,6 +300,7 @@ impl Session {
             blur_executor: None,
             blur_factory: None,
             cook_resources: crate::CookResources::default(),
+            pattern_budget: Default::default(),
             cache: Arc::new(Mutex::new(Cache::default())),
             custom_mesh: None,
             custom_mesh_source: None,
@@ -693,6 +696,7 @@ impl Session {
         let mut options = Options::new(decoder);
         options.blur_executor = self.blur_executor.as_deref();
         options.environment = self.environment;
+        options.pattern_budget = self.pattern_budget;
         options
     }
 

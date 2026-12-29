@@ -256,7 +256,7 @@ pub(super) fn parameters(context: &CookContext<'_>, graph: &PatternGraph, depth:
         level[2] = flush_subnormal(weight);
     }
 
-    let (sample_limit, copy_limit) = raster::limits(size[0], size[1]);
+    let (sample_limit, copy_limit) = raster::limits(size[0], size[1], super::PatternBudget::default());
     Some(ResidentQuadrants {
         switched_iterations: routed,
         bitmap: None,

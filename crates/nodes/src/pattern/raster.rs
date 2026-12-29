@@ -3,6 +3,7 @@ use materialcraft_core::OutputFormat;
 use rayon::prelude::*;
 use std::sync::Arc;
 
+use super::PatternBudget;
 use super::{
     bitmap, blend,
     coordinates::PixelPlanes,
@@ -39,15 +40,15 @@ pub(super) struct RasterWork {
     mipmaps: bitmap::Mipmaps,
 }
 
-pub(super) fn limits(width: u32, height: u32) -> (u64, u64) {
+pub(super) fn limits(width: u32, height: u32, budget: PatternBudget) -> (u64, u64) {
     let (width, height) = craft_texture::clamp_size(width, height);
     let pixels = u64::from(width) * u64::from(height);
-    (REFERENCE_SAMPLES * pixels.max(REFERENCE_PIXELS) / REFERENCE_PIXELS, MAX_STAMP_COPIES)
+    (budget.raster(REFERENCE_SAMPLES * pixels.max(REFERENCE_PIXELS) / REFERENCE_PIXELS), budget.raster(MAX_STAMP_COPIES))
 }
 
 impl RasterWork {
-    pub fn new(width: u32, height: u32) -> Self {
-        let (samples_left, copies_left) = limits(width, height);
+    pub fn new(width: u32, height: u32, budget: PatternBudget) -> Self {
+        let (samples_left, copies_left) = limits(width, height, budget);
         Self { background: None, device_background: None, device_execution: None, streaming: false, samples_left, copies_left, mipmaps: bitmap::Mipmaps::new() }
     }
 
@@ -496,7 +497,7 @@ mod tests {
     fn increasing_resolution_preserves_allowed_stamp_coverage() {
         for (width, height) in [(2048, 2048), (4096, 4096), (8192, 2048)] {
             let area = u64::from(width) * u64::from(height);
-            let mut work = RasterWork::new(width, height);
+            let mut work = RasterWork::new(width, height, Default::default());
             // The same pattern can visit overlapping stamp bounds many times at either resolution
             for _ in 0..32 {
                 work.charge_samples(area).unwrap();

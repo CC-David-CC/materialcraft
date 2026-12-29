@@ -7,6 +7,8 @@ use materialcraft_automation::AutomationError;
 pub(crate) enum CliError {
     #[error(transparent)]
     Automation(#[from] AutomationError),
+    #[error(transparent)]
+    Usage(#[from] crate::args::UsageError),
     /// A `--set` of `cook`, `export` or `render` the graph refused.
     #[error("--set {id}: {source}")]
     Set { id: String, source: AutomationError },
