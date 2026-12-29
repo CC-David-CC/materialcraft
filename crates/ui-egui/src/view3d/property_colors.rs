@@ -645,7 +645,6 @@ mod tests {
             h.run();
             if let Some(dir) = std::env::var_os("MC_SNAPSHOT_DIR") {
                 let dir = std::path::Path::new(&dir);
-                crate::spacing::record(&h, dir, &format!("color-editor-{index}"));
                 let tree = h
                     .query_all(By::new())
                     .map(|n| {

@@ -11,20 +11,10 @@ use serde_json::json;
 fn capture(h: &mut Harness<'static, MaterialCraftApp>, name: &str) {
     let Some(directory) = std::env::var_os("MC_SNAPSHOT_DIR").map(std::path::PathBuf::from) else { return };
     std::fs::create_dir_all(&directory).unwrap();
-    super::spacing::record(h, &directory, &format!("dialog-{name}"));
     let frame = h.render().unwrap();
     let tree = format!("{:#?}", h.root());
     frame.save(directory.join(format!("dialog-{name}.png"))).unwrap();
     std::fs::write(directory.join(format!("dialog-{name}-accessibility.txt")), tree).unwrap();
-}
-
-/// Keep the selected control's tooltip clear of the page being reviewed.
-fn capture_page(h: &mut Harness<'static, MaterialCraftApp>, name: &str) {
-    if std::env::var_os("MC_DIALOG_REVIEW").is_some() && std::env::var_os("MC_SNAPSHOT_DIR").is_some() {
-        h.hover_at(egui::Pos2::ZERO);
-        h.run_steps(4);
-        capture(h, name);
-    }
 }
 
 fn unsaved_app() -> Harness<'static, MaterialCraftApp> {
@@ -71,7 +61,6 @@ fn agent_preferences_fit_below_search_with_and_without_the_launcher() {
             }
             h.run_steps(8);
             let key = if compact { format!("{name}-compact") } else { name.to_owned() };
-            capture_page(&mut h, &key);
             let dialog = h.get_by_role_and_label(Role::Dialog, "Preferences").rect();
             let search = h.get_by_role_and_label(Role::TextInput, "Search settings").rect();
             let port = h.get_by_role_and_label(Role::SpinButton, "Control Port").rect();
@@ -115,7 +104,6 @@ fn closing_the_window_asks_once_for_all_modified_packages() {
 
     assert_eq!(unsaved::close_requested(h.state_mut()), CloseDecision::Hold);
     h.run_steps(8);
-    capture(&mut h, "unsaved-multiple");
     let prompt = h.get_by_role_and_label(Role::AlertDialog, "Unsaved Changes");
     assert!(prompt.query_by_label_contains("all 2 modified packages").is_some());
     assert!(prompt.query(By::new().role(Role::CheckBox)).is_none());
@@ -250,10 +238,8 @@ fn contributors_controls_align_and_sort_order_follows_the_selected_view() {
     click(&mut h, Role::RadioButton, "Table");
     assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Table").accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True));
     click(&mut h, Role::ComboBox, "Sort");
-    capture_page(&mut h, "about-contributors-sort");
     click(&mut h, Role::ListBoxOption, "Name (A–Z)");
     click(&mut h, Role::Button, "Reverse the order");
-    capture_page(&mut h, "about-contributors-table");
     // The table can fill the remaining body height. Its divider must stay
     // above the pinned actions even when the table needs a scrollbar.
     let website = h.get_by_role_and_label(Role::Button, "Website").rect();
@@ -281,24 +267,6 @@ fn contributors_controls_align_and_sort_order_follows_the_selected_view() {
 /// MC_DIALOG_REVIEW=1 and MC_SNAPSHOT_DIR when reviewing app-wide theme changes.
 fn review_app_windows(h: &mut Harness<'static, MaterialCraftApp>) {
     let ctx = h.ctx.clone();
-    for (page, name) in
-        [("Projects", "projects"), ("Graph", "graph"), ("3D View", "3d"), ("Library", "library"), ("Shortcuts", "shortcuts"), ("General", "general")]
-    {
-        h.get_by_role_and_label(Role::List, "Pages").get_by_role_and_label(Role::ListItem, page).click();
-        h.run_steps(8);
-        capture(h, &format!("preferences-{name}"));
-        if name == "shortcuts" {
-            for (tab, key) in [("Node creation shortcuts", "nodes"), ("Mouse", "mouse"), ("Reference", "reference")] {
-                click(h, Role::Tab, tab);
-                capture_page(h, &format!("preferences-shortcuts-{key}"));
-            }
-            click(h, Role::Tab, "Application shortcuts");
-        }
-    }
-    h.get_by_role_and_label(Role::TextInput, "Search settings").hover();
-    h.run_steps(18);
-    capture(h, "preferences-search-hover");
-    h.hover_at(egui::Pos2::ZERO);
     let mut missing = Vec::new();
     let mut review = |h: &mut Harness<'static, MaterialCraftApp>, name: &str, role: Role, label: &'static str| {
         if h.query_by_role_and_label(role, label).is_some() {
@@ -316,31 +284,12 @@ fn review_app_windows(h: &mut Harness<'static, MaterialCraftApp>) {
         ("ui.about", "about", "About MaterialCraft"),
         ("ui.export", "export", "Export Outputs"),
         ("ui.newFunctionGraph", "function", "New Function Graph"),
-        ("ui.newGraph", "graph", "New Graph"),
     ] {
         h.state_mut().ui.windows = Default::default();
         h.run_steps(3);
         menus::invoke(h.state_mut(), &ctx, command);
         h.run_steps(6);
         review(h, name, Role::Dialog, label);
-        if command == "ui.about" {
-            for tab in ["Contributors", "Models"] {
-                click(h, Role::Tab, tab);
-                capture_page(h, &format!("about-{}", tab.to_lowercase()));
-            }
-        }
-        if command == "ui.export" {
-            for (tab, name) in [("Batch textures", "batch"), ("MaterialX", "materialx"), ("MCMAT", "mcmat"), ("Textures", "textures")] {
-                click(h, Role::Tab, tab);
-                capture_page(h, &format!("export-{name}"));
-            }
-            for field in ["Format", "Bit depth", "Pattern"] {
-                h.get_by_role_and_label(Role::Dialog, label).get_by_role_and_label(Role::ComboBox, field).click();
-                h.run_steps(6);
-                capture(h, &format!("export-{}", field.to_lowercase().replace(' ', "-")));
-                escape(h);
-            }
-        }
     }
     h.get_by_role_and_label(Role::Label, "Graph name").hover();
     h.run_steps(5);

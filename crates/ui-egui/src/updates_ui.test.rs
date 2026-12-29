@@ -231,25 +231,3 @@ fn a_nightly_build_has_no_updater_and_points_at_the_launcher() {
     // A frame without an updater must not panic or touch the pins file.
     tick(&mut app, &ctx);
 }
-
-/// Render the two independent update dialogs against the local check sources, without contacting a release server.
-#[test]
-fn review_update_dialogs() {
-    let Some(dir) = std::env::var_os("MC_SNAPSHOT_DIR").filter(|_| std::env::var_os("MC_DIALOG_REVIEW").is_some()) else { return };
-    let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut offer_app = app();
-    open_prompt(&mut offer_app);
-    let (checking, _hold) = app_with_a_running_check();
-    for (app, name, title) in [(offer_app, "available", "Update Available"), (checking, "check", "Check For Updates")] {
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1360.0, 900.0)).wgpu().build_eframe(|cc| {
-            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
-            app
-        });
-        h.run_steps(8);
-        assert!(h.query_by_role_and_label(egui::Role::Dialog, title).is_some());
-        crate::spacing::record(&h, &dir, &format!("dialog-update-{name}"));
-        h.render().unwrap().save(dir.join(format!("dialog-update-{name}.png"))).unwrap();
-        std::fs::write(dir.join(format!("dialog-update-{name}-accessibility.txt")), format!("{:#?}", h.root())).unwrap();
-    }
-}

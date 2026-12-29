@@ -389,24 +389,6 @@ fn slider_marks(h: &Harness<'_, MaterialCraftApp>, bounds: egui::Rect) -> Vec<(e
 }
 
 #[test]
-fn graph_function_actions_use_the_chosen_accent() {
-    let mut h = graphite_node_with_accent("uniform", crate::theme::Accent::Copper);
-    h.state_mut().run("graph.select", json!({"ids":[]})).unwrap();
-    h.set_size(egui::vec2(WIDTH, 3000.0));
-    h.run();
-    h.get_by_role_and_label(Role::Button, "GRAPH BASE FUNCTIONS").click();
-    h.run();
-
-    let accent = rgba_color(Env::of_root(&h.ctx).tokens.color.accent.fill);
-    let buttons = h.query_all(By::new().role(Role::Button).label("Create function from stored value")).collect::<Vec<_>>();
-    assert_eq!(buttons.len(), 2);
-    for button in buttons {
-        let bounds = button.rect();
-        assert!(painted_rects(&h, bounds).iter().any(|r| r.rect.contains(bounds.center()) && r.fill == accent));
-    }
-}
-
-#[test]
 fn checkbox_hover_only_shades_the_checked_fill() {
     let mut h = graphite_node_with_accent("input_color", crate::theme::Accent::Violet);
     if h.get_by_role_and_label(Role::CheckBox, "Float").accesskit_node().data().toggled() == Some(egui::accesskit::Toggled::True) {

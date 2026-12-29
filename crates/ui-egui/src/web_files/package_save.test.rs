@@ -397,34 +397,3 @@ fn browser_sbs_download_warns_about_builtin_font_even_for_a_copy() {
         assert!(app.toasts.iter().any(|toast| toast.text.contains("built-in stroke font")));
     }
 }
-
-#[test]
-fn review_browser_save_dialog() {
-    let Some(dir) = std::env::var_os("MC_SNAPSHOT_DIR").filter(|_| std::env::var_os("MC_DIALOG_REVIEW").is_some()) else { return };
-    let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let (mut app, _files) = app();
-    app.ui.windows.home = false;
-    PackageSave::request(&mut app, false);
-    let prefs = app.ui.prefs.clone();
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1360.0, 900.0))
-        .with_context_setup(move |ctx| {
-            MaterialCraftApp::install_headless_runtime(ctx, None).expect("runtime");
-            craft_ui::shell::embed::before_input(ctx, |_| craft_ui::runtime::frame::FrameInput::new(crate::appearance::root_env(&prefs)));
-        })
-        .wgpu()
-        .build_ui_state(
-            |ui, app: &mut MaterialCraftApp| {
-                app.step(ui.ctx());
-                app.draw(ui);
-                PackageSave::show(app, ui);
-            },
-            app,
-        );
-    h.run_steps(8);
-    assert!(h.query_by_role_and_label(egui::Role::Dialog, "Save Package").is_some());
-    crate::spacing::record(&h, &dir, "dialog-save-package");
-    h.render().unwrap().save(dir.join("dialog-save-package.png")).unwrap();
-    std::fs::write(dir.join("dialog-save-package-accessibility.txt"), format!("{:#?}", h.root())).unwrap();
-}

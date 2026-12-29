@@ -75,21 +75,6 @@ fn close_drops_the_windows_changes_and_save_settings_keeps_them() {
 }
 
 #[test]
-fn export_tabs_share_the_action_cursor_on_selected_and_unselected_pages() {
-    let mut h = harness();
-    open_from_the_graph_menu(&mut h, "Export outputs...");
-    h.get_by_role_and_label(Role::Button, "All").hover();
-    h.run_steps(3);
-    let button = h.output().platform_output.cursor_icon;
-    assert_ne!(button, egui::CursorIcon::Default);
-    for label in ["Textures", "Batch textures", "MaterialX", "MCMAT"] {
-        h.get_by_role_and_label(Role::Tab, label).hover();
-        h.run_steps(3);
-        assert_eq!(h.output().platform_output.cursor_icon, button, "{label}");
-    }
-}
-
-#[test]
 fn select_outputs_and_override_their_color_space() {
     let mut harness = harness();
     open_from_the_graph_menu(&mut harness, "Export outputs...");

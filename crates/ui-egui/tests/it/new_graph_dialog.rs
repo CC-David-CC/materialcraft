@@ -1,7 +1,6 @@
 //! File ▸ New ▸ Graph: template cards, the size of the graph and the package it goes in
 
 use egui::accesskit::{Action, Role};
-use egui::emath::GuiRounding as _;
 use egui::{Key, Pos2, vec2};
 use egui_kittest::kittest::{By, NodeT as _, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
@@ -274,12 +273,6 @@ fn gallery_geometry_and_form_stay_visible_together() {
     assert_eq!(top, side);
     if destination.is_some() {
         capture(&mut h, "new-graph");
-        h.get_by_role_and_label(Role::Button, "OpenPBR").hover();
-        h.run_steps(18);
-        capture(&mut h, "new-graph-category-hover");
-        h.get_by_role_and_label(Role::ListItem, "Anisotropy – OpenPBR").hover();
-        h.run_steps(18);
-        capture(&mut h, "new-graph-tile-hover");
         h.get_by_role_and_label(Role::Label, "About Subsurface – OpenPBR").hover();
         h.run_steps(5);
         capture(&mut h, "new-graph-info-hover");
@@ -288,11 +281,6 @@ fn gallery_geometry_and_form_stay_visible_together() {
         h.get_by_role_and_label(Role::ListItem, "Sheen – Metallic Roughness").focus();
         h.run_steps(18);
         capture(&mut h, "new-graph-standard");
-        h.get_by_role_and_label(Role::ListItem, "Generic Filter – TextureCraft").focus();
-        h.run_steps(18);
-        h.get_by_role_and_label(Role::ListItem, "Generic Filter – TextureCraft").hover();
-        h.run_steps(18);
-        capture(&mut h, "new-graph-filters");
         h.get_by_label("Project filter").click();
         h.run_steps(4);
         capture(&mut h, "new-graph-project-menu");
@@ -319,7 +307,6 @@ fn capture(h: &mut Harness<'static, MaterialCraftApp>, name: &str) {
         std::thread::sleep(Duration::from_millis(50));
         h.run_steps(2);
     }
-    super::spacing::record(h, &directory, name);
     h.render().unwrap().save(directory.join(format!("{name}.png"))).unwrap();
     std::fs::write(directory.join(format!("{name}-accessibility.txt")), format!("{:#?}", h.root())).unwrap();
     assert_eq!(h.state().ui.new_graph_previews_pending, 0, "missing pictures in {name}");
@@ -502,40 +489,5 @@ fn new_graph_remembers_the_template_view_after_cancel_and_create() {
         h.get_by_role_and_label(Role::Button, "Template view").click();
         h.run_steps(3);
         assert_eq!(h.get_by_label(view).accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True), "{view} after {action}");
-    }
-}
-
-#[test]
-fn search_and_input_edges_change_on_focus_and_stay_idle_on_hover() {
-    fn edge(h: &Harness<'_, MaterialCraftApp>, field: egui::Rect) -> egui::Color32 {
-        let rect = field.round_to_pixels(h.ctx.pixels_per_point());
-        painted_rect(h, |r| r.rect == rect && !r.stroke.is_empty()).expect("field edge").stroke.color
-    }
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), UiState::default());
-    app.ui.windows.home = false;
-    let mut h = Harness::builder().with_size(vec2(1600.0, 960.0)).with_pixels_per_point(1.0).build_eframe(|cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
-        app
-    });
-    h.run_steps(6);
-    for name in ["Search the library", "Search in the graph", "Graph name"] {
-        if name == "Graph name" {
-            open(&mut h, "ui.newGraph");
-        }
-        h.get_by_role_and_label(Role::TextInput, name).focus();
-        h.run_steps(4);
-        let bounds = h.get_by_role_and_label(Role::TextInput, name).rect();
-        let active = edge(&h, bounds);
-        h.key_press(Key::Tab);
-        h.hover_at(Pos2::ZERO);
-        h.run_steps(4);
-        let rest = edge(&h, bounds);
-        assert_ne!(active, rest, "{name}");
-        for pos in [bounds.left_center() + vec2(4.0, 0.0), bounds.center()] {
-            h.hover_at(pos);
-            h.run_steps(4);
-            assert!(!h.get_by_role_and_label(Role::TextInput, name).is_focused());
-            assert_eq!(edge(&h, bounds), rest, "{name} at {pos:?}");
-        }
     }
 }

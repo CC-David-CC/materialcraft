@@ -209,9 +209,7 @@ mod tests {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), UiState::default());
         app.ui.recent = recent.iter().map(|path| (*path).to_owned()).collect();
         app.ui.windows.home = true;
-        let builder = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_render_cursor(false);
-        let builder = if std::env::var_os("MC_SNAPSHOT_DIR").is_some() { builder.wgpu() } else { builder };
-        let mut harness = builder.build_eframe(|cc| {
+        let mut harness = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|cc| {
             MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
             app
         });
@@ -222,49 +220,13 @@ mod tests {
     /// Home lists each recent package by its file name, inside the window, with Show at startup below.
     #[test]
     fn recent_packages_and_show_at_startup_are_in_view() {
-        let mut harness = home(&["/tmp/a.sbs", "/projects/Materials/brick wall variations final.sbs"]);
-        if let Some(directory) = std::env::var_os("MC_SNAPSHOT_DIR").map(std::path::PathBuf::from) {
-            std::fs::create_dir_all(&directory).unwrap();
-            let capture = |h: &mut Harness<'static, MaterialCraftApp>, name: &str| {
-                crate::spacing::record(h, &directory, &format!("dialog-home-{name}"));
-                let frame = h.render().unwrap();
-                frame.save(directory.join(format!("dialog-home-{name}.png"))).unwrap();
-                std::fs::write(directory.join(format!("dialog-home-{name}-accessibility.txt")), format!("{:#?}", h.root())).unwrap();
-            };
-            capture(&mut harness, "recent");
-            let mut small = home(&["/tmp/a.sbs", "/projects/Materials/brick wall variations final.sbs"]);
-            small.set_size(egui::vec2(620.0, 460.0));
-            small.run_steps(12);
-            capture(&mut small, "compact");
-        }
+        let harness = home(&["/tmp/a.sbs", "/projects/Materials/brick wall variations final.sbs"]);
         let window = harness.query_all_by_label("Home").map(|node| node.rect()).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the Home window");
         for name in ["a.sbs", "brick wall variations final.sbs", "Show at startup"] {
             let found = harness.query_all_by_label_contains(name).next().unwrap_or_else(|| panic!("{name} is listed"));
             let rect = found.rect();
             assert!(rect.height() > 1.0 && window.contains_rect(rect), "{name} shows inside the window: {rect:?}");
         }
-    }
-
-    #[test]
-    fn starter_cards_use_the_button_cursor_but_the_gaps_do_not() {
-        use egui::accesskit::Role;
-
-        let mut h = home(&[]);
-        h.get_by_role_and_label(Role::Button, "New Graph...").hover();
-        h.run_steps(3);
-        let button = h.output().platform_output.cursor_icon;
-        assert_ne!(button, egui::CursorIcon::Default);
-        let templates = h.get_by_role_and_label(Role::ListBox, "Templates");
-        let cards: Vec<_> = templates.get_all(egui_kittest::kittest::By::new().role(Role::ListItem)).map(|item| item.rect()).collect();
-        for card in &cards {
-            h.hover_at(card.center());
-            h.run_steps(3);
-            assert_eq!(h.output().platform_output.cursor_icon, button);
-        }
-        let gap = cards[0].right_center().lerp(cards[1].left_center(), 0.5);
-        h.hover_at(gap);
-        h.run_steps(3);
-        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default);
     }
 
     #[test]

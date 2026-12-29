@@ -12,15 +12,12 @@ mod graph_toolbar;
 mod interface_scale;
 mod library_layout;
 mod menu_bar;
-mod menus_review;
 mod new_graph_dialog;
 mod numeric_input;
-mod panel_review;
 mod preferences_window;
 mod preview_resolution;
 mod resolution;
 mod slider_round_values;
-mod spacing;
 mod view2d;
 mod view3d;
 

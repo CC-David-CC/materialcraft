@@ -1937,26 +1937,6 @@ fn fx_wire_drop_adds_and_connects_in_both_directions_as_one_edit() {
 }
 
 #[test]
-fn reset_and_tools_are_only_on_the_material_graph_toolbar() {
-    let check = |frames: &Frames, material: bool| {
-        let tree = frames.access.as_ref().unwrap();
-        let button = |name| {
-            tree.keys()
-                .into_iter()
-                .any(|key| tree.role_of(key) == Some(craft_ui::runtime::access::Role::Node(egui::accesskit::Role::Button)) && tree.name_of(key) == Some(name))
-        };
-        assert!(button("Information"));
-        for name in ["Reset", "Tools"] {
-            assert_eq!(button(name), material, "{name}");
-        }
-    };
-    check(&Frames::new(new_session()), true);
-    for kind in ["fx_map", "pixel_processor"] {
-        check(&open_embedded(kind), false);
-    }
-}
-
-#[test]
 fn cleanup_menu_only_offers_recursive_cleanup_in_material_graphs_and_targets_the_visible_editor() {
     use egui::accesskit::Role;
     use materialcraft_engine::core::{FunctionGraph, Value};

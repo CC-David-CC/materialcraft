@@ -60,37 +60,6 @@ fn click(harness: &mut Harness<'static, MaterialCraftApp>, role: Role, label: &s
     harness.run_steps(4);
 }
 
-/// Enter on the initial suggestion switches to the full results panel while Preferences stays open.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn inspect_preferences_search_overlays() {
-    let Some(dir) = std::env::var_os("MC_SNAPSHOT_DIR").map(std::path::PathBuf::from) else { return };
-    if std::env::var("MC_DIALOG_REVIEW").as_deref() != Ok("1") {
-        return;
-    }
-    let capture = |h: &mut Harness<'static, MaterialCraftApp>, name: &str| {
-        super::spacing::record(h, &dir, name);
-        std::fs::write(dir.join(format!("{name}-accessibility.txt")), format!("{:#?}", h.root())).unwrap();
-        h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
-    };
-    let mut h = Harness::builder().with_size(vec2(1360.0, 900.0)).with_pixels_per_point(1.0).with_render_cursor(false).wgpu().build_eframe(|cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
-        app()
-    });
-    h.run_steps(6);
-    open(&mut h);
-    click(&mut h, Role::TextInput, "Search settings");
-    h.hover_at(egui::Pos2::ZERO);
-    h.event(Event::Text("CPU".into()));
-    h.run_steps(5);
-    assert!(h.get_by_role_and_label(Role::ListBoxOption, "CPU - see all results").rect().is_positive());
-    capture(&mut h, "dialog-preferences-search-suggestions");
-    h.key_press(Key::Enter);
-    h.run_steps(5);
-    assert!(h.get_by_role_and_label(Role::List, "Results for \"CPU\"").rect().is_positive());
-    capture(&mut h, "dialog-preferences-search-results");
-}
-
 /// Types `text` over the number field named `label` and commits it by moving the focus on with Tab (Enter would also
 /// press the window's default button).
 fn type_number(harness: &mut Harness<'static, MaterialCraftApp>, label: &str, text: &str) {
