@@ -18,6 +18,61 @@ fn waiting() -> (MaterialCraftApp, mpsc::Sender<Result<PreviewCook, String>>, Ar
     (app, tx, flag)
 }
 
+fn packed_height(app: &mut MaterialCraftApp) -> materialcraft_engine::Result<materialcraft_engine::MaterialSource> {
+    let graph = app.session.graph_mut()?;
+    graph.size = [4; 2];
+    let input = graph.add_node("uniform", [0.0; 2]);
+    let node = graph.add_node("output", [0.0; 2]);
+    graph.connect(input, "output", node, "input")?;
+    graph.node_mut(node)?.set_usage_bindings(vec![materialcraft_engine::core::UsageBinding {
+        name: "height".into(),
+        components: Some("R".into()),
+        color_space: None,
+    }]);
+    Ok(materialcraft_engine::MaterialSource { graph: app.session.graph, node, port: "output".into() })
+}
+
+#[test]
+fn changing_the_cache_allowance_rejects_the_first_in_flight_packed_preview() {
+    let (mut app, tx, flag) = waiting();
+    packed_height(&mut app).unwrap();
+    let session = &mut app.session;
+    let stale =
+        PreviewCook::run(&session.pkg, session.graph, &session.material_preview.graphs(), &materialcraft_engine::eval::Options::new(&|_| None), &session.cache);
+    assert!(stale.cooked.material_bytes() > 0);
+    assert_eq!(session.cooked.material_bytes(), 0);
+    materialcraft_engine::execute(session, "session.resources", &serde_json::json!({"cacheMib": 0})).unwrap();
+    assert_ne!(session.cook_epoch, app.cooker.epoch);
+    assert!(session.dirty);
+
+    tx.send(Ok(stale)).unwrap();
+    drive(&mut app, &egui::Context::default());
+    assert!(flag.load(Ordering::Relaxed));
+    assert_eq!(app.session.cooked.material_bytes(), 0);
+    assert_eq!(app.session.cache.lock().unwrap().bytes(), 0);
+}
+
+#[test]
+fn synchronous_fallback_prepares_the_pinned_packed_preview_and_reports_failure() {
+    use materialcraft_engine::core::MaterialChannel;
+    use serde_json::json;
+
+    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+    let source = packed_height(&mut app).unwrap();
+    assert!(crate::view3d::toggle_pin(&mut app));
+    app.run("file.new", json!({"name":"Other", "template":"empty"})).unwrap();
+    assert_ne!(app.session.graph, source.graph);
+    app.session.graph_mut().unwrap().size = [4; 2];
+    cook_here(&mut app);
+    assert!(app.session.channel_output(MaterialChannel::Height, &source).is_some());
+
+    materialcraft_engine::execute(&mut app.session, "session.resources", &json!({"cacheMib": 0})).unwrap();
+    cook_here(&mut app);
+    assert!(app.session.channel_error(MaterialChannel::Height, &source).is_some());
+    assert!(app.toasts.iter().any(|toast| toast.error && toast.text.contains("budget")));
+    assert_eq!(app.session.log.iter().filter(|line| line.contains("budget")).count(), 1);
+}
+
 #[test]
 fn rapid_edits_wait_for_the_cancelled_worker() {
     let (mut app, tx, flag) = waiting();

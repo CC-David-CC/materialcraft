@@ -59,8 +59,7 @@ fn select_next(app: &mut MaterialCraftApp) -> bool {
     }
 
     app.run("graph.annotation.select", json!({}));
-    app.inspected_graph = None;
-    app.inspected_folder = None;
+    app.replace_inspection(true);
     true
 }
 

@@ -276,6 +276,9 @@ pub fn drive(app: &mut MaterialCraftApp, ctx: &egui::Context) {
                             }
 
                             app.cooker.held_pictures = None;
+                            if let Some(warning) = result.material_warnings().next() {
+                                app.toast_only(warning, true);
+                            }
                             app.session.accept_preview(result);
                             app.cooker.cancelled_preview_epoch = None;
                         }
@@ -352,6 +355,7 @@ fn start(app: &mut MaterialCraftApp, ctx: &egui::Context) {
     let focus = crate::view2d::active_target(app).map(|(id, _)| id);
     let image = crate::view2d::pinned_source(app);
     let materials = whole_graphs(app, image);
+    let previews = crate::view3d::cook_previews(app);
     let session = &mut app.session;
     session.dirty = false;
     let package = session.pkg.clone();
@@ -451,7 +455,7 @@ fn start(app: &mut MaterialCraftApp, ctx: &egui::Context) {
                 options.enable_editor_preview(&package, graph_index, decoder.clone(), blur_executor.clone(), &cache, previous, pinned.clone());
             }
 
-            Ok(PreviewTargets { graph: graph_index, materials: &materials, image }.cook(&package, &options, &cache, &sampling))
+            Ok(PreviewTargets { graph: graph_index, materials: &materials, previews: &previews, image }.cook(&package, &options, &cache, &sampling))
         });
         let _ = tx.send(cooked);
         wake.request_repaint();
@@ -489,7 +493,11 @@ fn cook_here(app: &mut MaterialCraftApp) {
     if let Err(msg) = guard("cook", || {
         let image = crate::view2d::pinned_source(app);
         let materials = whole_graphs(app, image);
-        app.session.cook_with_previews(&materials, image);
+        let previews = crate::view3d::cook_previews(app);
+        if let Some(warning) = app.session.cook_with_assignments(&materials, image, &previews) {
+            app.toast_only(warning, true);
+        }
+        app.cooker.cancelled_preview_epoch = None;
         Ok(())
     }) {
         app.session.dirty = false;
@@ -503,6 +511,7 @@ fn start(app: &mut MaterialCraftApp, ctx: &egui::Context) {
     const SLICE_MS: f64 = 8.0;
     let image = crate::view2d::pinned_source(app);
     let materials = whole_graphs(app, image);
+    let previews = crate::view3d::cook_previews(app);
     let session = &mut app.session;
     let package = session.pkg.clone();
     let graph = session.graph;
@@ -514,7 +523,9 @@ fn start(app: &mut MaterialCraftApp, ctx: &egui::Context) {
     app.cooker.web_task = Some(Box::pin(async move {
         let mut options = materialcraft_engine::eval::Options::new(&decode);
         options.environment = environment;
-        let result = PreviewTargets { graph, materials: &materials, image }.cook_with_slices(&package, &options, &cache, &previous, Some(SLICE_MS)).await;
+        let result = PreviewTargets { graph, materials: &materials, previews: &previews, image }
+            .cook_with_slices(&package, &options, &cache, &previous, Some(SLICE_MS))
+            .await;
         let _ = send.send(Ok(result));
     }));
     app.cooker.epoch = session.cook_epoch;

@@ -23,13 +23,16 @@ struct GroundSurface { color: vec3<f32>, shown: f32 }
 @group(0) @binding(15) var height_map: texture_2d<f32>;
 @group(0) @binding(16) var scattering_map: texture_2d<f32>;
 @group(0) @binding(17) var scattering_color_map: texture_2d<f32>;
+// Load-only masks keep f32 precision without requiring a filterable R32Float adapter.
+@group(0) @binding(18) var base_cutout: texture_2d<f32>;
+@group(0) @binding(19) var opacity_cutout: texture_2d<f32>;
 
 // After the header and look rows, uniform.rs packs four group slots per row
-@group(0) @binding(18) var<storage, read> materials: array<vec4<f32>>;
+@group(0) @binding(20) var<storage, read> materials: array<vec4<f32>>;
 
 // The path tracer's running sum per pixel: RGB and the rays in it (a tiny stand-in outside a path tracer pass)
-@group(0) @binding(19) var<storage, read_write> accumulation: array<vec4<f32>>;
-@group(0) @binding(20) var backdrop_map: texture_2d<f32>;
+@group(0) @binding(21) var<storage, read_write> accumulation: array<vec4<f32>>;
+@group(0) @binding(22) var backdrop_map: texture_2d<f32>;
 
 const PI = 3.141592653589793;
 
@@ -45,13 +48,13 @@ const MAX_PASSES = 96u;
 const MIN_THROUGHPUT = 1e-3;
 
 // Must match LOOK_ROWS in uniform.rs and PRIMITIVE_BITS in geometry.rs
-const LOOK_ROWS = 14u;
+const LOOK_ROWS = 24u;
 const PRIMITIVE_BITS = 22u;
 const PRIMITIVE_MASK = 0x3FFFFFu;
 
 /// The look of the material that paints the surface being shaded (`load_look`), row for row as uniform.rs
 /// `look_rows` writes it
-var<private> q: array<vec4<f32>, 14>;
+var<private> q: array<vec4<f32>, LOOK_ROWS>;
 
 // Must match LIGHT_SIZE in preview.rs
 const LIGHT_SIZE = 0.1;
@@ -369,7 +372,7 @@ fn ground(point: vec3<f32>, seed: vec2<f32>) -> GroundSurface {
     for (var index = 0u; index < 2u; index++) {
         let lamp = p[26u + index * 2u];
         let direction = norm(lamp.xyz - start);
-        if (lamp.w != 0.0 && direction.y > 0.0) {
+        if (flag(9u) && lamp.w != 0.0 && direction.y > 0.0) {
             let reaching = 1.0 - p[39].z * (1.0 - light_open(start, vec3(0.0, 1.0, 0.0), lamp.xyz));
             light += p[27u + index * 2u].rgb * direction.y * reaching;
         }

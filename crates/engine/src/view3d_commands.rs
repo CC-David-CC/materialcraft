@@ -100,13 +100,21 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 Ok(view(session))
             }
         ),
-        cmd!("view.3d.saveState", "Save Current State...", [], None, "{path} writes the 3D view's settings to a state file", always, save_state),
+        cmd!(
+            "view.3d.saveState",
+            "Save Current State...",
+            [],
+            None,
+            "{path} writes view settings to .mcview, excluding mesh data, graph bindings and selections",
+            always,
+            save_state
+        ),
         cmd!(
             "view.3d.loadState",
             "Load State File...",
             [],
             None,
-            "{path, mesh? (also switch to the mesh the state was saved with)} applies a saved 3D view state",
+            "{path, mesh?: bool} restores view settings, optionally switching to a known mesh. Reports any adjustments in warnings",
             always,
             load_state
         ),
@@ -249,17 +257,36 @@ fn load_state(session: &mut Session, parameters: &J) -> Result<J> {
     }
 
     // A file can hold anything: its numbers are put in range before they are used
-    let mut loaded = state.view.sanitized();
+    let mut warnings = Vec::new();
+    if !same_mesh {
+        warnings.push(if with_mesh {
+            "The original mesh could not be restored. The current mesh was kept."
+        } else {
+            "The current mesh was kept. Choose the mesh option to restore the saved scene."
+        });
+    }
+    let mut loaded = state.view.clone().sanitized();
+    if loaded != state.view {
+        warnings.push("Unsupported or out-of-range settings were adjusted.");
+    }
     loaded.scene = scene;
     crate::view3d_update::validate_parts(session, &loaded, COMMAND)?;
     loaded.target = session.camera.clamp_target(loaded.target);
+    if loaded.target != state.view.target {
+        warnings.push("The camera target was restricted to the current pan limit.");
+    }
     if !crate::view_cmds::ENVIRONMENTS.iter().any(|(id, _)| *id == loaded.environment) {
         loaded.environment = session.view3d.environment.clone();
+        warnings.push("The saved environment was unavailable. The current environment was kept.");
     }
 
     View3dStateFile::write(&loaded, session.custom_mesh_sha256(), std::io::sink()).map_err(failed)?;
     session.view3d = loaded;
-    Ok(view(session))
+    let mut restored = view(session);
+    if !warnings.is_empty() {
+        restored["warnings"] = json!(warnings);
+    }
+    Ok(restored)
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -39,6 +39,11 @@ fn resolve_seed(mode: ParameterInheritance, offset: i32, parent: u32) -> u32 {
     mode.resolve(0, None, parent).wrapping_add(offset as u32)
 }
 
+fn resolve_pixel_size(mode: ParameterInheritance, scale: [f32; 2], input: Option<ResolvedBaseParameters>, parent: [f32; 2]) -> [f32; 2] {
+    let inherited = mode.resolve([1.0; 2], input.map(|base| base.pixel_size), parent);
+    std::array::from_fn(|axis| (inherited[axis] * scale[axis]).clamp(-BaseParameters::MAX_PIXEL_SIZE, BaseParameters::MAX_PIXEL_SIZE))
+}
+
 impl ResolvedBaseParameters {
     pub(crate) fn graph(graph: &Graph, options: &crate::Options<'_>) -> Self {
         let parent = options.parent_base;
@@ -64,7 +69,7 @@ impl ResolvedBaseParameters {
             },
             tiling: graph.tiling_mode.resolve(graph.tiling, options.parent_tiling, options.parent_tiling.unwrap_or(graph.tiling)),
             pixel_ratio: graph.pixel_ratio_mode.resolve(graph.pixel_ratio, parent_ratio, parent_ratio.unwrap_or(1)),
-            pixel_size: parent.map_or([1.0; 2], |base| base.pixel_size),
+            pixel_size: resolve_pixel_size(graph.pixel_size_mode, graph.pixel_size, None, parent.map_or([1.0; 2], |base| base.pixel_size)),
         }
     }
 
@@ -131,7 +136,6 @@ impl ResolvedBaseParameters {
         let (size_base, underflow) = size_mode.resolve(([1; 2], [0; 2]), input.map(dimensions), dimensions(parent));
         let (size, size_underflow) = materialcraft_core::offset_dimensions(size_base, underflow, base.size);
 
-        let inherited_pixel_size = base.pixel_size_mode.resolve([1.0; 2], input.map(|base| base.pixel_size), parent.pixel_size);
         Self {
             size,
             parent_extent: size_mode.resolve(ParentExtent::default(), input.map(|base| base.parent_extent), parent.parent_extent).shifted(base.size),
@@ -145,7 +149,7 @@ impl ResolvedBaseParameters {
             format: BaseParameter::Format.inheritance(base).resolve(base.format, input.map(|base| base.format), parent.format),
             tiling: base.tiling_mode.resolve(base.tiling, input.map(|base| base.tiling), parent.tiling),
             pixel_ratio: base.pixel_ratio_mode.resolve(base.pixel_ratio, input.map(|base| base.pixel_ratio), parent.pixel_ratio),
-            pixel_size: std::array::from_fn(|axis| (inherited_pixel_size[axis] * base.pixel_size[axis]).clamp(-8192.0, 8192.0)),
+            pixel_size: resolve_pixel_size(base.pixel_size_mode, base.pixel_size, input, parent.pixel_size),
         }
     }
 

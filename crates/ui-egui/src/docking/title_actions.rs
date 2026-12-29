@@ -3,21 +3,23 @@
 use super::{Dock, Panel, Workspace, permissions, validate};
 pub(crate) use super::{panel_title_action::PanelTitleAction, panel_title_target::PanelTitleTarget};
 use crate::{MaterialCraftApp, graph::view_tabs};
-use craft_behavior::dock::{Action as LayoutAction, DockPlacement, DockSide, Target as Destination};
+use craft_behavior::dock::{Action as LayoutAction, DockPlacement, DockSide, Location, Target as Destination, tree_panels};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// Panel identity on both the dock and the detached window title.
 pub(crate) fn glyph(target: PanelTitleTarget) -> &'static str {
     match target.panel() {
-        Panel::Graph => "tree-structure",
-        Panel::Explorer => "tree-view",
-        Panel::Library => "squares-four-fill",
-        Panel::Properties => "wrench",
-        Panel::View3d => "cube-transparent",
-        Panel::View2d => "checkerboard-fill",
+        Panel::Graph => "mc-graph",
+        Panel::Explorer => "mc-tree",
+        Panel::Library => "mc-folder",
+        Panel::Properties => "mc-doc",
+        Panel::View3d => "mc-cube",
+        Panel::View2d => "mc-checker",
         Panel::Console => "code",
         Panel::History => "clock",
+        Panel::Histogram => "mc-histogram",
+        Panel::Information => "mc-info",
     }
 }
 
@@ -78,22 +80,34 @@ impl Dock {
         true
     }
 
+    fn redock_location(&self, panel: Panel) -> Location<Panel> {
+        let docked = self.workspace.layout().root.iter().flat_map(tree_panels).copied().collect::<Vec<_>>();
+        let saved = |id| self.workspace.floated().iter().chain(self.workspace.hidden()).find(|(p, _)| *p == id).map(|(_, place)| place.clone());
+        let mut next = saved(panel).or_else(|| super::default_workspace().layout().location(&panel).ok());
+
+        // Keep the split around its remaining members if the neighbour closed or floated too
+        // Follow missing neighbours' saved places at most once per panel in case of cycles
+        for _ in Panel::ALL {
+            let Some(mut place) = next.filter(|place| place.floating.is_none()) else { break };
+            let Some(anchor) = place.anchor else { break };
+            place.sibling.retain(|p| docked.contains(p));
+            if docked.contains(&anchor) {
+                return place;
+            }
+            if let Some(&other) = place.sibling.first() {
+                place.anchor = Some(other);
+                return place;
+            }
+            next = saved(anchor);
+        }
+
+        // Console and History initially have no dock location
+        Location::new(docked.first().copied(), DockPlacement::Split(DockSide::Bottom))
+    }
+
     fn toggle_floating(&mut self, panel: Panel, floating: bool) -> bool {
         let action = if floating {
-            let location = self
-                .workspace
-                .floated()
-                .iter()
-                .find(|(p, _)| *p == panel)
-                .map(|(_, place)| place.clone())
-                .or_else(|| super::default_workspace().layout().location(&panel).ok());
-            if let Some(location) = location {
-                LayoutAction::restore(panel, location)
-            } else {
-                // Console and History float initially and have no previous dock location
-                let Some(&anchor) = self.workspace.layout().panels().into_iter().find(|p| **p != panel) else { return false };
-                LayoutAction::move_beside(panel, anchor, DockPlacement::Split(DockSide::Bottom))
-            }
+            LayoutAction::restore(panel, self.redock_location(panel))
         } else {
             const DEFAULT_ORIGIN: egui::Pos2 = egui::pos2(120.0, 120.0);
             let rect = self
@@ -114,8 +128,21 @@ impl Dock {
     }
 }
 
+/// A last, empty graph tab can still host a title, but cannot provide a document to pin or detach.
+pub(super) fn available(app: &MaterialCraftApp, target: PanelTitleTarget, action: PanelTitleAction) -> bool {
+    use PanelTitleAction::{Pin, Undock};
+    match (target, action) {
+        (_, Pin) if is_pinned(app, target) => true,
+        (PanelTitleTarget::Graph(id), Pin | Undock) => view_tabs::has_graph(app, id),
+        (PanelTitleTarget::Properties | PanelTitleTarget::Panel(Panel::Properties), Pin) => crate::properties::PinnedProperties::capture(app).is_some(),
+        (PanelTitleTarget::Panel(Panel::View2d), Pin) => app.session.graph().is_ok(),
+        (PanelTitleTarget::Panel(panel), Pin) => panel == Panel::View3d,
+        _ => true,
+    }
+}
+
 pub(crate) fn invoke(app: &mut MaterialCraftApp, target: PanelTitleTarget, action: PanelTitleAction) -> bool {
-    if !is_open(app, target) {
+    if !is_open(app, target) || !available(app, target, action) {
         return false;
     }
 
@@ -179,6 +206,9 @@ pub(crate) fn invoke(app: &mut MaterialCraftApp, target: PanelTitleTarget, actio
                 return false;
             }
 
+            if let Some((_, key, true)) = super::image_panels(app).into_iter().find(|(tool, ..)| *tool == panel) {
+                app.run("view.2d", json!({key: false}));
+            }
             if let PanelTitleTarget::Graph(id) = target
                 && app.view_tabs.pinned(id)
             {
@@ -206,6 +236,8 @@ pub(crate) fn request(app: &mut MaterialCraftApp, params: &Value) -> Result<Valu
         Some("view2d") => PanelTitleTarget::Panel(Panel::View2d),
         Some("view3d") => PanelTitleTarget::Panel(Panel::View3d),
         Some("history") => PanelTitleTarget::Panel(Panel::History),
+        Some("histogram") => PanelTitleTarget::Panel(Panel::Histogram),
+        Some("information") => PanelTitleTarget::Panel(Panel::Information),
         Some("console") => PanelTitleTarget::Panel(Panel::Console),
         _ => return Err("unknown panel".into()),
     };
@@ -229,6 +261,23 @@ pub(crate) fn request(app: &mut MaterialCraftApp, params: &Value) -> Result<Valu
 mod tests {
     use super::*;
     use crate::UiState;
+
+    #[test]
+    fn redocking_still_works_after_the_neighbour_closes_or_floats() {
+        for action in [PanelTitleAction::Close, PanelTitleAction::Undock] {
+            let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+            let explorer = PanelTitleTarget::Panel(Panel::Explorer);
+            let library = PanelTitleTarget::Panel(Panel::Library);
+
+            assert!(invoke(&mut app, explorer, PanelTitleAction::Undock));
+            assert!(invoke(&mut app, library, action));
+            assert!(invoke(&mut app, explorer, PanelTitleAction::Undock));
+
+            assert!(is_open(&app, explorer) && !is_floating(&app, explorer));
+            assert_eq!(is_open(&app, library), matches!(action, PanelTitleAction::Undock));
+            assert_eq!(is_floating(&app, library), is_open(&app, library));
+        }
+    }
 
     #[test]
     fn pinned_graph_opens_survive_independent_floating_and_title_close() {

@@ -47,8 +47,6 @@ pub struct Prefs {
     pub wire_drop_opens_node_search: bool,
     /// Opening a material graph shows its outputs in the 3D view
     pub view_outputs_on_open: bool,
-    /// Windows ▸ Main toolbar
-    pub show_toolbar: bool,
     /// The quick-node, annotation and Dot Node buttons of the graph toolbar's second row (Node toolbar)
     pub show_node_toolbar: bool,
     /// The parent size group of the graph toolbar's second row (Parent toolbar)
@@ -68,6 +66,8 @@ pub struct Prefs {
     pub display_node_format: bool,
     /// Information ▸ Display timings: each node's last compute time under it
     pub display_timings: bool,
+    /// Information ▸ Display node badges: mark the sources shown in the 2D and 3D views
+    pub display_node_badges: bool,
     /// The app's own theme, mode and size choice over the app's defaults (`appearance::root_env`). A file without it
     /// loads the fresh-install choice, which follows the defaults; the old `brightness` value is the migration's.
     pub appearance: AppearanceChoice,
@@ -114,7 +114,6 @@ impl Default for Prefs {
             edit_linked_graphs: true,
             wire_drop_opens_node_search: true,
             view_outputs_on_open: true,
-            show_toolbar: true,
             show_node_toolbar: true,
             show_parent_toolbar: true,
             show_thumbs_toolbar: false,
@@ -125,6 +124,7 @@ impl Default for Prefs {
             display_connector_names: true,
             display_node_format: true,
             display_timings: false,
+            display_node_badges: true,
             appearance: AppearanceChoice::new(None, None, None),
             accent: crate::theme::Accent::default(),
         }
@@ -147,10 +147,12 @@ mod tests {
         assert_eq!(old.library_cache, LibraryCachePrefs::default());
         assert_eq!(old.cook_resources, CookResources::default());
         assert_eq!((old.recent_limit, old.autosave_versions, old.invert_zoom), (10, 6, false));
-        assert!(!old.tab_opens_node_search && old.edit_linked_graphs && old.wire_drop_opens_node_search && old.view_outputs_on_open && old.show_toolbar);
+        assert!(!old.tab_opens_node_search && old.edit_linked_graphs && old.wire_drop_opens_node_search && old.view_outputs_on_open);
+        let legacy: Prefs = serde_json::from_value(serde_json::json!({"uiScale": 1.25, "showToolbar": true})).unwrap();
+        assert_eq!(legacy, old, "the retired main toolbar setting leaves the rest of the preferences intact");
         assert_eq!(old.appearance, Prefs::default().appearance);
 
-        let (theme, mode) = crate::appearance::brightness_choices()[3].clone();
+        let (theme, mode) = crate::theme::Brightness::Light.choice();
         let appearance = AppearanceChoice::new(Some(theme), Some(mode), Some(craft_theme::Size::Comfortable));
         assert_ne!(appearance, old.appearance);
         let p = Prefs {
@@ -171,6 +173,17 @@ mod tests {
         assert_eq!((v["recentLimit"].clone(), v["invertZoom"].clone()), (serde_json::json!(4), serde_json::json!(true)));
         assert!(v.get("appearance").is_some(), "the theme choice is saved under `appearance`");
         assert_eq!(serde_json::from_value::<Prefs>(v).unwrap(), p);
+    }
+
+    #[test]
+    fn a_retired_light_theme_loads_and_saves_as_light() {
+        let (theme, mode) = crate::theme::Brightness::Light.choice();
+        let old = craft_theme::ThemeId::parse("craft.pro-light-gray").unwrap();
+        let saved = AppearanceChoice::new(Some(craft_theme::ThemePair::same(old)), Some(mode), Some(craft_theme::Size::Comfortable));
+        let loaded: AppearanceChoice = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        let expected = AppearanceChoice { theme: Some(theme), ..saved };
+        assert_eq!(loaded, expected);
+        assert_eq!(serde_json::to_value(loaded).unwrap(), serde_json::to_value(expected).unwrap());
     }
 
     #[test]

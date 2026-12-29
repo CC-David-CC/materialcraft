@@ -2,11 +2,10 @@
 
 use craft_behavior::IconId;
 use craft_ui::{
-    bars::{Bar, BarKind},
     buttons::{IconButton, PopupMark},
-    contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger},
+    contract::{Gap, PopupKind, Props as _, Show as _, ShowContainer as _},
     layout_components::Stack,
-    menu::{Menu, MenuItem},
+    menu::MenuItem,
     primitives::IconSpec,
 };
 use egui::Ui;
@@ -16,6 +15,7 @@ mod context_menu;
 mod explorer_state;
 mod explorer_target;
 mod explorer_tree;
+mod graph_warnings;
 mod read_only_package;
 pub(crate) use actions::is_package_file;
 pub(crate) use context_menu::target as row_target;
@@ -67,6 +67,7 @@ pub(crate) fn unavailable_reason(app: &MaterialCraftApp, ctx: &egui::Context, ta
 
 /// Inspects the graph in the Properties panel.
 fn inspect_graph(app: &mut MaterialCraftApp, target: materialcraft_engine::GraphTarget) {
+    crate::view3d::uninspect(app);
     app.begin_inspection();
     app.inspected_graph = Some(target);
     app.ui.dock.reveal(crate::docking::Panel::Properties);
@@ -74,8 +75,17 @@ fn inspect_graph(app: &mut MaterialCraftApp, target: materialcraft_engine::Graph
 
 /// Inspects the folder in the Properties panel.
 fn inspect_folder(app: &mut MaterialCraftApp, target: (u64, String)) {
+    crate::view3d::uninspect(app);
     app.begin_inspection();
     app.inspected_folder = Some(target);
+    app.ui.dock.reveal(crate::docking::Panel::Properties);
+}
+
+/// Picking a resource keeps the current graph, preview and active package intact.
+fn inspect_resource(app: &mut MaterialCraftApp, target: (u64, String)) {
+    crate::view3d::uninspect(app);
+    app.begin_inspection();
+    app.inspected_resource = Some(target);
     app.ui.dock.reveal(crate::docking::Panel::Properties);
 }
 
@@ -146,7 +156,7 @@ pub(crate) fn select(app: &mut MaterialCraftApp, target: ExplorerTarget) {
         ExplorerTarget::Node { document, graph, node } => {
             pick_node(app, *document, *graph, *node);
         }
-        _ => {}
+        ExplorerTarget::Resource { document, name } => inspect_resource(app, (*document, name.clone())),
     }
     app.ui.explorer.selected = Some(target);
 }
@@ -213,20 +223,6 @@ pub(crate) fn fired(app: &mut MaterialCraftApp, ctx: &egui::Context, target: Exp
     if let Err(error) = invoke(app, ctx, target, command) {
         log::warn!("{error}");
     }
-}
-
-/// A button of a bar whose function MaterialCraft does not have yet: shown as the reference lays it out, never enabled,
-/// and its tooltip says so.
-fn unavailable(ui: &mut Ui, icon: &'static str, name: &'static str, menu: bool) {
-    let name = tr(name);
-    let tip = format!("{name}\n{}", tr("Not available yet"));
-    let button = IconButton::new(IconSpec::svg(IconId::new(icon))).label(name).tooltip(tip).enabled(false);
-
-    if menu {
-        button.popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui)
-    } else {
-        button.show(ui)
-    };
 }
 
 /// Only an inactive selection needs a package target to activate before saving.
@@ -314,11 +310,25 @@ pub(crate) fn package_shortcut(id: &str) -> Option<&'static str> {
     }
 }
 
-/// Target the highlighted row's package, including an inactive one. Close and reload keep the unsaved guard.
+/// Close a selected graph's tab without activating its package. The last view of the active graph
+/// retains the normal guarded package close when it is the only tab.
 pub(crate) fn run_package_shortcut(app: &mut MaterialCraftApp, action: &str) {
-    let document = app.ui.explorer.selected.as_ref().map_or(app.session.document_id, ExplorerTarget::document);
+    let selected = app.ui.explorer.selected.as_ref();
+    let document = selected.map_or(app.session.document_id, ExplorerTarget::document);
     if app.session.package(document).is_err() {
         return;
+    }
+
+    if action == "package.close"
+        && let Some(ExplorerTarget::Graph { index, .. }) = selected
+    {
+        let target = materialcraft_engine::GraphTarget { document, graph: *index };
+        if crate::graph::view_tabs::multiple(app) && crate::graph::view_tabs::has_target(app, target) {
+            if app.run("graph.tab.close", json!({"document":document, "graph":index})).is_some() {
+                app.toast_only(tr("Graph tab closed").to_owned(), false);
+            }
+            return;
+        }
     }
 
     if action == "file.reload" && !app.session.open_packages().iter().any(|(id, _, path, _)| *id == document && path.is_some()) {
@@ -329,47 +339,32 @@ pub(crate) fn run_package_shortcut(app: &mut MaterialCraftApp, action: &str) {
     actions::invoke(app, ExplorerTarget::Package { document }, action);
 }
 
-/// The toolbar under the header, left to right: Save, the Export menu, Republish and Remove unused nodes. Save and the
-/// export rows fire the registered commands the menus run.
+/// Save the highlighted package and offer the working export commands.
 fn toolbar(app: &MaterialCraftApp, ui: &mut Ui) {
     let has_package = app.session.has_package();
 
-    Bar::new(tr("Explorer tools"), BarKind::Tool).compact().show(ui, |ui, _| {
+    crate::toolbar::section(ui, "Explorer tools").show(ui, |ui, _| {
         let (document, save) = inactive_package_save(app).unwrap_or_else(|| (app.session.document_id, craft_keymap::CommandRef::new("file.save")));
         let saveable = has_package && !bundled(app, ui.ctx(), document);
 
         IconButton::command(IconSpec::svg(IconId::new("save")), save).tooltip(tr("Save selected element")).enabled(saveable).show(ui);
         export_menu(ui, has_package);
-        unavailable(ui, "refresh", "Republish .sbsar file", false);
-        unavailable(ui, "brush_cleaning", "Remove unused nodes", true);
-    });
-}
-
-/// The strip under the tree: Dependencies and Information.
-fn strip(ui: &mut Ui) {
-    Bar::new(tr("Explorer information"), BarKind::Options).compact().show(ui, |ui, _| {
-        unavailable(ui, "network", "Dependencies", false);
-        unavailable(ui, "info", "Information", false);
     });
 }
 
 /// The Export button and its menu of the ways to export the open package's material.
 fn export_menu(ui: &mut Ui, has_package: bool) {
     let name = tr("Export menu");
-    let opener = IconButton::new(IconSpec::svg(IconId::new("export")))
-        .label(name)
-        .tooltip(name)
-        .popup(PopupKind::Menu)
-        .popup_mark(PopupMark::Menu)
-        .enabled(has_package)
-        .show(ui);
+    let export = IconButton::new(IconSpec::svg(IconId::new("export"))).label(name).tooltip(name).enabled(has_package);
+    let button = if has_package { crate::toolbar::menu_tool(ui, export) } else { export.popup(PopupKind::Menu).popup_mark(PopupMark::Menu) };
+    let opener = button.show(ui);
 
     // Measurement must preserve the open menu and its shortcuts
     if !craft_ui::runtime::measure::effect(ui.ctx(), "Explorer export menu") {
         return;
     }
 
-    Menu::new(name).opened_by(&opener.response, Trigger::Press).show(ui, |ui, _| {
+    crate::toolbar::dropdown::show(ui, name, &opener.response, |ui| {
         for command in EXPORT_COMMANDS {
             MenuItem::command(command).show(ui);
         }
@@ -382,10 +377,14 @@ const EXPORT_COMMANDS: [&str; 3] = ["ui.export", "file.exportMaterial", "file.se
 /// Draw open packages and dispatch selection, resource and context-menu actions.
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let mut output = None;
-    Stack::new().fill().show(ui, |ui, _| {
+    Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
         toolbar(app, ui);
-        output = crate::docking::list_body().command_scope(crate::commands::EXPLORER_SCOPE).show(ui, |ui, _| explorer_tree::show(app, ui)).inner;
-        strip(ui);
+        crate::toolbar::content_divider(ui, ui.available_rect_before_wrap());
+        output = Stack::new()
+            .fill()
+            .command_scope(crate::commands::EXPLORER_SCOPE)
+            .show(ui, |ui, _| crate::docking::list_body(ui, |ui| explorer_tree::show(app, ui)))
+            .inner;
     });
 
     let Some(output) = output else { return };
@@ -395,6 +394,9 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
     if let Some(target) = output.inspected_folder {
         inspect_folder(app, target);
+    }
+    if let Some(target) = output.inspected_resource {
+        inspect_resource(app, target);
     }
     if let Some(document) = output.inspected_package {
         inspect_package(app, document);
@@ -460,6 +462,52 @@ mod tests {
             .unwrap_or_else(|| panic!("no menu row named {label}"))
     }
 
+    #[test]
+    fn picking_the_same_graph_or_folder_replaces_a_camera_inspection() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+        let target = materialcraft_engine::GraphTarget::active(&app.session);
+        super::inspect_graph(&mut app, target);
+        crate::view3d::inspect(&mut app, crate::view3d::Subject::Camera);
+        super::inspect_graph(&mut app, target);
+        assert!(crate::view3d::inspected(&app).is_none());
+        assert_eq!(app.inspected_graph, Some(target));
+        let folder = (target.document, "Materials".to_owned());
+        super::inspect_folder(&mut app, folder.clone());
+        crate::view3d::inspect(&mut app, crate::view3d::Subject::Camera);
+        super::inspect_folder(&mut app, folder.clone());
+        assert!(crate::view3d::inspected(&app).is_none());
+        assert_eq!(app.inspected_folder, Some(folder));
+    }
+
+    #[test]
+    fn explorer_selection_fills_the_entire_tree_row() {
+        fn full_row(shape: &egui::Shape, bounds: egui::Rect, accent: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| full_row(shape, bounds, accent)),
+                egui::Shape::PaintChunk(shapes) => shapes.iter().any(|part| full_row(&part.shape, bounds, accent)),
+                egui::Shape::Rect(r) => r.rect == bounds && r.fill == accent && r.corner_radius == egui::CornerRadius::ZERO,
+                _ => false,
+            }
+        }
+
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), UiState::default());
+        let graph = app.session.pkg.graphs[0].name.clone();
+        app.run("file.new", json!({"folder": "", "kind": "material", "name": "Second", "template": "empty"})).unwrap();
+        let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+            app
+        });
+        harness.run_steps(4);
+
+        harness.get(row(&graph)).click();
+        harness.run_steps(3);
+
+        let item = harness.get(row(&graph));
+        assert_eq!(item.accesskit_node().is_selected(), Some(true));
+        let accent = craft_ui::style::rgba_color(crate::appearance::graphite::ACCENT);
+        assert!(harness.output().shapes.iter().any(|part| full_row(&part.shape, item.rect(), accent)));
+    }
+
     /// A row of a graph's menu fires its command through the board with the right-clicked graph, not the open one, and
     /// its enabled state comes from the command states for that graph.
     #[test]
@@ -483,6 +531,59 @@ mod tests {
         let names: Vec<String> = harness.state().session.pkg.graphs.iter().map(|graph| graph.name.clone()).collect();
         assert!(!names.contains(&first), "the right-clicked graph is removed");
         assert!(names.contains(&open), "the open graph stays");
+    }
+
+    #[test]
+    fn explorer_ctrl_f4_closes_only_the_selected_graph_tab() {
+        use crate::graph::view_tabs;
+        use craft_host::target::Os;
+        use egui::{Key, Modifiers};
+
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+            craft_ui::testing::windows::set_os(&cc.egui_ctx, Os::Windows);
+            let mut app = MaterialCraftApp::for_platform(materialcraft_engine::new_session(), UiState::default(), Os::Windows);
+            app.run("graph.rename", json!({"name":"First"})).unwrap();
+            // First and Third share a graph index in different packages
+            for name in ["Second", "Third"] {
+                assert!(view_tabs::duplicate_current(&mut app));
+                app.run("file.new", json!({"name":name, "template":"empty", "newPackage":name == "Third"})).unwrap();
+            }
+            app
+        });
+        h.run_steps(6);
+        let document = h.state().session.document_id;
+        let first = By::new().role(Role::Tab).label("First - Graph");
+        let second = By::new().role(Role::Tab).label("Second - Graph");
+        let third = By::new().role(Role::Tab).label("Third - Graph");
+
+        h.get(row("First")).click();
+        h.run_steps(4);
+        assert!(h.ctx.memory(|memory| memory.has_focus(super::explorer_tree::list_id())));
+        assert_eq!(h.get(row("First")).accesskit_node().is_selected(), Some(true));
+        assert_eq!(h.get(first.clone()).accesskit_node().is_selected(), Some(false));
+        assert_eq!(h.get(third.clone()).accesskit_node().is_selected(), Some(true));
+
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::F4);
+        h.run_steps(4);
+
+        assert!(h.query(first).is_none());
+        assert_eq!(h.get(second.clone()).accesskit_node().is_selected(), Some(false));
+        assert_eq!(h.get(third.clone()).accesskit_node().is_selected(), Some(true));
+        assert_eq!(h.state().session.document_id, document);
+        assert!(h.state().unsaved.is_none());
+
+        h.get(row("Third")).click();
+        h.run_steps(4);
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::F4);
+        h.run_steps(4);
+
+        assert!(h.query(third).is_none());
+        assert_eq!(h.get(second).accesskit_node().is_selected(), Some(true));
+        assert!(h.state().unsaved.is_none());
+        let session = &h.state().session;
+        assert_eq!(session.package(document).unwrap().graph(0).unwrap().name, "Third");
+        assert_eq!(session.pkg.graphs.iter().map(|graph| graph.name.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
     }
 
     #[test]

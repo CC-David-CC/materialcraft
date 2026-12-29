@@ -13,7 +13,7 @@ pub(super) fn target(reference: &str) -> Option<String> {
     extension.eq_ignore_ascii_case("surface").then(|| format!("sbs://resources/{stem}.exr"))
 }
 
-pub(super) fn is_font(reference: &str) -> bool {
+pub(crate) fn is_font(reference: &str) -> bool {
     reference.rsplit_once('.').is_some_and(|(_, extension)| matches!(extension.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2"))
 }
 

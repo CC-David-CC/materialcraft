@@ -41,6 +41,8 @@ pub(super) fn read_document(
     // Load resources before resolving graph references
     let content = doc.content();
     let mut pkg = Package::new(&package_name);
+    pkg.description = child_value(doc.root(), "desc").unwrap_or_default().into();
+    pkg.metadata = super::port_metadata::read_entries(doc.root(), &reader.dependencies);
     pkg.format_version = doc.format_version().filter(|version| !version.trim().is_empty()).map(str::to_string);
     let mut graph_elements: Vec<(String, XmlNode)> = Vec::new();
     if let Some(content) = content {

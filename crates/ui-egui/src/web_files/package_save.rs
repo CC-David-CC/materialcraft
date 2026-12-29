@@ -1,11 +1,17 @@
 #[cfg(any(target_arch = "wasm32", test))]
+use craft_behavior::{ColumnWidth, Proposal};
+#[cfg(any(target_arch = "wasm32", test))]
 use craft_ui::choice::{Radio, RadioGroup};
 #[cfg(any(target_arch = "wasm32", test))]
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
 #[cfg(any(target_arch = "wasm32", test))]
-use craft_ui::layout_components::Stack;
+use craft_ui::form::{Field, FieldGroup};
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::layout_components::{Grid, Row, Stack};
 #[cfg(any(target_arch = "wasm32", test))]
 use craft_ui::patterns::form_dialogs::FormDialog;
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::runtime::env::Env;
 #[cfg(any(target_arch = "wasm32", test))]
 use craft_ui::text::TextField;
 
@@ -37,8 +43,8 @@ impl PackageSave {
             return;
         }
 
-        let archive = app.session.path.as_deref().is_some_and(materialcraft_engine::file_cmds::is_mcraft);
-        app.ui.windows.package_save = Some(Self { document: app.session.document_id, name: app.session.pkg.name.clone(), archive, copy, before_action: false });
+        app.ui.windows.package_save =
+            Some(Self { document: app.session.document_id, name: app.session.pkg.name.clone(), archive: true, copy, before_action: false });
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -69,12 +75,37 @@ impl PackageSave {
         let Some(request) = &app.ui.windows.package_save else { return };
 
         let mut form = SaveForm { name: request.name.clone(), archive: request.archive };
-        let shown = FormDialog::new(tr("Save package"), Bind::bound(&mut form)).ok_label(tr("Download")).show(ui, |ui, _, form| {
-            let _ = TextField::new(tr("Name"), Bind::bound(&mut form.name)).show(ui);
-            RadioGroup::new(tr("Format"), Bind::bound(&mut form.archive)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    Radio::new(false).label(tr("SBS XML Package (*.sbs)")).detail(tr("Downloads the SBS and resources together in a ZIP.")).show(ui);
-                    Radio::new(true).label(tr("MaterialCraft Project (*.mcraft)")).show(ui);
+        let dark = crate::appearance::is_graphite(&Env::of(ui));
+        let mut open = true;
+        let dialog = FormDialog::new(tr("Save package"), Bind::bound(&mut form))
+            .opened(Bind::bound(&mut open))
+            .shaped(|dialog| dialog.id_salt("save-package"))
+            .ok_label(tr("Download"))
+            .accent_ok(dark)
+            .opens_on_field(true);
+        let shown = dialog.show(ui, |ui, _, form| {
+            let group = FieldGroup::new(tr("Package"));
+            let group = if dark { group.labels(LabelScheme::Inspector) } else { group };
+            group.show(ui, |ui, _| {
+                Field::new(tr("Name")).show(ui, |ui, _| {
+                    if dark {
+                        // Align the input with the format text, leaving room for the radio mark.
+                        let mark = Radio::new(false).measure_in(ui, Proposal::Ideal).x;
+                        Grid::of_columns(vec![ColumnWidth::Fixed(mark), ColumnWidth::fill(1.0)]).fill_width().gap(Gap::Inline).show(ui, |ui, _| {
+                            Row::new().show(ui, |_, _| {});
+                            let _ = TextField::new(tr("Name"), Bind::bound(&mut form.name)).sizing(Sizing::FillWidth).show(ui);
+                        });
+                    } else {
+                        let _ = TextField::new(tr("Name"), Bind::bound(&mut form.name)).sizing(Sizing::FillWidth).show(ui);
+                    }
+                });
+                Field::new(tr("Format")).show(ui, |ui, _| {
+                    RadioGroup::new(tr("Format"), Bind::bound(&mut form.archive)).show(ui, |ui, _| {
+                        Stack::new().show(ui, |ui, _| {
+                            Radio::new(true).label(tr("MaterialCraft Project (*.mcraft)")).show(ui);
+                            Radio::new(false).label(tr("SBS XML Package (*.sbs)")).detail(tr("Downloads the SBS and resources together in a ZIP.")).show(ui);
+                        });
+                    });
                 });
             });
             true
@@ -125,6 +156,10 @@ impl PackageSave {
             // Release the held action if another dialog prevents the save
             Ok(_) if before_action && crate::native_dialogs::pending(app) => crate::unsaved::finish_save_dialog(app, false),
             Ok(bytes) => {
+                // A drag continued while the download waits needs its own undo entry.
+                if !copy {
+                    app.session.finish_edit();
+                }
                 let then = crate::native_dialogs::Then::DownloadPackage {
                     document: app.session.document_id,
                     copy,
@@ -138,8 +173,7 @@ impl PackageSave {
     }
 
     /// The download of `document` as `path` finished: unless it was a copy, the package now has that path, and no
-    /// unsaved changes unless it differs from `saved`, the package the bytes were made from (its resolved linked packages
-    /// aside). The package itself is compared, so edits to other packages meanwhile do not count and edits to this one, typed text included, do.
+    /// unsaved changes unless it differs from `saved`. The engine compares the document and its linked dependencies.
     pub(crate) fn downloaded(app: &mut MaterialCraftApp, document: u64, copy: bool, path: &str, saved: &materialcraft_engine::core::Package) {
         if let Some(warning) = materialcraft_engine::file_cmds::save_warning(saved, path) {
             app.session.warn(warning);
@@ -155,14 +189,7 @@ impl PackageSave {
             return;
         }
 
-        app.session.path = Some(path.to_string());
-
-        // Refreshing dependencies during a download does not edit this document
-        let mut now = app.session.pkg.clone();
-        now.dependencies.clone_from(&saved.dependencies);
-        if now == *saved {
-            app.session.modified = false;
-        }
+        app.session.record_download(path, saved);
     }
 }
 

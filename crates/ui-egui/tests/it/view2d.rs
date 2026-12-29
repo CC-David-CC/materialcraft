@@ -349,6 +349,13 @@ fn select_output_switches_between_the_graph_outputs() {
 
     assert_eq!(harness.state().session.view2d.node.map(|node| node.0), Some(outputs[1]));
     assert_eq!(view2d::title(harness.state()), "Roughness - 2D VIEW");
+
+    harness.state_mut().run("graph.node.port_settings", json!({"id": outputs[0], "visibleIf": "false"})).unwrap();
+    harness.state_mut().session.cook();
+    harness.run();
+    click(&mut harness, "Select output");
+    assert!(harness.query_by_label("Basecolor (basecolor)").is_none());
+    assert!(harness.query_by_label("Roughness (roughness)").is_some());
 }
 
 #[test]

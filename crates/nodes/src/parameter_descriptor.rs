@@ -63,7 +63,7 @@ impl ParameterDescriptor {
             {
                 return Some(Self {
                     id: input.id.clone(),
-                    label: input.label.clone(),
+                    label: materialcraft_core::exposed_label(input).into(),
                     default: graph.input_value(parameter).unwrap_or(&input.default).clone(),
                     min: input.min,
                     max: input.max,

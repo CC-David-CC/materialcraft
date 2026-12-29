@@ -2,15 +2,19 @@
 //! folders, and writes the file with `file.exportPsd`.
 
 use craft_behavior::{IconId, Selection, keyed};
-use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{Bind, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger, clicked};
+use craft_ui::buttons::IconButton;
+use craft_ui::contract::{Bind, Gap, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Shade, Spinner, Text};
+use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::list::{List, ListRow};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::menu::MenuItem;
+use craft_ui::patterns::form_dialogs::{BrowseLook, PathRow};
 use craft_ui::primitives::IconSpec;
-use craft_ui::text::TextField;
+use craft_ui::runtime::env::Env;
+use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::TypeRole;
 use egui::Ui;
 use materialcraft_engine::core::Node;
 use serde_json::{Value, json};
@@ -64,7 +68,7 @@ pub(crate) fn after_history(app: &mut MaterialCraftApp, command: &str, parameter
     }
 }
 
-/// The file the "..." button's save dialog picked.
+/// The file the Browse button's save dialog picked.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn picked_file(app: &mut MaterialCraftApp, path: String) {
     if let Some(panel) = &mut app.graph.psd_export {
@@ -80,16 +84,35 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
 
     let mut open = true;
-    let mut action = None;
-
     // The panel's export, or another, runs on a worker: Export waits for it
     #[cfg(not(target_arch = "wasm32"))]
     let busy = app.material_export.busy();
     #[cfg(target_arch = "wasm32")]
     let busy = false;
-    let _ = Dialog::new(tr("PSD EXPORTER")).id_salt("psd-export").modeless().resizable(true).opened(Bind::bound(&mut open)).show(ui, |ui, _| {
-        action = body(ui, &mut panel, busy);
-    });
+    // The list owns its scroll. The path, layer tools and Export stay in place as it grows.
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
+    let size = egui::vec2(tokens.size.dialog.wrap, 12.0 * (tokens.size.control.md + tokens.space.gap.row));
+    let ready = !busy && !cfg!(target_arch = "wasm32") && !panel.file.trim().is_empty() && layer_count(&panel.entries) > 0;
+    let button = FooterButton::new(tr("Export"), DialogRole::Accept).enabled(ready).stays_open(true);
+    let mut dialog = Dialog::new(tr("PSD exporter"))
+        .id_salt("psd-export")
+        .modeless()
+        .resizable(true)
+        .default_body_size(size)
+        .overlay(|overlay| overlay.body_scroll(false))
+        .opened(Bind::bound(&mut open))
+        .buttons([button])
+        .close_on_enter(false);
+    if busy {
+        dialog = dialog.footer(|ui, _| {
+            Spinner::new().show(ui);
+            Text::new(tr("Exporting...")).shade(Shade::Muted).show(ui);
+        });
+    }
+    let shown = dialog.show(ui, |ui, _| body(ui, &mut panel));
+    let action =
+        shown.inner.flatten().or_else(|| (shown.output.picked == Some(0) && ready && !panel.file.trim().is_empty()).then_some(PsdExportAction::Export));
     match action {
         Some(PsdExportAction::AddGroup) => {
             let name = format!("{} {}", tr("Group"), panel.entries.iter().filter(|entry| matches!(entry, PsdEntry::Group { .. })).count() + 1);
@@ -121,19 +144,17 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
 }
 
-/// The file row, the layer tools, the layer list and the Export button.
-fn body(ui: &mut Ui, panel: &mut PsdExporter, busy: bool) -> Option<PsdExportAction> {
+/// The file row, layer tools and layer list above the dialog footer.
+fn body(ui: &mut Ui, panel: &mut PsdExporter) -> Option<PsdExportAction> {
     let mut action = None;
-    Row::new().show(ui, |ui, _| {
-        Text::new(tr("File:")).shade(Shade::Muted).show(ui);
-        let _ = TextField::new(tr("File"), Bind::bound(&mut panel.file)).show(ui);
-        if clicked(&Button::new("...").show(ui)) {
+    Field::new(tr("File")).show(ui, |ui, _| {
+        if PathRow::new(tr("File"), Bind::bound(&mut panel.file)).browse_look(BrowseLook::Icon).show(ui).browse {
             action = Some(PsdExportAction::Browse);
         }
     });
 
-    Row::new().show(ui, |ui, _| {
-        Text::new(tr("Layers")).shade(Shade::Muted).show(ui);
+    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+        Text::new(tr("Layers")).role(TypeRole::BodyStrong).show(ui);
         let group = tr("Add group");
         if IconButton::new(IconSpec::svg(IconId::new("folder"))).label(group).tooltip(group).show(ui).clicked() {
             action = Some(PsdExportAction::AddGroup);
@@ -141,16 +162,14 @@ fn body(ui: &mut Ui, panel: &mut PsdExporter, busy: bool) -> Option<PsdExportAct
 
         let add = tr("Add layer");
         let button = IconButton::new(IconSpec::svg(IconId::new("plus"))).label(add).tooltip(add).popup(PopupKind::Menu).show(ui);
-        Menu::new(add).opened_by(&button.response, Trigger::Press).show(ui, |ui, _| {
-            // Which image a layer added alone takes is not known yet
-            let _ = MenuItem::new(format!("{} ({})", tr("Add layer"), tr("Not available yet"))).enabled(false).show(ui);
+        crate::toolbar::dropdown::show(ui, add, &button.response, |ui| {
             if MenuItem::new(tr("Add layers from graph selection")).show(ui).ran {
                 action = Some(PsdExportAction::AddSelection);
             }
         });
         let remove = tr("Remove");
         let button = IconButton::new(IconSpec::svg(IconId::new("trash"))).label(remove).tooltip(remove).popup(PopupKind::Menu).show(ui);
-        Menu::new(remove).opened_by(&button.response, Trigger::Press).show(ui, |ui, _| {
+        crate::toolbar::dropdown::show(ui, remove, &button.response, |ui| {
             if MenuItem::new(tr("Remove selection")).enabled(!panel.selected.items.is_empty()).show(ui).ran {
                 action = Some(PsdExportAction::RemoveSelection);
             }
@@ -167,24 +186,12 @@ fn body(ui: &mut Ui, panel: &mut PsdExporter, busy: bool) -> Option<PsdExportAct
         .select(SelectMode::Single)
         .keyboard_lead(Bind::given(panel.selected.lead))
         .selection(Bind::bound(&mut panel.selected))
-        .natural_height(true)
         .show_items(ui, &source, &mut |_, item| {
             let (_, name, depth, group) = rows[item.at];
             let row = ListRow::new(name.to_owned()).depth(depth);
             if group { row.icon(IconSpec::svg(IconId::new("folder"))) } else { row }
         });
 
-    let ready = !busy && !cfg!(target_arch = "wasm32") && !panel.file.trim().is_empty() && layer_count(&panel.entries) > 0;
-    Row::new().show(ui, |ui, _| {
-        if clicked(&Button::new(tr("Export")).enabled(ready).show(ui)) {
-            action = Some(PsdExportAction::Export);
-        }
-
-        if busy {
-            Spinner::new().show(ui);
-            Text::new(tr("Exporting...")).shade(Shade::Muted).show(ui);
-        }
-    });
     action
 }
 
@@ -375,10 +382,14 @@ mod tests {
         harness.get(By::new().role(Role::TreeItem).label("First layer")).click();
         harness.run_steps(3);
         assert_eq!(harness.get(By::new().role(Role::TreeItem).label("First layer")).accesskit_node().is_selected(), Some(true));
+        let footer = harness.get(By::new().role(Role::Button).label("Export")).rect();
 
         harness.get(By::new().role(Role::Button).label("Add group")).click();
         harness.run_steps(3);
 
+        let layers = harness.get(By::new().role(Role::List).label("Layers")).rect();
+        assert!(layers.bottom() <= footer.top(), "the list should leave room for the footer");
+        assert_eq!(harness.get(By::new().role(Role::Button).label("Export")).rect(), footer, "adding a row moved Export");
         assert_eq!(harness.get(By::new().role(Role::TreeItem).label("Group 1")).accesskit_node().is_selected(), Some(true));
         harness.get(By::new().role(Role::Button).label("Remove")).click();
         harness.run_steps(3);

@@ -109,8 +109,7 @@ fn open_blocker(app: &MaterialCraftApp) -> Option<Blocker> {
         || windows.new_graph
         || windows.export
         || windows.preferences
-        || windows.about
-        || windows.plugin_manager)
+        || windows.about)
         .then_some(Blocker::Dialog)
 }
 

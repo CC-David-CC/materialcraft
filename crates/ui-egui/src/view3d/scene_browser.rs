@@ -47,16 +47,23 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
                 match key {
                     SceneItem::Camera => super::inspect(app, Subject::Camera),
                     SceneItem::Environment => super::inspect(app, Subject::Environment),
-                    SceneItem::Light(_) => super::inspect(app, Subject::Lights),
+                    SceneItem::Light(index) => super::inspect(app, Subject::Point(index)),
+                    SceneItem::Ambient => super::inspect(app, Subject::Ambient),
                     SceneItem::Mesh => {
                         super::navigation::select_mesh(app);
                         super::inspect(app, Subject::Mesh);
                     }
-                    SceneItem::Material(index) | SceneItem::Input(index, _) => {
+                    SceneItem::Input(index, id) => {
+                        app.view3d.material_index = index;
+                        super::inspect(app, Subject::MaterialInput(id));
+                    }
+                    SceneItem::Material(index) => {
                         app.view3d.material_index = index;
                         super::inspect(app, Subject::Material);
                     }
-                    SceneItem::Root | SceneItem::Object | SceneItem::Materials => {}
+                    SceneItem::Root => super::inspect(app, Subject::Scene),
+                    SceneItem::Object => super::inspect(app, Subject::Mesh),
+                    SceneItem::Materials => super::inspect(app, Subject::Material),
                 }
             }
             _ => {}

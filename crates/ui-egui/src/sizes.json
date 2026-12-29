@@ -1,5 +1,57 @@
 {
   "all": {
-    "size.thumb.lg": 68.0
+    "size.dock.column": 290,
+    "size.pane.gap": 2,
+    "size.handle.md": 16,
+    "size.thumb.lg": 68.0,
+    "radius.window": 8,
+    "radius.surface": 8,
+    "radius.button": 4,
+    "radius.control": 4,
+    "radius.panel": 6,
+    "space.gap.tight": 4,
+    "space.pad.control": 6
+  },
+  "compact": {
+    "size.panel_header": 32,
+    "size.bar.title": 34,
+    "size.bar.options": 34,
+    "size.control.sm": 22,
+    "size.control.md": 22,
+    "size.button": 24,
+    "size.row.menu": 24,
+    "size.row.item": 24,
+    "size.row.tree": 30,
+    "size.length.number.sm": 65,
+    "size.length.number.md": 65,
+    "size.groove": 2.8,
+    "size.icon.sm": 15,
+    "size.icon.md": 15,
+    "size.icon.glyph_sm": 15,
+    "size.icon.glyph_md": 12.8,
+    "size.icon.lg": 16,
+    "typography.caption.size": 12,
+    "typography.caption.line_height": 16,
+    "typography.label.size": 12,
+    "typography.label.line_height": 16,
+    "typography.body.size": 12,
+    "typography.body.line_height": 16,
+    "typography.body_strong.size": 12,
+    "typography.body_strong.line_height": 16,
+    "typography.body_large.size": 12,
+    "typography.body_large.line_height": 16,
+    "typography.title.size": 12,
+    "typography.title.line_height": 16,
+    "typography.heading.size": 12,
+    "typography.heading.line_height": 16,
+    "typography.mono.size": 12,
+    "typography.mono.line_height": 16,
+    "typography.display.size": 16,
+    "typography.display.line_height": 20
+  },
+  "comfortable": {
+    "size.panel_header": 34,
+    "size.icon.glyph_md": 18,
+    "size.icon.lg": 18
   }
 }

@@ -31,10 +31,22 @@ mod menus;
 mod navigation;
 mod output;
 mod pinned_material;
+
+/// Keep editing in unscaled UV units while showing the model and values used by the renderer.
+pub(crate) fn material_view(app: &crate::MaterialCraftApp) -> std::borrow::Cow<'_, materialcraft_engine::View3d> {
+    let mut view = std::borrow::Cow::Borrowed(&app.session.view3d);
+    if view.follow_graph_model
+        && let Some(shader) = pinned_material::preview_model(app)
+    {
+        view.to_mut().shader = shader;
+    }
+    pinned_material::apply_scalars(app, &mut view);
+    view
+}
 pub(crate) use output::displayed_mesh;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use output::{MeshExport, RenderExport, displayed_layers, poll_render};
-pub(crate) use pinned_material::{cook_graphs, is_pinned, refresh_pin, toggle_pin};
+pub(crate) use pinned_material::{active_material_nodes, cook_graphs, cook_previews, is_pinned, refresh_pin, toggle_pin};
 mod overlay;
 mod overlay_line;
 mod overlay_mark;
@@ -55,7 +67,7 @@ mod view3d_state;
 mod viewport_job;
 
 use craft_behavior::GesturePhase;
-use craft_ui::canvas::{Canvas, NavigationOptions, PasteboardColor, ToolHost, tool_pass};
+use craft_ui::canvas::{Canvas, NavigationOptions, ToolHost, tool_pass};
 use craft_ui::contract::{Gap, LeastWidth, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::layout_components::{Row, Stack};
@@ -135,6 +147,9 @@ fn for_material(index: usize, mut params: serde_json::Value) -> serde_json::Valu
 /// Show a part of the 3D view in the Properties panel, until something else is selected
 pub(crate) fn inspect(app: &mut MaterialCraftApp, subject: Subject) {
     crate::properties::clear_breadcrumb(app);
+    if let Subject::Point(index) = subject {
+        app.view3d.browser.selected = Some(scene_item::SceneItem::Light(index));
+    }
     app.view3d.inspected = Some((subject, crate::properties::panel_context(app)));
     app.ui.dock.focus(crate::docking::Panel::Properties);
 }
@@ -172,13 +187,14 @@ fn save_default(app: &mut MaterialCraftApp) {
     }
 }
 
-/// The view: its menus, the tool strip and the scene browser beside the picture, and the display bar under them.
+/// The view with menus, movable tools and display bars, and the scene browser beside the picture.
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let _ = Stack::new().gap(Gap::None).sizing(Sizing::Fill).show(ui, |ui, _| {
         menus::show(app, ui);
 
-        let side = Env::of(ui).tokens.size.control.md;
-        let bars = [(Toolbar::Display, display_bar::floating_width(side)), (Toolbar::Tools, tool_strip::floating_width(side))];
+        let env = Env::of(ui);
+        let side = env.tokens.size.control.sm;
+        let bars = [(Toolbar::Display, display_bar::floating_width(side)), (Toolbar::Tools, tool_strip::floating_width(side + env.tokens.space.gap.tight))];
         viewport_toolbar::show(
             app,
             ui,
@@ -223,7 +239,7 @@ fn picture_with_graph_drop(app: &mut MaterialCraftApp, ui: &mut Ui, accepting_en
     let _ = Stack::new().sizing(Sizing::Fill).command_scope(VIEW3D_SCOPE).show(ui, |ui, _| {
         let slot = DropAction::new(|_: &GraphDragPayload| true).sizing(Sizing::Fill).show(ui, |ui, _| {
             let accepting = DropAction::<GraphDragPayload>::accepting(ui);
-            let canvas = Canvas::new(tr("3D view")).pasteboard(PasteboardColor::DarkGray).navigation(navigation).show(ui, |ui, body| {
+            let canvas = Canvas::new(tr("3D view")).pasteboard(crate::data_colors::pasteboard(ui)).navigation(navigation).show(ui, |ui, body| {
                 // Only the drawing pass has a tool host
                 let Some(pass) = tool_pass(&body.env) else { return };
                 let ctx = ui.ctx().clone();
@@ -235,11 +251,12 @@ fn picture_with_graph_drop(app: &mut MaterialCraftApp, ui: &mut Ui, accepting_en
                 let reply = ToolHost::new().run(ui, &pass, &mut tool);
                 let wheeled = tool.wheeled;
                 let moving = wheeled || reply.gesture.is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update));
+                let env = Env::of(ui);
+                app.view3d.studio_background = crate::appearance::is_graphite(&env).then_some(env.tokens.color.surface.canvas);
                 frame::render(app, &ctx, rect, moving, wheeled);
 
-                let env = Env::of(ui);
                 let style_cx = StyleCx::of_env(&ctx, &env);
-                let ink = style_cx.token_group::<ViewportInk>();
+                let ink = ViewportInk::of(&style_cx);
                 let typography = &style_cx.tokens.tokens().typography;
                 let (caption, body_style) = (typography.get(TypeRole::Caption), typography.get(TypeRole::Body));
 

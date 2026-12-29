@@ -12,16 +12,12 @@ pub(crate) fn fields(
     source: Option<u64>,
     peers: impl Iterator<Item = (u64, String)>,
 ) -> (EditEvents<String>, EditEvents<Option<u64>>) {
-    super::caption::caption(ui, tr("Name"), false);
+    super::caption::variable(ui, tr("Name"), false);
     let name = TextField::new(tr("Name"), Bind::given(portal.map(|p| p.name.clone()).unwrap_or_default())).sizing(Sizing::FillWidth).show(ui).events;
     let mut choices = vec![Entry::new(None, tr("None"))];
     choices.extend(peers.filter(|(_, name)| !name.is_empty()).map(|(id, name)| Entry::new(Some(id), name)));
     let selected = source.filter(|_| portal.is_some_and(|p| p.linked));
-    super::caption::caption(ui, tr("Input portal"), false);
-    let link = Select::new(tr("Input portal"), Bind::given(selected), &choices)
-        .sizing(Sizing::FillWidth)
-        .enabled(choices.len() > 1 || selected.is_some())
-        .show(ui)
-        .events;
+    super::caption::variable(ui, tr("Input portal"), false);
+    let link = super::picker(ui, || Select::new(tr("Input portal"), Bind::given(selected), &choices).enabled(choices.len() > 1 || selected.is_some()));
     (name, link)
 }

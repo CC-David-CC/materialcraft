@@ -1,9 +1,10 @@
-//! The face of a Small or Tiny library tile: the picture or icon at the start of the cell with the name beside it, as
-//! the reference lays those views out in columns, and a thin stripe in the entry's colour along the start edge.
+//! Resource tiles in the Library, including compact rows with a name beside the picture.
 
 use craft_behavior::IconId;
-use craft_ui::primitives::{ContentPainterCx, IconSpec, PaintShape, TextRun, Wrap};
-use craft_ui::style::{DataColor, TypeRole};
+use craft_theme::Mix as _;
+use craft_ui::primitives::{CachedTexture, Checker, ContentPainterCx, IconSpec, PaintShape, TextRun, Wrap, fit_rect};
+use craft_ui::style::{DataColor, TypeRole, rgba_color};
+use egui::emath::GuiRounding as _;
 use egui::{CornerRadius, Rect, pos2, vec2};
 
 /// The width of the stripe along a cell's start edge.
@@ -24,24 +25,40 @@ pub(super) struct LibraryTileFace {
     pub(super) name: String,
     /// The lines the name may take before it is cut: two in Small, one in Tiny.
     pub(super) lines: u8,
-    /// The colour of the stripe.
-    pub(super) hue: DataColor,
+    /// Category stripe in themes that use one.
+    pub(super) hue: Option<DataColor>,
     /// The glyph shown when the entry has no picture.
     pub(super) icon: IconId,
+    pub(super) dimmed: bool,
+    pub(super) selection: f32,
 }
 
-/// Paints `face` in `rect`: the stripe, the picture `picture` paints (or the icon) in a square as tall as the cell, and
-/// the name centred down the rest.
+/// Paint the thumbnail or icon in a square and centre the name in the remaining room.
 pub(super) fn paint(cx: &ContentPainterCx, rect: Rect, face: &LibraryTileFace, picture: Option<super::ThumbPainter>) {
     let side = rect.height();
-    let stripe = Rect::from_min_size(rect.min, vec2(STRIPE, side));
-    let inset = if face.lines > 1 { INSET } else { 0.0 };
-    let square = Rect::from_min_size(pos2(stripe.right() + GAP, rect.top() + inset), vec2(side - 2.0 * inset, side - 2.0 * inset));
+    let start = if let Some(hue) = face.hue {
+        let stripe = Rect::from_min_size(rect.min, vec2(STRIPE, side));
+        cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(stripe, CornerRadius::ZERO), hue));
+        stripe.right()
+    } else {
+        rect.left()
+    };
+    let inset = if face.lines > 1 {
+        INSET
+    } else if face.hue.is_none() {
+        ((side - super::TINY_PICTURE_POINTS) * 0.5).max(0.0)
+    } else {
+        0.0
+    };
+    let square = Rect::from_min_size(pos2(start + GAP, rect.top() + inset), vec2(side - 2.0 * inset, side - 2.0 * inset));
 
-    cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(stripe, CornerRadius::ZERO), face.hue));
     match picture {
         Some(paint) => paint(cx, square),
+        None if face.hue.is_none() => glyph(cx, square, face.icon.clone()),
         None => cx.with_draw(|draw| draw.icon(square.shrink(side * GLYPH_MARGIN_FRACTION), &IconSpec::svg(face.icon.clone()))),
+    }
+    if face.hue.is_none() && face.dimmed {
+        dim_picture(cx, square);
     }
 
     let room = Rect::from_min_max(pos2(square.right() + GAP, rect.top()), rect.max);
@@ -51,9 +68,52 @@ pub(super) fn paint(cx: &ContentPainterCx, rect: Rect, face: &LibraryTileFace, p
 
     let wrap = if face.lines > 1 { Wrap::Clamp(face.lines) } else { Wrap::Elide };
     let run = TextRun::new(face.name.as_str()).role(TypeRole::Label).wrap(wrap);
+    let run = if face.hue.is_none() {
+        let style = cx.style_cx();
+        let text = &style.tokens.color.text;
+        run.color(style.color(text.normal).mix(style.color(text.on_selected), face.selection))
+    } else {
+        run
+    };
     cx.with_draw(|draw| {
         let layout = draw.layout(&run, room.width());
         let top = room.center().y - layout.size().y / 2.0;
         draw.galley(pos2(room.left(), top), &layout);
     });
+}
+
+const TILE_RADIUS: u8 = 7;
+
+/// Preserve the aspect, transparency and source UVs for packed or stand-in pictures.
+fn picture(cx: &ContentPainterCx, rect: Rect, texture: CachedTexture) {
+    let target = fit_rect(rect, texture.size_vec2()).round_to_pixels(cx.painter.pixels_per_point());
+    cx.checker_with(&Checker::new(), target, CornerRadius::same(TILE_RADIUS));
+    cx.picture(texture.id, target, texture.uv(), f32::from(TILE_RADIUS));
+}
+
+/// All fallback icons use one background. A cooked preview keeps its own colors.
+pub(super) fn glyph(cx: &ContentPainterCx, rect: Rect, icon: IconId) {
+    let side = cx.style_cx().tokens.size.control.sm.min(rect.size().min_elem() * (1.0 - 2.0 * GLYPH_MARGIN_FRACTION));
+    cx.painter.rect_filled(rect, CornerRadius::same(TILE_RADIUS), rgba_color(cx.style_cx().tokens.color.surface.raised));
+    let glyph = Rect::from_center_size(rect.center(), egui::Vec2::splat(side));
+    cx.with_draw(|draw| draw.icon(glyph, &IconSpec::svg(icon)));
+}
+
+/// Match the kit's dimmed thumbnail, keeping the name, hover fill and border outside the veil.
+pub(super) fn dim_picture(cx: &ContentPainterCx, rect: Rect) {
+    const VEIL: f32 = 0.45;
+    let scrim = cx.style_cx().tokens.color.surface.scrim.faded(VEIL);
+    cx.painter.rect_filled(rect, CornerRadius::same(TILE_RADIUS), rgba_color(scrim));
+}
+
+pub(super) fn square(cx: &ContentPainterCx, rect: Rect, texture: Option<CachedTexture>, icon: IconId, compact: bool, dimmed: bool) {
+    let target = if compact { rect.shrink(INSET) } else { rect };
+    if let Some(texture) = texture {
+        picture(cx, target, texture);
+    } else {
+        glyph(cx, target, icon);
+    }
+    if dimmed {
+        dim_picture(cx, target);
+    }
 }

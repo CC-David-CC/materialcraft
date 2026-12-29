@@ -1,10 +1,11 @@
 //! Finding entries and organising folders and filters in the Library.
 
+use craft_behavior::dock::{Action, SplitSize};
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
-use materialcraft_ui_egui::docking::{Dock, default_workspace};
+use materialcraft_ui_egui::docking::{Dock, default_workspace, permissions};
 use materialcraft_ui_egui::{MaterialCraftApp, UiState};
 
 fn harness_with(state: UiState) -> Harness<'static, MaterialCraftApp> {
@@ -17,29 +18,65 @@ fn harness_with(state: UiState) -> Harness<'static, MaterialCraftApp> {
     harness
 }
 
-/// Replaces the first number of `value` that is `from` with `to`.
-fn retune(value: &mut serde_json::Value, from: f64, to: f64) -> bool {
-    match value {
-        serde_json::Value::Number(number) if number.as_f64().is_some_and(|v| (v - from).abs() < 1e-4) => {
-            *value = serde_json::json!(to);
-            true
+/// The two toolbars track their pane. The right-hand actions follow Search, including after resize.
+#[test]
+fn search_and_its_actions_share_the_library_results_pane() {
+    let mut h = harness_with(UiState::default());
+    for width in [1760.0, 1280.0, 1440.0, 1600.0, 2200.0] {
+        h.set_size(vec2(width, 900.0));
+        h.run_steps(5);
+        let bar = h.get(By::new().role(Role::Toolbar).label("Library tools")).rect();
+        let tree = h.get(By::new().role(Role::Toolbar).label("Library folder tools")).rect();
+        let divider = h.get(By::new().label("Library divider")).rect();
+        let search = h.get(By::new().label("Search the library")).rect();
+        assert!(tree.right() <= divider.center().x && bar.left() >= divider.center().x);
+        assert!(bar.contains_rect(search) && search.width() > search.height());
+        assert!((tree.center().y - search.center().y).abs() < 1.0);
+        let mut left = search.right();
+        let labels: &[&str] = match width as u32 {
+            1280 => &["More library tools"],
+            1440 => &["Filter", "More library tools"],
+            1600 => &["Filter", "Add to favorites", "View modes"],
+            _ => &["Filter", "Add to favorites", "View modes", "Toggle icon label"],
+        };
+        for label in labels {
+            let action = h.get(By::new().role(Role::Button).label(label)).rect();
+            assert!(action.is_positive() && action.left() >= left && bar.contains_rect(action));
+            assert!((action.center().y - search.center().y).abs() < 1.0);
+            left = action.right();
         }
-        serde_json::Value::Array(items) => items.iter_mut().any(|item| retune(item, from, to)),
-        serde_json::Value::Object(map) => map.values_mut().any(|item| retune(item, from, to)),
-        _ => false,
+        assert!(h.query(By::new().role(Role::Button).label("Close editor")).is_none());
     }
 }
 
-/// The default docking with the left column widened to more than half the window, so the Library is as wide as the
-/// reference's.
-fn wide_harness() -> Harness<'static, MaterialCraftApp> {
-    let mut layout = serde_json::to_value(default_workspace()).expect("workspace");
-
-    assert!(retune(&mut layout, 0.15, 0.6), "the default left column ratio is 0.15");
-
+#[test]
+fn a_compact_library_fits_a_preview_beside_the_tree_and_honours_its_divider() {
     let mut state = UiState::default();
-    state.dock = Dock::from_value(layout);
-    harness_with(state)
+    state.library_category = "Atomic nodes".into();
+    let mut h = harness_with(state);
+    let tree = h.get_by_label("Library categories").rect();
+    let results = h.get_by_label("Library entries");
+    let tile = results.get_by_role_and_label(Role::ListItem, "Bitmap").rect();
+    assert!(tree.width() > results.rect().width(), "give folder names room alongside the compact results");
+    assert!(tile.is_positive() && results.rect().contains_rect(tile));
+
+    let saved = (tree.width() + tile.width()) / 2.0;
+    h.state_mut().ui.library_tree_width = saved;
+    h.run_steps(4);
+    assert!((h.get_by_label("Library categories").rect().width() - saved).abs() < 1.0, "the user's narrower tree takes precedence");
+}
+
+/// A saved layout with the Library spanning more than half the window.
+fn wide_harness() -> Harness<'static, MaterialCraftApp> {
+    let mut layout = default_workspace();
+    layout.apply(Action::resize_split(Vec::new(), SplitSize::Ratio(0.6)), false, permissions).expect("widen the left dock");
+    let mut state = UiState::default();
+    state.dock = Dock::from_value(serde_json::to_value(layout).expect("workspace"));
+    let harness = harness_with(state);
+    let tree = harness.get(By::new().label("Library categories")).rect();
+    let results = harness.get(By::new().label("Library entries")).rect();
+    assert!(tree.width() + results.width() > harness.ctx.content_rect().width() * 0.5, "saved left divider was restored");
+    harness
 }
 
 /// Whether the library's tiles hold an entry whose name starts with `label` (a tile's name carries its badges).

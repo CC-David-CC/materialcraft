@@ -34,13 +34,17 @@ fn image_resolver() -> ImageResolver {
     resolver
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<Image> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<usvg::Tree> {
     let limits = limits();
     let resolver = image_resolver();
     let options = usvg::Options { image_href_resolver: resolver.resolver(), ..usvg::Options::default() };
 
     // Bitmap imports do not use the resolver's optional omission counts
-    let tree = tree::parse(bytes, &limits, &options).map_err(svg_error)?;
+    tree::parse(bytes, &limits, &options).map_err(svg_error)
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<Image> {
+    let tree = parse(bytes)?;
     let size = tree.size().to_int_size();
     let (width, height) = (size.width(), size.height());
 

@@ -16,7 +16,18 @@ fn a_published_graph_bakes_openpbr_variations_after_the_project_is_removed() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     run(dir, &["new", "pbr", "source.sbs", "--name", "Oak", "--size", "32"]);
-    run(dir, &["run", "source.sbs", "graph.exposed.add", r#"{"id":"tint","bind":{"node":1,"param":"color"}}"#, "-o", "studio.mcraft"]);
+    let project = formats::sbs::read_sbs(&std::fs::read(dir.join("source.sbs")).unwrap(), "source", &|_| None).unwrap();
+    let graph = &project.pkg.graphs[0];
+    let input = |id: &str| {
+        let output = graph.nodes.iter().find(|node| node.def == "output" && materialcraft_engine::eval::identifier(node) == id).unwrap();
+        graph.input_of(output.id, "input").unwrap().from.0
+    };
+
+    // Zero height must remain negative when baked as signed displacement.
+    let height = json!({"id": input("height"), "param": "color", "value": [0.0, 0.0, 0.0, 1.0]}).to_string();
+    run(dir, &["run", "source.sbs", "graph.node.param", &height, "-o", "source.sbs", "--in-place"]);
+    let tint = json!({"id": "tint", "bind": {"node": input("basecolor"), "param": "color"}}).to_string();
+    run(dir, &["run", "source.sbs", "graph.exposed.add", &tint, "-o", "studio.mcraft"]);
     run(dir, &["publish", "studio.mcraft", "oak.mcmat", "--graph", "Oak"]);
     std::fs::remove_file(dir.join("studio.mcraft")).unwrap();
     std::fs::remove_file(dir.join("source.sbs")).unwrap();

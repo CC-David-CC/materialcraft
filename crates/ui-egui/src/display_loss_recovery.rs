@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
 pub(crate) struct DisplayLossRecovery {
     lost: Arc<AtomicBool>,
-    destination: Option<PathBuf>,
+    destination: Option<(PathBuf, PathBuf)>,
     notify: Option<Box<dyn FnOnce(String)>>,
 }
 
@@ -20,7 +20,8 @@ impl DisplayLossRecovery {
     pub(crate) fn watch(&mut self, display: &RenderState, ctx: &egui::Context, health: Option<DeviceHealth>) {
         // A timer job finishing after recovery can still prune its own versions
         let run = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), ());
-        self.destination = Some(crate::user_dir("autosave").join(format!("gpu-loss-{run:016x}")));
+        let root = crate::user_dir("autosave");
+        self.destination = Some((root.clone(), root.join(format!("gpu-loss-{run:016x}"))));
 
         // The render state and presentation workers share the device's single callback
         display.set_device_lost_callback(self.listener(ctx.clone(), health));
@@ -55,7 +56,7 @@ impl MaterialCraftApp {
             return false;
         }
 
-        let Some(root) = self.display_loss.destination.take() else { return true };
+        let Some((recovery, root)) = self.display_loss.destination.take() else { return true };
         crate::cook::cancel(self);
         if !std::thread::panicking() {
             crate::edit_commit::flush_pending_text(self);
@@ -70,7 +71,7 @@ impl MaterialCraftApp {
 
             const RECOVERY_VERSIONS: u32 = 1;
             let destination = root.join(format!("document-{id}"));
-            match crate::autosave_versions::save(&destination, package, RECOVERY_VERSIONS) {
+            match crate::autosave_versions::save(&recovery, &destination, package, RECOVERY_VERSIONS) {
                 Ok(()) => saved += 1,
                 Err(error) => {
                     failed += 1;
@@ -149,7 +150,7 @@ mod tests {
     fn loss_saves_all_dirty_packages_once_even_with_the_timer_off() {
         let root = tempfile::tempdir().unwrap();
         let mut app = MaterialCraftApp::headless(sample_session(), UiState::default());
-        app.display_loss.destination = Some(root.path().to_owned());
+        app.display_loss.destination = Some((root.path().to_owned(), root.path().to_owned()));
         app.ui.prefs.autosave_minutes = 0;
         let clean = app.session.document_id;
         app.session.modified = false;
@@ -191,7 +192,7 @@ mod tests {
         let mut package = Package::new("Draft");
         package.graphs.extend([Graph::new("Base"), Graph::new("Detail")]);
         let mut app = MaterialCraftApp::headless(Session::new(package), UiState::default());
-        app.display_loss.destination = Some(root.path().to_owned());
+        app.display_loss.destination = Some((root.path().to_owned(), root.path().to_owned()));
         let document = app.session.document_id;
         let signal = app.display_loss.listener(egui::Context::default(), None);
 
@@ -219,7 +220,7 @@ mod tests {
     fn losing_the_last_frame_still_recovers_other_packages_after_a_write_failure() {
         let root = tempfile::tempdir().unwrap();
         let mut app = MaterialCraftApp::headless(sample_session(), UiState::default());
-        app.display_loss.destination = Some(root.path().to_owned());
+        app.display_loss.destination = Some((root.path().to_owned(), root.path().to_owned()));
         app.session.modified = true;
         std::fs::write(root.path().join(format!("document-{}", app.session.document_id)), b"occupied").unwrap();
         let second = open_modified_package(&mut app, "Survivor");
@@ -249,7 +250,7 @@ mod tests {
         // Initialize the app so shutdown passes real save errors to the notification
         let mut app = MaterialCraftApp::headless(sample_session(), UiState::default());
         app.session.modified = true;
-        app.display_loss.destination = Some(destination.clone());
+        app.display_loss.destination = Some((root.path().to_owned(), destination.clone()));
         let (send, receive) = std::sync::mpsc::channel();
         let signal = app.display_loss.listener(egui::Context::default(), None);
         let mut desktop = app.with_display_loss_recovery(move |message| send.send(message).unwrap());

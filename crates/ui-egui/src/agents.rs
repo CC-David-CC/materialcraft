@@ -203,7 +203,7 @@ impl Agents {
     /// `allowAgentControl`, which refuses agents when off) and Control Port.
     pub(crate) fn page(&mut self, ui: &mut egui::Ui) {
         use craft_ui::choice::Checkbox;
-        use craft_ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _};
+        use craft_ui::contract::{Bind, FieldLayout, Props as _, ShowContainer as _};
         use craft_ui::form::Field;
 
         let mcp_flag = self.mcp_flag();
@@ -221,7 +221,7 @@ impl Agents {
             let on = draft.get::<bool>(&key).unwrap_or(settings.connect_agents);
             let mut next = None;
             Field::new(crate::i18n::tr("Let AI agents use this window").to_string()).id_salt("connect").layout(FieldLayout::After).show(ui, |ui, _| {
-                next = Checkbox::new(Bind::given(on)).show(ui).events.landed().cloned();
+                next = crate::toolbar::checkbox::indicator(ui, Checkbox::new(Bind::given(on)), on).landed().cloned();
             });
             if let Some(next) = next.filter(|next| *next != on) {
                 draft.set(&key, &next);

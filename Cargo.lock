@@ -4421,7 +4421,6 @@ dependencies = [
  "craft-atomic",
  "craft-automation",
  "craft-control",
- "craft-menu",
  "craft-nightly",
  "craft-settings",
  "craft-ui",
@@ -4482,13 +4481,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "materialcraft-engine"
+name = "materialcraft-core"
 version = "0.5.1"
 dependencies = [
  "craft-material-document",
+ "serde",
+]
+
+[[package]]
+name = "materialcraft-engine"
+version = "0.5.1"
+dependencies = [
  "craft-materialx",
  "craft-texture",
  "image",
+ "materialcraft-core",
  "materialcraft-eval",
  "materialcraft-formats",
  "materialcraft-geom",
@@ -4507,11 +4514,12 @@ dependencies = [
 name = "materialcraft-eval"
 version = "0.5.1"
 dependencies = [
- "craft-material-document",
  "craft-texture",
  "half",
+ "materialcraft-core",
  "materialcraft-nodes",
  "pollster 0.4.0",
+ "rayon",
  "serde",
  "serde_json",
  "web-time",
@@ -4522,13 +4530,12 @@ name = "materialcraft-formats"
 version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
+ "bytemuck",
  "craft-atomic",
  "craft-fonts-build",
  "craft-image-codecs",
- "craft-material-document",
  "craft-mcmat",
  "craft-mesh",
- "craft-mime",
  "craft-psd",
  "craft-sbs",
  "craft-svg",
@@ -4538,6 +4545,7 @@ dependencies = [
  "dds",
  "flate2",
  "image",
+ "materialcraft-core",
  "materialcraft-geom",
  "materialcraft-nodes",
  "roxmltree",
@@ -4566,11 +4574,11 @@ name = "materialcraft-nodes"
 version = "0.5.1"
 dependencies = [
  "craft-font-catalog",
- "craft-material-document",
  "craft-material-graph",
  "craft-texture",
  "half",
  "harfrust 0.13.3",
+ "materialcraft-core",
  "rayon",
  "read-fonts 0.43.3",
  "serde",
@@ -4586,11 +4594,11 @@ version = "0.5.1"
 dependencies = [
  "bytemuck",
  "craft-gpu-device",
- "craft-material-document",
  "craft-texture",
  "half",
  "image",
  "log",
+ "materialcraft-core",
  "materialcraft-geom",
  "materialcraft-nodes",
  "rayon",
@@ -4641,8 +4649,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml",
- "wasm-bindgen-futures",
- "web-sys",
  "wgpu",
  "zip",
 ]

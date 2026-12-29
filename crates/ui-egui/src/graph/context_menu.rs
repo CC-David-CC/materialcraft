@@ -44,7 +44,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, graph: &craft_ui::gr
     let _ = menu.show(ui, |ui, _| super::add_node_menu::show(ui, &rows));
 }
 
-fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_menu::Node> {
+pub(super) fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_menu::Node> {
     let point = json!([at.x, at.y]);
     let mut rows = Vec::new();
     if node.is_some() {
@@ -56,14 +56,14 @@ fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_men
         .filter(|definition| definition.id != "dot")
         .map(|definition| (definition.id, definition.label, if definition.id == "output" { "Output" } else { definition.category }));
     rows.push(submenu(
-        "Add node",
+        "Add Node",
         super::add_node_menu::rows("graph.node.add", entries, |id| json!({"def": id, "at": point, "snapToGrid": app.ui.prefs.snap_to_grid})),
     ));
     rows.extend([
         item("graph.comment.add", "Add Comment", json!({"at": point})),
         item("graph.frame.add", "Add Frame", json!({"rect": [at.x, at.y, 400.0, 260.0]})),
         item("graph.pin.add", "Add Navigation pin", json!({"at": point})),
-        item("graph.node.add", "Add Dot node", json!({"def": "dot", "at": point})),
+        item("graph.node.add", "Add Dot Node", json!({"def": "dot", "at": point})),
         craft_menu::Node::Separator,
     ]);
     if let Some(node) = node {
@@ -74,7 +74,7 @@ fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_men
     }
     rows.extend(output_rows(app, node));
     rows.extend([
-        item("ui.graph.computeThumbnails", "Compute nodes thumbnails", Value::Null),
+        item("ui.graph.computeThumbnails", "Compute node thumbnails", Value::Null),
         item("ui.graph.clearThumbnails", "Rebuild node thumbnails", Value::Null),
         item("file.save", "Save package", Value::Null),
     ]);

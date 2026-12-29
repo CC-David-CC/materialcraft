@@ -56,6 +56,31 @@ pub(crate) fn open_function(app: &mut MaterialCraftApp, node: materialcraft_engi
     app.ui.dock.focus(Panel::Graph);
 }
 
+/// An inspector may be showing another graph or package. Bind the canvas to that host before any edits.
+pub(crate) fn open_graph_base(app: &mut MaterialCraftApp, host: materialcraft_engine::GraphTarget, parameter: materialcraft_engine::core::BaseParameter) {
+    let target = materialcraft_engine::FunctionGraphTarget::GraphBase { parameter };
+    if let Err(error) = host.get(&app.session).and_then(|graph| target.in_graph(graph)) {
+        app.toast(error.to_string(), true);
+        return;
+    }
+
+    crate::edit_commit::flush_pending_text(app);
+    if host != materialcraft_engine::GraphTarget::active(&app.session) && app.run("graph.open", json!({"document":host.document,"graph":host.graph})).is_none()
+    {
+        return;
+    }
+    if host != materialcraft_engine::GraphTarget::active(&app.session) || target.current(&app.session).is_err() {
+        app.toast(crate::i18n::tr("The owning graph is no longer available").to_owned(), true);
+        return;
+    }
+
+    crate::view3d::uninspect(app);
+    app.begin_inspection();
+    app.pattern_editor = None;
+    app.function_editor = Some(FunctionEditor::graph_base(host.graph, parameter));
+    super::view_tabs::reveal(app);
+}
+
 pub(crate) fn open_instance(app: &mut MaterialCraftApp, node: materialcraft_engine::core::NodeId, graph: usize) {
     let parent = GraphParent::capture(app, node);
     if open_graph(app, graph) {

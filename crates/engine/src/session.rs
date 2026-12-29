@@ -63,6 +63,8 @@ pub struct Session {
     pub pkg: Package,
     /// Where the package was opened from or last saved to.
     pub path: Option<String>,
+    /// The file's resolved identity when the caller keeps a relative or aliased name in `path`.
+    pub(crate) resolved_path: Option<String>,
     /// Original link base when import warnings require a new save destination.
     pub(crate) recovery_origin: Option<String>,
     /// Index of the graph being edited.
@@ -170,6 +172,68 @@ impl Session {
         if self.modified { self.history.unmodified() } else { Some(&self.pkg) }
     }
 
+    /// Commit the current state after a successful synchronous write. Undo and
+    /// redo carry the clean flag with this state until the next save.
+    pub fn mark_saved(&mut self) {
+        self.history.finish_edit();
+        self.history.move_save_point(|_| false);
+        if let Some((before, edited)) = &mut self.group {
+            before.modified = *edited;
+        }
+        self.modified = false;
+    }
+
+    /// Complete an asynchronous download for the active document. Edits made
+    /// while the file picker was open may have moved the saved state into history.
+    pub fn record_download(&mut self, path: &str, written: &Package) {
+        self.path = Some(path.to_owned());
+        self.resolved_path = None;
+
+        // An edit to a linked project during a download must not mark an outdated view clean
+        // Ignore unrelated documents that share the same registry
+        let linked: Vec<_> = crate::linked_packages::reachable(written, &written.dependencies)
+            .filter(|key| crate::file_cmds::is_mcraft(path) || key.starts_with("mcraft://"))
+            .collect();
+        // Undo restores document content but refreshes linked sources from the live registry.
+        let links_current = linked.iter().all(|&key| self.pkg.dependencies.get(key) == written.dependencies.get(key));
+        let matches = |pkg: &Package| {
+            let Package {
+                name,
+                description,
+                metadata,
+                format_version,
+                graphs,
+                folders,
+                folder_descriptions,
+                resources,
+                dependencies: _,
+                dependency_aliases,
+                version,
+            } = pkg;
+            links_current
+                && name == &written.name
+                && description == &written.description
+                && metadata == &written.metadata
+                && format_version == &written.format_version
+                && version == &written.version
+                && folders == &written.folders
+                && folder_descriptions == &written.folder_descriptions
+                && graphs == &written.graphs
+                && resources == &written.resources
+                && dependency_aliases == &written.dependency_aliases
+                && linked.iter().all(|&key| pkg.dependencies.get(key) == written.dependencies.get(key))
+        };
+        if matches(&self.pkg) {
+            self.mark_saved();
+        } else {
+            self.history.move_save_point(matches);
+            if let Some((before, _)) = &mut self.group {
+                before.modified = !matches(&before.pkg);
+            }
+            self.modified = true;
+        }
+    }
+
     /// Records that the library or the linked sources the entries resolve against were replaced.
     pub(crate) fn library_installed(&mut self) {
         self.library_generation = self.library_generation.wrapping_add(1);
@@ -205,6 +269,7 @@ impl Session {
             material_cooked: std::collections::BTreeMap::new(),
             pkg,
             path: None,
+            resolved_path: None,
             recovery_origin: None,
             graph: 0,
             graph_tabs: Default::default(),
@@ -451,7 +516,7 @@ impl Session {
         self.restore_history(snapshot);
         self.finish_edit();
         self.dirty = true;
-        self.refresh_links();
+        self.refresh_history_links(self.document_id);
 
         Some(label)
     }
@@ -493,7 +558,7 @@ impl Session {
         self.restore_history(snapshot);
         self.finish_edit();
         self.dirty = true;
-        self.refresh_links();
+        self.refresh_history_links(self.document_id);
 
         Some(label)
     }
@@ -578,7 +643,9 @@ impl Session {
     fn retire_intermediates(&mut self, previous: Option<&Package>) {
         let retire = |index: usize, cooked: &mut Cooked| {
             if let Some(previous) = previous {
-                let context = |package: &Package| package.graphs.get(index).map(|g| (g.size, g.seed, g.seed_mode));
+                let context = |package: &Package| {
+                    package.graphs.get(index).map(|g| (g.size, g.output_size_setting(), g.seed, g.seed_mode, g.pixel_size, g.pixel_size_mode))
+                };
                 if context(&self.pkg) == context(previous) {
                     return;
                 }
@@ -636,6 +703,18 @@ impl Session {
 
     /// Include whole material graphs and a pinned image when cooking on the window thread.
     pub fn cook_with_previews(&mut self, materials: &BTreeSet<usize>, image: Option<(usize, NodeId)>) -> &Cooked {
+        self.cook_with_assignments(materials, image, &[]);
+        &self.cooked
+    }
+
+    /// Cook active and pinned assignments together, defaulting to the active material alone.
+    /// Return the first preview warning for display and record all warnings in the session.
+    pub fn cook_with_assignments(
+        &mut self,
+        materials: &BTreeSet<usize>,
+        image: Option<(usize, NodeId)>,
+        previews: &[crate::MaterialPreview],
+    ) -> Option<String> {
         if self.cook_resources.cache_mib == 0 {
             self.retire_intermediates(None);
         }
@@ -648,13 +727,15 @@ impl Session {
             options.observer = Some(&observer);
         }
 
-        let targets = crate::PreviewTargets { graph: self.graph, materials, image };
+        let previews = if previews.is_empty() { std::slice::from_ref(&self.material_preview) } else { previews };
+        let targets = crate::PreviewTargets { graph: self.graph, materials, previews, image };
         let cooked = targets.cook(&self.pkg, &options, &self.cache, &self.preview_sampling());
+        let warning = cooked.material_warnings().next();
         self.accept_preview(cooked);
         self.dirty = false;
         self.cook_epoch = self.cook_epoch.wrapping_add(1);
 
-        &self.cooked
+        warning
     }
 
     /// Publish a completed editor and material cook together
@@ -663,9 +744,13 @@ impl Session {
             return;
         }
 
+        for warning in result.material_warnings() {
+            self.warn(warning);
+        }
         self.cooked_graph = Some(result.graph);
         self.cooked = result.cooked;
         self.material_cooked = result.materials;
+        self.account_material_planes();
         self.preview_generation = self.preview_generation.wrapping_add(1);
     }
 

@@ -79,15 +79,10 @@ fn tab_walks_over_the_canvas_to_the_stops_after_it_and_back() {
 #[test]
 fn a_press_in_the_canvas_takes_the_keyboard_from_a_toolbar_button() {
     let mut harness = harness(materialcraft_engine::new_session());
-    harness
-        .query_all(By::new().role(Role::Button))
-        .find(|button| button.accesskit_node().label().is_some_and(|label| label == "Graph..."))
-        .unwrap_or_else(|| {
-            let labels: Vec<_> = harness.query_all(By::new().role(Role::Button)).filter_map(|button| button.accesskit_node().label()).take(30).collect();
-            panic!("the main toolbar has a New Graph button; buttons: {labels:?}")
-        })
-        .focus();
+    let shown = harness.state().ui.prefs.show_node_toolbar;
+    harness.get(By::new().label("Node toolbar")).focus();
     harness.run_steps(2);
+    assert!(harness.get(By::new().label("Node toolbar")).is_focused());
     assert!(!graph_focused(&harness), "precondition: the button has the keyboard");
     let pos = harness.state().graph.view.center();
     harness.hover_at(pos);
@@ -100,7 +95,8 @@ fn a_press_in_the_canvas_takes_the_keyboard_from_a_toolbar_button() {
     assert!(graph_focused(&harness), "the press gave the canvas the keyboard");
     press(&mut harness, egui::Modifiers::NONE, Key::Space);
     assert!(search_open(&harness), "Space goes to the canvas");
-    assert!(!harness.state().ui.windows.new_graph, "and not to the button");
+    assert_eq!(harness.state().ui.prefs.show_node_toolbar, shown, "Space did not toggle the toolbar button");
+    assert!(!harness.state().ui.windows.new_graph);
 }
 
 /// Graph shortcuts run while the canvas has the keyboard: select all, delete, undo.
@@ -174,10 +170,10 @@ fn enter_in_the_canvas_menu_adds_the_node_its_letter_filters() {
         harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
     }
     harness.run_steps(3);
-    harness.get_by_label("Add node").hover();
+    harness.get_by_label("Add Node").hover();
     harness.run_steps(3);
     press(&mut harness, egui::Modifiers::NONE, Key::L);
     press(&mut harness, egui::Modifiers::NONE, Key::Enter);
     assert_eq!(harness.state().session.graph().unwrap().nodes.len(), 1, "Enter added the node");
-    assert!(harness.query_by_label("Add node").is_none(), "and the menu closes");
+    assert!(harness.query_by_label("Add Node").is_none(), "and the menu closes");
 }

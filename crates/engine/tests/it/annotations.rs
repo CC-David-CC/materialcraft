@@ -8,6 +8,18 @@ use materialcraft_engine::{
 use serde_json::json;
 
 #[test]
+fn an_empty_active_package_does_not_block_edits_to_another_canvas() {
+    let mut session = new_session();
+    let source = materialcraft_engine::GraphTarget::active(&session);
+    let frame = execute(&mut session, "graph.frame.add", &json!({"title":"First","rect":[0,0,200,200]})).unwrap();
+    execute(&mut session, "file.newPackage", &json!({"empty":true})).unwrap();
+    let change = json!({"document":source.document,"graph":source.graph,"canvas":{"kind":"graph"},"id":frame["id"],"title":"Updated"});
+    execute(&mut session, "graph.frame.edit", &change).unwrap();
+    assert!(session.pkg.graphs.is_empty());
+    assert_eq!(source.get(&session).unwrap().frames[0].title, change["title"]);
+}
+
+#[test]
 fn moving_a_frame_carries_every_contained_item_once_without_node_selection() {
     let mut session = new_session();
     let node = NodeId(execute(&mut session, "graph.node.add", &json!({"def": "uniform", "at": [35, 45]})).unwrap()["id"].as_u64().unwrap());

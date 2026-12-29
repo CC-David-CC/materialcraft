@@ -11,33 +11,33 @@ use egui::{Color32, CornerRadius, Painter, Rect};
 #[derive(craft_ui::contract::MemoProps)]
 pub(crate) struct NodeBadge {
     glyph: Option<IconId>,
-    routing_dot: bool,
+    routing_dot: Option<IconSpec<'static>>,
     tone: Color32,
     ink: Color32,
-    glyph_share: f32,
 }
 
 impl NodeBadge {
     pub(super) fn new(node: NodeType<'_>, palette: &NodePalette, cx: &StyleCx<'_>) -> Self {
         let tone = palette.tone(node);
-        let ink = palette.material.glyph_ink(tone, cx.contrast());
+        let ink = palette.swatch_ink(tone, cx);
 
-        // Scale the toolbar's large glyph and standard control together to fit the row
-        let glyph_share = (cx.tokens.size.icon.lg / cx.tokens.size.control.md.max(1.0)).min(1.0);
-        Self { glyph: node.icon(), routing_dot: node.is_routing_dot(), tone: rgba_color(tone), ink: rgba_color(ink), glyph_share }
+        // Each vector includes its optical margins. Give it the entire leading slot.
+        let glyph = node.icon();
+        let routing_dot = glyph.as_ref().filter(|_| node.is_routing_dot()).map(|id| Self::dot_icon(id.clone(), palette, cx));
+        Self { glyph, routing_dot, tone: rgba_color(tone), ink: rgba_color(ink) }
+    }
+
+    /// Routing dots have no coloured square, so contrast them against the panel itself.
+    pub(super) fn dot_icon(id: IconId, palette: &NodePalette, cx: &StyleCx<'_>) -> IconSpec<'static> {
+        let icon = IconSpec::svg(id);
+        if crate::appearance::is_graphite_style(cx) { icon.data_color(rgba_color(palette.swatch_ink(cx.tokens.color.surface.panel, cx)).into()) } else { icon }
     }
 
     pub(super) fn icon(&self) -> IconSpec<'_> {
-        if self.routing_dot
-            && let Some(glyph) = &self.glyph
-        {
-            return IconSpec::svg(glyph.clone());
+        match &self.routing_dot {
+            Some(icon) => icon.clone(),
+            None => IconSpec::glyph(self),
         }
-        IconSpec::glyph(self)
-    }
-
-    fn glyph_rect(&self, rect: Rect) -> Rect {
-        Rect::from_center_size(rect.center(), rect.size() * self.glyph_share)
     }
 }
 
@@ -51,14 +51,14 @@ impl Glyph for NodeBadge {
         if let Some(glyph) = &self.glyph {
             let direction = if mirrored { Direction::Rtl } else { Direction::Ltr };
             let icon = IconSpec::svg(glyph.clone()).data_color(self.ink.into());
-            paint_icon(painter, tokens, direction, self.glyph_rect(rect), &icon);
+            paint_icon(painter, tokens, direction, rect, &icon);
         }
     }
 
     fn paint_draw(&self, draw: &Draw<'_>, rect: Rect, _color: Color32, _mirrored: bool) {
         draw.data_fill(&PaintShape::Rect(rect, CornerRadius::ZERO), self.tone.into());
         if let Some(glyph) = &self.glyph {
-            draw.data_icon(self.glyph_rect(rect), &IconSpec::svg(glyph.clone()), self.ink.into());
+            draw.data_icon(rect, &IconSpec::svg(glyph.clone()), self.ink.into());
         }
     }
 }

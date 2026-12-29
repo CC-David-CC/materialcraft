@@ -57,7 +57,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: NodeId, parame
     let mut draft = app.controls_for(node).transforms.get(&key).copied().unwrap_or([0.0, 100.0, 100.0]);
     for (i, (caption, action)) in [("Angle (degrees)", "Apply angle"), ("Width (%)", "Apply width"), ("Height (%)", "Apply height")].into_iter().enumerate() {
         ui.push_id(action, |ui| {
-            super::caption::caption(ui, tr(caption), false);
+            super::caption::variable(ui, tr(caption), false);
             craft_ui::layout_components::Grid::new(super::FIELD_AND_ACTION).fill_width().show(ui, |ui, _| {
                 let mut number = Some(draft[i]);
                 let _ = craft_ui::text::NumberField::new(tr(caption), Bind::bound(&mut number))

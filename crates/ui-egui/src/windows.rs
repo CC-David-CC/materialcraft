@@ -21,7 +21,7 @@ use crate::MaterialCraftApp;
 use crate::i18n::tr;
 
 /// Draws every open dialog and window of the main window, in a fixed order: New graph, Export, Preferences, About,
-/// Shortcuts, Home, Plug-in manager, the unsaved-changes prompt, Expose parameter, then the browser's Save package
+/// Shortcuts, Home, the unsaved-changes prompt, Expose parameter, then the browser's Save package
 /// dialog or the update dialogs
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     crate::view3d::property_colors::windows(app, ui);
@@ -52,9 +52,6 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         crate::home_screen::show(app, ui);
     }
 
-    if app.ui.windows.plugin_manager {
-        crate::plugin_manager::show(app, ui);
-    }
     crate::graph::psd_exporter::show(app, ui);
     crate::unsaved::show(app, ui);
     crate::properties::ExposeParameterDialog::show(app, ui);
@@ -157,33 +154,30 @@ pub fn history(app: &mut MaterialCraftApp, ui: &mut Ui) {
 }
 
 /// Authoring and published material formats offered by File ▸ Open.
-pub const OPEN_EXTS: &[&str] = &["sbs", "mcraft", "mcmat"];
+pub const OPEN_EXTS: &[&str] = &["mcraft", "sbs", "mcmat"];
 
-pub(crate) fn package_filters(open: bool, archive: bool) -> Vec<(&'static str, &'static [&'static str])> {
-    let mut filters: Vec<(&str, &[&str])> = vec![("SBS XML Package (*.sbs)", &["sbs"]), ("MaterialCraft Project (*.mcraft)", &["mcraft"])];
-    if archive {
-        filters.reverse();
-    }
+pub(crate) fn package_filters(open: bool) -> Vec<(&'static str, &'static [&'static str])> {
+    let mut filters: Vec<(&str, &[&str])> = vec![(tr("MaterialCraft Project (*.mcraft)"), &["mcraft"]), (tr("SBS XML Package (*.sbs)"), &["sbs"])];
     if open {
-        filters.push(("MaterialCraft Material (*.mcmat)", &["mcmat"]));
-        filters.insert(0, ("All formats (*.sbs *.mcraft *.mcmat)", OPEN_EXTS));
+        filters.push((tr("MaterialCraft Material (*.mcmat)"), &["mcmat"]));
+        filters.insert(0, (tr("All formats (*.mcraft *.sbs *.mcmat)"), OPEN_EXTS));
     }
     filters
 }
 
-/// The pick for opening a package, or for saving one as `archive` (a MaterialCraft Project) or SBS, whose typed name
-/// gets that format's extension
-pub(crate) fn package_dialog(open: bool, archive: bool) -> PickRequest {
-    let request = if open { PickRequest::open("document") } else { PickRequest::save("document").suggested_extension(if archive { "mcraft" } else { "sbs" }) };
+/// Open shows all supported formats. Save suggests a MaterialCraft project.
+pub(crate) fn package_dialog(open: bool) -> PickRequest {
+    let request =
+        if open { PickRequest::open("document") } else { PickRequest::save("document").suggested_extension(materialcraft_engine::formats::project::EXT) };
 
     // Browser SBS downloads wrap the XML and its resources in a transport ZIP, which opens as the package
     let download: Option<(&'static str, &'static [&'static str])> =
-        (open && cfg!(target_arch = "wasm32")).then_some(("SBS Package Download (*.zip)", &["zip"][..]));
+        (open && cfg!(target_arch = "wasm32")).then_some((tr("SBS Package Download (*.zip)"), &["zip"][..]));
 
-    package_filters(open, archive).into_iter().chain(download).fold(request, |request, (name, extensions)| request.filter(name, extensions))
+    package_filters(open).into_iter().chain(download).fold(request, |request, (name, extensions)| request.filter(name, extensions))
 }
 
-fn resource_dialog(vector: bool) -> PickRequest {
+pub(crate) fn resource_dialog(vector: bool) -> PickRequest {
     resource_filters(vector).into_iter().fold(PickRequest::open("import"), |request, (label, extensions)| request.filter(label, extensions))
 }
 
@@ -248,7 +242,7 @@ pub fn file_action(app: &mut MaterialCraftApp, id: &str) -> bool {
 
     use crate::native_dialogs::{self, Then};
     match id {
-        "file.open" => native_dialogs::ask(app, package_dialog(true, false), Then::OpenPackage),
+        "file.open" => native_dialogs::ask(app, package_dialog(true), Then::OpenPackage),
         "file.importBitmap" => {
             let then = Then::ImportBitmap(native_dialogs::GraphRef::active(app));
             native_dialogs::ask(app, resource_dialog(false), then);

@@ -29,25 +29,57 @@ pub fn write_material_with_resource_limit(package: &Package, entry: usize, maxim
 }
 
 pub fn read_material(bytes: &[u8]) -> Result<(Package, usize)> {
+    let (read, entry) = read_material_with_warnings(bytes)?;
+    Ok((read.pkg, entry))
+}
+
+/// Older publications renamed their assets without updating all descriptive URLs.
+/// Resolve these only against the archive, never against the host or a shared library.
+pub fn read_material_with_warnings(bytes: &[u8]) -> Result<(sbs::SbsRead, usize)> {
     let limits = craft_mcmat::Limits::default();
     let material = craft_mcmat::Material::open(bytes, limits).map_err(|err| FormatError::BadPackage(err.to_string()))?;
 
-    let read = read_source(&material, limits.max_total_bytes)?;
+    let mut read = read_source(&material, limits.max_total_bytes)?;
     drop(material);
 
     if let Some(warning) = read.warnings.first() {
         return Err(FormatError::BadPackage(format!("source.sbs: {warning}")));
     }
 
-    let pkg = read.pkg;
-    let entry = super::entry_graph(&pkg)?;
+    let pkg = &mut read.pkg;
+    let entry = super::entry_graph(pkg)?;
     if pkg.graphs.iter().flat_map(|g| g.instances()).any(|instance| !instance.package.is_empty()) {
         return Err(FormatError::BadPackage("source.sbs has an external graph reference; republish with its dependencies".into()));
     }
 
-    // Reuse the publisher’s dependency checks for third-party archives
-    super::snapshot(&pkg, entry)?;
-    Ok((pkg, entry))
+    let resources: std::collections::BTreeSet<_> = pkg.resources.iter().map(|resource| resource.sbs_path()).collect();
+    let resolved = |item: &materialcraft_core::MetadataEntry| {
+        materialcraft_core::metadata_resource_path(item).is_none_or(|path| item.dependency().is_none() && resources.contains(path))
+    };
+    let mut removed = 0;
+    let mut remove_missing = |entries: &mut Vec<materialcraft_core::MetadataEntry>| {
+        let before = entries.len();
+        entries.retain(resolved);
+        removed += before - entries.len();
+    };
+    remove_missing(&mut pkg.metadata);
+    for graph in &mut pkg.graphs {
+        remove_missing(&mut graph.metadata);
+        for node in &mut graph.nodes {
+            if let Some(metadata) = &mut node.port_metadata
+                && metadata.entries.iter().any(|item| !resolved(item))
+            {
+                remove_missing(&mut std::sync::Arc::make_mut(metadata).entries);
+            }
+        }
+    }
+    if removed > 0 {
+        read.warnings.push(format!("source.sbs: removed {removed} metadata link(s) whose resources are missing from the material"));
+    }
+
+    // Keep all executable references and publication checks strict
+    super::snapshot(pkg, entry)?;
+    Ok((read, entry))
 }
 
 // Linked aliases and inline SBS assets share one decoded-byte budget
@@ -85,6 +117,8 @@ pub fn srgb_usage(usage: &str) -> bool {
             | "emissive"
             | "specular"
             | "specularEdgeColor"
+            | "specularColor"
+            | "transmissionColor"
             | "scatteringColor"
             | "absorptionColor"
             | "coatColor"
@@ -116,6 +150,38 @@ mod tests {
         let source = format!("<package><content>{content}</content></package>");
         let bytes = craft_mcmat::write(source.as_bytes(), [("resources/member.png", b"abc".as_slice())]).unwrap();
         craft_mcmat::Material::open(&bytes, craft_mcmat::Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn missing_metadata_links_warn_on_open_and_block_publication() {
+        use materialcraft_core::{GraphPortMetadata, MetadataEntry, MetadataKind};
+
+        let mut package = Package::new("Legacy");
+        let mut graph = Graph::new("Surface");
+        let source = graph.add_node("uniform", [0.0; 2]);
+        let output = graph.add_node("output", [0.0; 2]);
+        graph.connect(source, "output", output, "input").unwrap();
+        let entries = ["", "external.sbs"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, package)| MetadataEntry {
+                key: format!("image{i}"),
+                kind: MetadataKind::Url,
+                value: "Resources/original".into(),
+                package: package.into(),
+            })
+            .collect();
+        graph.node_mut(output).unwrap().port_metadata = Some(std::sync::Arc::new(GraphPortMetadata { entries, ..Default::default() }));
+        package.graphs.push(graph);
+        assert!(write_material(&package, 0).is_err());
+
+        // Reproduce the earlier publisher's dangling port URLs without going through today's validator
+        let source = sbs::write_sbs(&package).unwrap();
+        let bytes = craft_mcmat::write(&source, std::iter::empty::<(&str, &[u8])>()).unwrap();
+        let (read, entry) = read_material_with_warnings(&bytes).unwrap();
+        assert!(read.warnings.iter().any(|warning| warning.contains("metadata")));
+        assert!(read.pkg.metadata_dependencies().next().is_none());
+        assert!(read.pkg.graphs[entry].nodes.iter().all(|node| node.port_metadata.as_ref().is_none_or(|metadata| metadata.entries.is_empty())));
     }
 
     #[test]

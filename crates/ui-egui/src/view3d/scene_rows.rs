@@ -21,29 +21,31 @@ impl SceneRows {
     pub(super) fn of(app: &MaterialCraftApp) -> Self {
         let browser = &app.view3d.browser;
         let mut rows = Self::default();
-        if !rows.branch(browser, SceneItem::Root, 0, "tree-structure", tr("Root").to_string()) {
+        if !rows.branch(browser, SceneItem::Root, 0, "mc-tree", tr("Root").to_string()) {
             return rows;
         }
 
-        rows.leaf(SceneItem::Camera, 1, "video-camera", tr("Camera").to_string());
-        rows.leaf(SceneItem::Environment, 1, "globe-hemisphere-west", tr("Environment").to_string());
+        rows.leaf(SceneItem::Camera, 1, "mc-camera-c", tr("Camera").to_string());
+        rows.leaf(SceneItem::Environment, 1, "mc-world", tr("Environment").to_string());
+        let light_name = |name, enabled| if enabled { tr(name).to_string() } else { format!("{} ({})", tr(name), tr("disabled")) };
+        rows.leaf(SceneItem::Ambient, 1, "mc-light", light_name("Ambient Light", app.session.view3d.ambient.enabled));
         for (index, name) in ["Point Light 1", "Point Light 2"].into_iter().enumerate() {
-            if app.session.view3d.lights[index].enabled {
-                rows.leaf(SceneItem::Light(index), 1, "lightbulb", tr(name).to_string());
-            }
+            rows.leaf(SceneItem::Light(index), 1, "mc-light", light_name(name, app.session.view3d.lights[index].enabled));
         }
-        if rows.branch(browser, SceneItem::Object, 1, "cube", super::scene_label(app)) {
-            rows.leaf(SceneItem::Mesh, 2, "cube", tr("Mesh").to_string());
+        if rows.branch(browser, SceneItem::Object, 1, "mc-cube", super::scene_label(app)) {
+            rows.leaf(SceneItem::Mesh, 2, "mc-cube", tr("Mesh").to_string());
         }
 
-        if rows.branch(browser, SceneItem::Materials, 1, "folder", tr("Materials").to_string()) {
-            let view = &app.session.view3d;
+        if rows.branch(browser, SceneItem::Materials, 1, "mc-folder", tr("Materials").to_string()) {
+            let view = &super::material_view(app);
             let materials =
                 std::iter::once((tr("Default").to_string(), view.shader)).chain(view.materials.iter().map(|material| (material.name.clone(), material.shader)));
             for (index, (name, shader)) in materials.enumerate() {
                 if rows.branch(browser, SceneItem::Material(index), 2, "palette", name) {
-                    for parameter in PARAMETERS.iter().filter(|parameter| parameter.applies_to(shader) && parameter.usage.is_some()) {
-                        rows.leaf(SceneItem::Input(index, parameter.id), 3, "image", tr(parameter.label).to_string());
+                    for parameter in PARAMETERS.iter().filter(|parameter| parameter.applies_to(shader)) {
+                        let Some(label) = super::Subject::input_label(parameter) else { continue };
+                        let icon = if parameter.usage.is_some() { "mc-node-bitmap" } else { "mc-flow" };
+                        rows.leaf(SceneItem::Input(index, parameter.id), 3, icon, tr(label).to_string());
                     }
                 }
             }

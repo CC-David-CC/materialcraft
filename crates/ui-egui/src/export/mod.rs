@@ -18,6 +18,7 @@ pub use export_settings::{BatchExportSettings, ExportSettings, ExportTab, output
 pub use material_export_settings::MaterialExportSettings;
 pub use texture_depth::TextureDepth;
 
+use crate::toolbar::dropdown::Picker as _;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,21 +27,24 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::app_icons::link_toggle;
 use craft_behavior::{SelectionChange, keyed};
 use craft_ui::buttons::Button;
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{
+    Bind, CollectionEvent, Entry, Gap, InspectorLabelColumn, LabelScheme, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    clicked, overlay::OverlayFit,
+};
 use craft_ui::dialog::Dialog;
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{Elide, Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
-use craft_ui::layout_components::Row;
+use craft_ui::layout_components::{Row, Stack};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_ui::patterns::form_dialogs::{BrowseLook, PathRow};
 use craft_ui::pickers::{ComboBox, Select};
+use craft_ui::runtime::env::{Env, with_values};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::TypeRole;
 use craft_ui::tabs::{Tab, TabKind, TabStrip};
-use craft_ui::text::link_toggle;
 use egui::Ui;
 use materialcraft_engine::core::Graph;
 use serde_json::{Value, json};
@@ -57,6 +61,22 @@ const PATTERNS: [&str; 3] = ["$(graph)_$(identifier)", "$(identifier)", "$(graph
 /// The footer buttons by the index they are given to the dialog
 const EXPORT_BUTTON: usize = 0;
 const SAVE_BUTTON: usize = 1;
+
+/// Share of the two-column dialog body kept for field labels across all four tabs.
+const LABEL_SHARE: f32 = 0.22;
+
+/// Batch shows the most rows: all material outputs, image options and one size pair.
+/// Use the expanded tree even while a branch is closed, so only the table's contents move.
+fn body_height(env: &Env, graphs: &[Graph]) -> f32 {
+    let tokens = &env.tokens;
+    let (size, gap) = (&tokens.size, &tokens.space.gap);
+    let field = size.row.item.max(size.control.md);
+    let tab_strip = size.control.md;
+    let fields = if cfg!(target_arch = "wasm32") { 4.0 } else { 5.0 };
+    let options = fields * field + (fields - 1.0) * gap.item;
+    let outputs = size.button + gap.row + size.control.md + outputs::expanded_rows(graphs) * size.row.tree;
+    tab_strip + options + outputs + field + 3.0 * gap.item
+}
 
 /// Open the Export window on `tab`
 pub(crate) fn open(app: &mut MaterialCraftApp, tab: ExportTab) {
@@ -102,19 +122,44 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     };
 
     // Export and Save settings keep the window open: Export closes it only when the export went through
-    let buttons = [
-        FooterButton::new(tr(export_label), DialogRole::Accept).stays_open(true),
-        FooterButton::new(tr("Save settings"), DialogRole::Other).stays_open(true),
-        FooterButton::new(tr("Close"), DialogRole::Cancel),
-    ];
-    let shown = Dialog::new(tr("Export outputs")).id_salt("export").opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
-        tabs(ui, &mut app.ui.export_tab);
-        let tab = app.ui.export_tab;
-        match tab {
-            ExportTab::FromGraph => from_graph(app, ui, &mut draft),
-            ExportTab::Batch => batch(app, ui, &mut draft),
-            ExportTab::MaterialX | ExportTab::Mcmat => material_tab::show(app, ui, &mut draft, tab),
+    let accept = FooterButton::new(tr(export_label), DialogRole::Accept).stays_open(true);
+    let cancel = FooterButton::new(tr("Close"), DialogRole::Cancel);
+    let save = std::cell::Cell::new(false);
+    let env = Env::of(ui);
+    let graphite = crate::appearance::is_graphite(&env);
+    let width = env.tokens.size.dialog.columns - 2.0 * env.tokens.space.pad.dialog;
+    let dialog = Dialog::new(tr("Export outputs")).id_salt("export").opened(Bind::bound(&mut open));
+    let dialog = if graphite {
+        dialog
+            .default_body_size(egui::vec2(width, body_height(&env, &app.session.pkg.graphs)))
+            .overlay(|overlay| overlay.fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true))
+            .buttons([accept, cancel])
+            .footer(|ui, _| save.set(clicked(&Button::new(tr("Save settings")).show(ui))))
+    } else {
+        dialog.buttons([accept, FooterButton::new(tr("Save settings"), DialogRole::Other).stays_open(true), cancel])
+    };
+    let shown = dialog.show(ui, |ui, _| {
+        let mut body = |ui: &mut Ui| {
+            tabs(ui, &mut app.ui.export_tab);
+            let tab = app.ui.export_tab;
+            match tab {
+                ExportTab::FromGraph => from_graph(app, ui, &mut draft),
+                ExportTab::Batch => batch(app, ui, &mut draft),
+                ExportTab::MaterialX | ExportTab::Mcmat => material_tab::show(app, ui, &mut draft, tab),
+            }
+        };
+        if !graphite {
+            return body(ui);
         }
+
+        let labels = InspectorLabelColumn::at_least(width * LABEL_SHARE);
+        with_values(
+            ui,
+            |values| {
+                values.set(labels);
+            },
+            |ui| Stack::new().fill_width().gap(Gap::Item).labels(LabelScheme::Inspector).show(ui, |ui, _| body(ui)).inner.unwrap_or_default(),
+        )
     });
 
     let mut close = false;
@@ -124,7 +169,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             app.ui.export = draft.clone();
             close = export(app, &draft);
         }
-        Some(SAVE_BUTTON) => {
+        _ if save.get() || (!graphite && shown.output.picked == Some(SAVE_BUTTON)) => {
             draft.saved = Some(true);
             app.ui.export = draft.clone();
             app.toast(tr("Export settings saved"), false);
@@ -183,7 +228,7 @@ fn from_graph(app: &mut MaterialCraftApp, ui: &mut Ui, settings: &mut ExportSett
     outputs_section(ui, settings, &mut app.ui.export_closed, graph.as_slice());
 
     Row::new().show(ui, |ui, _| {
-        let _ = Checkbox::new(Bind::bound(&mut settings.automatic)).label(tr("Automatic export when outputs change")).show(ui);
+        crate::toolbar::checkbox::bound(ui, tr("Automatic export when outputs change"), &mut settings.automatic);
         if settings.automatic {
             Text::new(tr("not available yet")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
@@ -200,12 +245,29 @@ fn batch(app: &mut MaterialCraftApp, ui: &mut Ui, settings: &mut ExportSettings)
     let sizes = size_entries();
     let size = &mut settings.batch;
     let (mut width, mut height, mut linked) = (size.width, size.height, size.linked);
-    Row::new().show(ui, |ui, _| {
-        Text::new(format!("{}:", tr("Output Size"))).shade(Shade::Muted).show(ui);
-        let _ = Select::new(tr("Output width"), Bind::bound(&mut width), &sizes).show(ui);
-        let _ = link_toggle(tr("Link width and height"), Bind::bound(&mut linked)).show(ui);
-        let _ = Select::new(tr("Output height"), Bind::bound(&mut height), &sizes).show(ui);
-    });
+    let graphite = crate::appearance::is_graphite(&Env::of(ui));
+    let mut pair = |ui: &mut Ui| {
+        let row = if graphite { Row::new().fill_width().gap(Gap::Tight) } else { Row::new() };
+        row.show(ui, |ui, _| {
+            if !graphite {
+                Text::new(format!("{}:", tr("Output Size"))).shade(Shade::Muted).show(ui);
+            }
+            let dimension = |ui: &mut Ui, label: &'static str, value: &mut u32| {
+                let select = Select::new(label, Bind::bound(value), &sizes);
+                let _ = if graphite { select.sizing(Sizing::FillWidth) } else { select }.show_picker(ui);
+            };
+            dimension(ui, tr("Output width"), &mut width);
+            let link = link_toggle(tr("Link width and height"), Bind::bound(&mut linked));
+            let link = if graphite { link.size(craft_theme::ControlSize::Sm).glyphs(craft_ui::style::GlyphRole::Tool) } else { link };
+            let _ = link.show(ui);
+            dimension(ui, tr("Output height"), &mut height);
+        });
+    };
+    if graphite {
+        Field::new(tr("Output Size")).show(ui, |ui, _| pair(ui));
+    } else {
+        pair(ui);
+    }
 
     // The graph's own size applies to both sides, and linked sides follow the one that changed
     if width != size.width {
@@ -219,17 +281,40 @@ fn batch(app: &mut MaterialCraftApp, ui: &mut Ui, settings: &mut ExportSettings)
 
 /// The "Outputs" heading, the outputs table and the All and None buttons
 fn outputs_section(ui: &mut Ui, settings: &mut ExportSettings, closed: &mut BTreeSet<String>, graphs: &[&Graph]) {
-    Text::new(tr("Outputs")).role(TypeRole::BodyStrong).show(ui);
-    outputs::table(ui, settings, closed, graphs);
-    Row::new().show(ui, |ui, _| {
-        for (label, include) in [("All", true), ("None", false)] {
-            if clicked(&Button::new(tr(label)).show(ui)) {
-                for graph in graphs {
-                    settings.include_all(graph, include);
+    let graphite = crate::appearance::is_graphite(&Env::of(ui));
+    let heading = |ui: &mut Ui| {
+        Text::new(tr("Outputs")).role(TypeRole::BodyStrong).show(ui);
+    };
+    let actions = |ui: &mut Ui, settings: &mut ExportSettings| {
+        let row = if graphite { Row::new().gap(Gap::Item) } else { Row::new() };
+        row.show(ui, |ui, _| {
+            for (label, include) in [("All", true), ("None", false)] {
+                if clicked(&Button::new(tr(label)).show(ui)) {
+                    for graph in graphs {
+                        settings.include_all(graph, include);
+                    }
                 }
             }
-        }
-    });
+        });
+    };
+    if graphite {
+        Stack::new().fill_width().gap(Gap::Row).show(ui, |ui, _| {
+            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                heading(ui);
+                actions(ui, settings);
+            });
+            outputs::table(ui, settings, closed, graphs);
+        });
+    } else {
+        heading(ui);
+        outputs::table(ui, settings, closed, graphs);
+        actions(ui, settings);
+    }
+}
+
+fn options(ui: &Ui, name: &'static str) -> FieldGroup {
+    let group = FieldGroup::new(name);
+    if crate::appearance::is_graphite(&Env::of(ui)) { group.gap(Gap::Item) } else { group }
 }
 
 /// The entries of the size lists; 0 is the graph's size
@@ -246,38 +331,36 @@ fn image_options(app: &MaterialCraftApp, ui: &mut Ui, settings: &mut ExportSetti
     };
     let preview = preview_graph.and_then(|graph| preview_file(settings, graph)).unwrap_or_default();
 
-    let formats: Vec<Entry<String>> = ExportFormat::all()
-        .map(|format| {
-            let title = format.title();
-            if format.available {
-                Entry::new(format.extension.to_string(), title)
-            } else {
-                Entry::new(format.extension.to_string(), format!("{title} - {}", tr("not available yet"))).closed_label(title)
-            }
-        })
-        .collect();
+    let formats: Vec<Entry<String>> =
+        ExportFormat::all().filter(|format| format.available).map(|format| Entry::new(format.extension.to_string(), format.title())).collect();
     let depths = [(0, "Output's format"), (8, "8 bits"), (16, "16 bits"), (32, "32 bits float")].map(|(depth, label)| Entry::new(depth, tr(label)));
     let patterns: Vec<Entry<String>> = PATTERNS.iter().map(|pattern| Entry::new((*pattern).to_owned(), *pattern)).collect();
 
     let browse = std::cell::Cell::new(false);
-    FieldGroup::new(tr("Image options")).show(ui, |ui, _| {
+    let graphite = crate::appearance::is_graphite(&Env::of(ui));
+    options(ui, tr("Image options")).show(ui, |ui, _| {
         #[cfg(not(target_arch = "wasm32"))]
         Field::new(tr("Destination")).show(ui, |ui, _| {
             browse.set(PathRow::new(tr("Destination"), Bind::bound(&mut settings.destination)).browse_look(BrowseLook::Icon).show(ui).browse);
         });
         Field::new(tr("Format")).show(ui, |ui, _| {
-            let _ = Select::new(tr("Format"), Bind::bound(&mut settings.format), &formats).sizing(Sizing::FillWidth).show(ui);
+            let _ = Select::new(tr("Format"), Bind::bound(&mut settings.format), &formats).sizing(Sizing::FillWidth).show_picker(ui);
         });
         Field::new(tr("Bit depth")).show(ui, |ui, _| {
-            let _ = Select::new(tr("Bit depth"), Bind::bound(&mut settings.depth), &depths).sizing(Sizing::FillWidth).show(ui);
+            let _ = Select::new(tr("Bit depth"), Bind::bound(&mut settings.depth), &depths).sizing(Sizing::FillWidth).show_picker(ui);
         });
         Field::new(tr("Pattern")).show(ui, |ui, _| {
-            let _ = ComboBox::new(tr("Pattern"), Bind::bound(&mut settings.pattern), &patterns).show(ui);
+            let field = ComboBox::new(tr("Pattern"), Bind::bound(&mut settings.pattern), &patterns);
+            let _ = if graphite { field.sizing(Sizing::FillWidth) } else { field }.show_picker(ui);
         });
         Field::new(tr("Preview")).show(ui, |ui, _| {
-            Text::new(preview.clone()).italic().show(ui);
+            let name = Text::new(preview.clone());
+            if graphite { name.elide(Elide::Middle) } else { name.italic() }.show(ui);
         });
     });
+    if settings.format == "dds" {
+        Text::new(tr("DDS uses each output’s format and mipmaps. Bit depth applies to outputs set to Default.")).role(TypeRole::Caption).show(ui);
+    }
     browse.get()
 }
 

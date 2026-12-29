@@ -36,7 +36,7 @@ fn prompt(app: &mut MaterialCraftApp) {
 /// A native file dialog asked for and waiting: the host's file service holds the pick unanswered.
 fn file_dialog(app: &mut MaterialCraftApp) {
     app.host = Arc::new(app.host.with_files(Arc::new(craft_host::ScriptedFiles::held())));
-    crate::native_dialogs::ask(app, crate::windows::package_dialog(true, false), crate::native_dialogs::Then::OpenPackage);
+    crate::native_dialogs::ask(app, crate::windows::package_dialog(true), crate::native_dialogs::Then::OpenPackage);
 }
 
 fn press(harness: &mut Harness<'static, MaterialCraftApp>, modifiers: Modifiers, key: Key) {
@@ -301,6 +301,48 @@ fn graph_alignment_keys_move_only_the_selection_and_undo_as_one_edit() {
 }
 
 #[test]
+fn reset_layout_brings_back_detached_graphs_and_does_not_reopen_image_tools() {
+    use crate::{docking::Panel, graph::view_tabs};
+    use egui::accesskit::Role;
+
+    let ui = serde_json::from_value(json!({
+        "graphToolbars": {"nodes": [70, 40]},
+        "functionToolbars": {"parent": [80, 50]},
+        "viewToolbars": {"image": "Top"},
+        "libraryTreeWidth": 130
+    }))
+    .unwrap();
+    let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), ui);
+    app.ui.dock.close(Panel::Explorer);
+    app.run("view.2d", json!({"information": true, "histogram": true, "tiled": true})).unwrap();
+    let first = app.view_tabs.active_id();
+    assert!(app.view_tabs.toggle_pin(first));
+    assert!(view_tabs::duplicate_current(&mut app));
+    let active = app.view_tabs.active_id();
+    assert!(view_tabs::toggle_float(&mut app, first) && view_tabs::toggle_float(&mut app, active));
+    let mut h = harness_of(app);
+    assert!(!h.state().ui.dock.is_open(Panel::Graph));
+    assert!(h.state().ui.dock.is_open(Panel::Histogram));
+
+    h.get_by_role_and_label(Role::MenuItem, "Windows").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "Reset layout").click();
+    h.run_steps(5);
+
+    let app = h.state();
+    assert!(view_tabs::floating_ids(app).is_empty());
+    assert_eq!(view_tabs::docked_id(app), Some(active));
+    assert!(app.view_tabs.pinned(first));
+    assert!(app.session.view2d.tiled);
+    let defaults = UiState::default();
+    assert_eq!(app.ui.dock, defaults.dock);
+    assert_eq!(app.ui.graph_toolbars, defaults.graph_toolbars);
+    assert_eq!(app.ui.function_toolbars, defaults.function_toolbars);
+    assert_eq!(app.ui.view_toolbars, defaults.view_toolbars);
+    assert_eq!(app.ui.library_tree_width, defaults.library_tree_width);
+}
+
+#[test]
 fn maximizing_the_panel_under_the_pointer_preserves_the_layout() {
     let mut harness = harness_of(sample_app());
     let before = harness.state().graph.view;
@@ -401,6 +443,7 @@ fn graph_search_takes_a_listed_variable_and_its_options() {
     let search = harness.get_by_label("Search in the graph").rect();
     let arrow = harness.get(By::new().role(egui::accesskit::Role::Button).label("Variables")).rect();
     let menu = harness.get(By::new().role(egui::accesskit::Role::Dialog).label("Variables")).rect();
+    assert!(search.contains_rect(arrow), "the Variables button {arrow:?} belongs inside Graph Search {search:?}");
     assert!((menu.left() - search.left()).abs() < 2.0 && (menu.right() - arrow.right()).abs() < 2.0, "menu {menu:?}, search {search:?}, arrow {arrow:?}");
     harness.get(By::new().role(egui::accesskit::Role::MenuItem).label("$size")).click();
     harness.run_steps(3);

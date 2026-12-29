@@ -1,11 +1,11 @@
 //! Help ▸ Home screen, also shown at startup: start a graph from a template, open a package or a
 //! recent one, and find the tutorials, documentation and community
 
-use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Shade, Text};
 use craft_ui::runtime::commands::CommandRef;
+use craft_ui::runtime::env::Env;
 use craft_ui::shell::{RecentFile, RecentSort, RecentView, StartAction, StartLayout, StartLink, StartPlace, StartScreen};
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -22,9 +22,9 @@ const LINKS: [(&str, &[(&str, &str)]); 2] = [
 
 /// Home as a tool window over the start screen: it leaves the app usable behind it, and closes on every action it runs
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    let templates = app.thumbs.templates(ui.ctx());
+    let templates = app.thumbs.bundled_templates(ui.ctx());
     let source = app.thumbs.template_source();
-    let cards: Vec<craft_ui::shell::Template> = crate::template_card::cards().iter().map(crate::template_card::template).collect();
+    let cards: Vec<craft_ui::shell::Template> = crate::template_card::cards().into_iter().map(crate::template_card::template).collect();
 
     // Home shares Help commands with the menu and automation
     // The rail puts Learn first and Community in the footer without headings
@@ -44,18 +44,27 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
 
     let mut open = app.ui.windows.home;
 
+    // Reserve padded rows for the template catalog link and the startup checkbox
+    // so the link does not push the second recent package below the fold.
+    const PAGE_SIZE: egui::Vec2 = egui::vec2(1018.0, 670.0);
+    let tokens = &Env::of(ui).tokens;
+    let padded_row = tokens.size.control.md + 2.0 * tokens.space.pad.control;
+    let initial_size = PAGE_SIZE + egui::vec2(0.0, 2.0 * padded_row + tokens.space.gap.section);
+
     // The rail and page scroll independently within the Home window
     let shown = Dialog::new(tr("Home"))
         .id_salt("home")
         .modeless()
         .resizable(true)
-        .overlay(|overlay| overlay.body_scroll(false).size(egui::vec2(1018.0, 670.0)))
+        .overlay(|overlay| overlay.body_scroll(false).size(initial_size))
         .opened(Bind::bound(&mut open))
+        .footer(|ui, _| crate::toolbar::checkbox::bound(ui, tr("Show at startup"), show_home))
         .show(ui, |ui, _| {
             // Home starts with the newest packages and does not save these choices
             let (mut view, mut sort) = (RecentView::List, RecentSort::Opened);
             StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &recent)
                 .home_layout(tr("Welcome to MaterialCraft"), &footer_links)
+                .page_paper(craft_ui::style::DataColor::new(egui::Color32::TRANSPARENT))
                 .layout(StartLayout::Greeting)
                 .new_label(tr("New graph..."))
                 .open_label(tr("Open package..."))
@@ -64,6 +73,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
                 .picture_aspect(1, 1)
                 .card_zoom(1.0)
                 .templates_title(tr("Start from a template"))
+                .more_templates(tr("Browse all templates"))
                 .recent_title(tr("Recent packages"))
                 .max_recent(recent.len())
                 .thumbnails(&templates, &source)
@@ -74,9 +84,6 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
                     .shade(Shade::Muted)
                     .show(ui);
                     Text::new(version.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                })
-                .section(StartPlace::AfterSections, |ui, _| {
-                    let _ = Checkbox::new(Bind::bound(&mut *show_home)).label(tr("Show at startup")).show(ui);
                 })
                 .show(ui)
                 .actions
@@ -95,7 +102,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
 fn run_action(app: &mut MaterialCraftApp, ctx: &egui::Context, action: StartAction) {
     let waits = crate::native_dialogs::pending(app);
     match action {
-        StartAction::New => {
+        StartAction::New | StartAction::MoreTemplates => {
             app.ui.windows.home = false;
             crate::new_graph_dialog::open(app, materialcraft_engine::core::GraphKind::Material);
         }
@@ -109,11 +116,11 @@ fn run_action(app: &mut MaterialCraftApp, ctx: &egui::Context, action: StartActi
             app.ui.windows.home = false;
         }
         StartAction::UseTemplate(id) if !waits => {
-            if let Some(card) = crate::template_card::cards().iter().find(|card| card.id == id) {
+            if let Some(card) = materialcraft_engine::samples::starter(&id) {
                 begin_with(app, card);
             }
         }
-        // The props Home sets offer no other action (no remove, pinned folders or more templates).
+        // Home offers no actions for pinned folders or removing files
         _ => {}
     }
 }
@@ -121,8 +128,7 @@ fn run_action(app: &mut MaterialCraftApp, ctx: &egui::Context, action: StartActi
 /// A card opens the New graph dialog with its template chosen
 fn begin_with(app: &mut MaterialCraftApp, card: &TemplateCard) {
     app.ui.windows.home = false;
-    crate::new_graph_dialog::open(app, card.kind);
-    app.ui.new_graph_template = card.id.to_string();
+    crate::new_graph_dialog::open_with(app, card);
 }
 
 /// The name a recent package is listed by: its file name, else the whole path

@@ -29,20 +29,18 @@ fn default_view(prefs: &Prefs) -> std::borrow::Cow<'_, materialcraft_engine::Vie
 }
 
 pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
-    let view = default_view(prefs);
-
     let mut page = PageSpec::new(PROJECTS, tr(PROJECTS_TITLE), Vec::new());
     page.groups = vec![
         GroupSpec::new(
             Some(tr("Default 3D view")),
-            vec![RowSpec::new(STATUS, tr("Default 3D view"), RowKind::CustomRows), RowSpec::new(ENVIRONMENT, tr("Default environment"), RowKind::CustomRows)],
+            vec![RowSpec::new(STATUS, tr("Default 3D view"), RowKind::CustomRows), RowSpec::new(ENVIRONMENT, tr("Default environment"), RowKind::Custom)],
         ),
         GroupSpec::new(
             Some(tr("Default lighting state")),
             vec![
-                RowSpec::new(AMBIENT, tr("Ambient Light"), RowKind::Bool(view.ambient.enabled)),
-                RowSpec::new(LIGHT_1, tr("Point Light 1"), RowKind::Bool(view.lights[0].enabled)),
-                RowSpec::new(LIGHT_2, tr("Point Light 2"), RowKind::Bool(view.lights[1].enabled)),
+                RowSpec::new(AMBIENT, tr("Ambient Light"), RowKind::CustomRows),
+                RowSpec::new(LIGHT_1, tr("Point Light 1"), RowKind::CustomRows),
+                RowSpec::new(LIGHT_2, tr("Point Light 2"), RowKind::CustomRows),
                 RowSpec::new(BUILT_IN, tr("Use the built-in default"), RowKind::CustomRows).enabled(prefs.default_view3d.is_some()),
             ],
         ),
@@ -61,6 +59,19 @@ pub(super) fn set(prefs: &mut Prefs, key: &str, value: PrefValue) {
 
 pub(super) fn custom_row(prefs: &mut Prefs, ui: &mut Ui, key: &str) -> bool {
     match key {
+        AMBIENT | LIGHT_1 | LIGHT_2 => {
+            let view = default_view(prefs);
+            let (label, mut on) = match key {
+                AMBIENT => (tr("Ambient Light"), view.ambient.enabled),
+                LIGHT_1 => (tr("Point Light 1"), view.lights[0].enabled),
+                _ => (tr("Point Light 2"), view.lights[1].enabled),
+            };
+            let changed = super::check(ui, label, &mut on);
+            if changed {
+                set(prefs, key, PrefValue::Bool(on));
+            }
+            changed
+        }
         ENVIRONMENT => {
             let original = &default_view(prefs).environment;
             let mut selected = original.clone();

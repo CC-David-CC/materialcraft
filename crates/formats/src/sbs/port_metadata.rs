@@ -14,7 +14,12 @@ pub(super) fn read(element: XmlNode, dependencies: &std::collections::HashMap<St
             color_space: child_value(row, "colorspace").map(str::to_owned),
         })
         .collect();
-    let entries = child_element(element, "metadata")
+    let entries = read_entries(element, dependencies);
+    GraphPortMetadata { usages, entries, visible_if: child_value(element, "visibleIf").unwrap_or_default().into(), widget: None }
+}
+
+pub(super) fn read_entries(element: XmlNode, dependencies: &std::collections::HashMap<String, String>) -> Vec<materialcraft_core::MetadataEntry> {
+    child_element(element, "metadata")
         .into_iter()
         .flat_map(|meta| meta.children())
         .filter_map(|entry| {
@@ -37,8 +42,7 @@ pub(super) fn read(element: XmlNode, dependencies: &std::collections::HashMap<St
             };
             Some(MetadataEntry { key, kind, value, package })
         })
-        .collect();
-    GraphPortMetadata { usages, entries, visible_if: child_value(element, "visibleIf").unwrap_or_default().into(), widget: None }
+        .collect()
 }
 
 pub(super) fn apply(node: &mut Node, metadata: std::sync::Arc<GraphPortMetadata>) {
@@ -52,22 +56,8 @@ pub(super) fn apply(node: &mut Node, metadata: std::sync::Arc<GraphPortMetadata>
 }
 
 pub(super) fn write(out: &mut String, node: &Node, writer: &mut super::sbs_writer::SbsWriter) {
-    if let Some(metadata) = node.port_metadata.as_deref().filter(|m| !m.entries.is_empty()) {
-        out.push_str("<metadata>");
-        for entry in &metadata.entries {
-            let tag = match entry.kind {
-                materialcraft_core::MetadataKind::String => "treestr",
-                materialcraft_core::MetadataKind::Url => "treeurl",
-            };
-            let value = if entry.kind == materialcraft_core::MetadataKind::Url && !entry.value.is_empty() && !entry.value.contains("://") {
-                let uid = entry.dependency().map_or(super::constant::SELF_DEPENDENCY_UID, |path| writer.external_package_uid(path));
-                format!("pkg:///{}?dependency={uid}", entry.value)
-            } else {
-                entry.value.clone()
-            };
-            let _ = write!(out, "<{tag}><name v=\"{}\"/><value v=\"{}\"/></{tag}>", xml_escape(&entry.key), xml_escape(&value));
-        }
-        out.push_str("</metadata>");
+    if let Some(metadata) = &node.port_metadata {
+        write_entries(out, &metadata.entries, writer);
     }
     let rows = node.usage_bindings();
     if !rows.is_empty() {
@@ -79,6 +69,26 @@ pub(super) fn write(out: &mut String, node: &Node, writer: &mut super::sbs_write
     }
     if let Some(condition) = node.port_metadata.as_ref().map(|data| &data.visible_if).filter(|value| !value.is_empty()) {
         let _ = write!(out, "<visibleIf v=\"{}\"/>", xml_escape(condition));
+    }
+}
+
+pub(super) fn write_entries(out: &mut String, entries: &[materialcraft_core::MetadataEntry], writer: &mut super::sbs_writer::SbsWriter) {
+    if !entries.is_empty() {
+        out.push_str("<metadata>");
+        for entry in entries {
+            let tag = match entry.kind {
+                materialcraft_core::MetadataKind::String => "treestr",
+                materialcraft_core::MetadataKind::Url => "treeurl",
+            };
+            let value = if let Some(path) = materialcraft_core::metadata_resource_path(entry) {
+                let uid = entry.dependency().map_or(super::constant::SELF_DEPENDENCY_UID, |path| writer.external_package_uid(path));
+                format!("pkg:///{path}?dependency={uid}")
+            } else {
+                entry.value.clone()
+            };
+            let _ = write!(out, "<{tag}><name v=\"{}\"/><value v=\"{}\"/></{tag}>", xml_escape(&entry.key), xml_escape(&value));
+        }
+        out.push_str("</metadata>");
     }
 }
 

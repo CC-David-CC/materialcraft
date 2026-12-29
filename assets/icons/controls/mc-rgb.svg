@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" stroke-linejoin="round">
+  <path d="M0 0h5v16h-5Z" class="fixed" fill="#ff3030"/>
+  <path d="M5 0h5v16h-5Z" class="fixed" fill="#30ee56"/>
+  <path d="M10 0h5v16h-5Z" class="fixed" fill="#00abff"/>
+</svg>

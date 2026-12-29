@@ -185,16 +185,26 @@ impl GpuView {
     }
 
     pub fn collect(app: &mut MaterialCraftApp, ctx: &egui::Context, wanted: u64, moving_content: Option<u64>) {
+        Self::poll(app, Some((ctx, wanted, moving_content)));
+    }
+
+    /// Leave the worker in charge of its viewport until it returns it.
+    pub(super) fn collect_hidden(app: &mut MaterialCraftApp) {
+        Self::poll(app, None);
+    }
+
+    fn poll(app: &mut MaterialCraftApp, target: Option<(&egui::Context, u64, Option<u64>)>) {
         let previous_renderer = super::renderer_label(app);
         let Some(gpu) = &mut app.view3d.gpu else { return };
         let Some(pending) = gpu.pending.take() else { return };
 
         match pending.result.try_recv() {
             Ok(mut finished) => {
-                let current = pending.key == wanted || !pending.full && moving_content == Some(pending.content);
+                let current =
+                    target.is_some_and(|(_, wanted, moving_content)| pending.key == wanted || !pending.full && moving_content == Some(pending.content));
 
                 // A frame of another view still replaces an older picture when nothing was shown since it started
-                let newer = finished.frame.is_ok() && app.view3d.renders == pending.renders;
+                let newer = target.is_some() && finished.frame.is_ok() && app.view3d.renders == pending.renders;
                 let allowed = (current || newer) && !finished.scene.scene.host_copy_failed() && gpu.available() && app.session.cook_resources.gpu_filters;
                 if !allowed || finished.frame.is_err() {
                     finished.viewport.clear_path();
@@ -202,7 +212,7 @@ impl GpuView {
                 }
 
                 gpu.viewport = Some(finished.viewport);
-                if allowed {
+                if let Some((ctx, ..)) = target.filter(|_| allowed) {
                     let frame = match finished.frame {
                         Ok(frame) => frame,
                         Err(error) => {

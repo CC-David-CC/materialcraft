@@ -6,7 +6,6 @@ use craft_ui::patterns::preferences::{GroupSpec, PageSpec, PrefValue, RowKind, R
 use egui::Ui;
 
 use super::preferences_page::{LIBRARY, LIBRARY_TITLE};
-use crate::MaterialCraftApp;
 use crate::i18n::tr;
 use crate::state::Prefs;
 
@@ -36,12 +35,15 @@ pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
         RowSpec::new(PREVIEWS, tr("Maximum stored previews"), RowKind::int(i64::from(prefs.library_cache.max_previews), previews_range())),
     ];
     #[cfg(target_arch = "wasm32")]
-    let cache = vec![rebuild];
+    let cache = {
+        let _ = prefs;
+        vec![rebuild]
+    };
 
     let mut page = PageSpec::new(LIBRARY, tr(LIBRARY_TITLE), Vec::new());
     page.groups = vec![
         GroupSpec::new(Some(tr("Library preview cache")), cache),
-        GroupSpec::new(Some(tr("Layout")), vec![RowSpec::new(LIST, tr("Show the library as a list"), RowKind::Bool(prefs.library_list))]),
+        GroupSpec::new(Some(tr("Layout")), vec![RowSpec::new(LIST, tr("Items"), RowKind::Custom).keywords(tr("Show the library as a list"))]),
     ];
     page
 }
@@ -66,9 +68,12 @@ pub(super) fn set(prefs: &mut Prefs, key: &str, value: PrefValue) {
 }
 
 /// The Rebuild thumbnails button throws the stored previews away at once, not on Apply: it changes no preference.
-pub(super) fn custom_row(app: &mut MaterialCraftApp, ui: &mut Ui, key: &str) -> bool {
+pub(super) fn custom_row(model: &mut super::PrefsDraft<'_>, ui: &mut Ui, key: &str) -> bool {
+    if key == LIST {
+        return super::check(ui, tr("Show the library as a list"), &mut model.draft_mut().prefs.library_list);
+    }
     if key == REBUILD && Button::new(tr("Rebuild thumbnails")).show(ui).clicked() {
-        app.run("library.cache.clear", serde_json::json!({}));
+        model.app.run("library.cache.clear", serde_json::json!({}));
     }
     false
 }

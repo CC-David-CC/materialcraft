@@ -1,4 +1,4 @@
-use crate::commands::{CommandSpec, bad, has_graph, point, strp, u64p};
+use crate::commands::{CommandSpec, always, bad, has_graph, point, strp, u64p};
 use crate::{AnnotationSelection, AnnotationTarget, Result, Session, cmd};
 use materialcraft_core::Pin;
 use serde_json::{Value, json};
@@ -7,7 +7,15 @@ use serde_json::{Value, json};
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("graph.pin.add", "Add Navigation pin", [], None, "{name?, description?, at? [x, y], function?, pattern?}", has_graph, add),
-        cmd!("graph.pin.edit", "Edit Navigation pin", [], None, "{id, description?, at? [x, y], function?, pattern?}", has_graph, edit),
+        cmd!(
+            "graph.pin.edit",
+            "Edit Navigation pin",
+            [],
+            None,
+            "{id, description?, at? [x, y], function?, pattern?, document?, graph?, canvas?}",
+            always,
+            edit
+        ),
         cmd!("graph.pin.delete", "Delete pin", [], None, "{id, function?, pattern?}", has_graph, delete),
     ]
 }
@@ -31,20 +39,17 @@ fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
 }
 
 fn edit(session: &mut Session, parameters: &Value) -> Result<Value> {
-    let target = AnnotationTarget::resolve(session, parameters)?;
     let id = u64p(parameters, "id").ok_or_else(|| bad("graph.pin.edit", "`id` is required"))?;
-    let mut items = target.items(session)?;
-    let pin = items.pins.iter_mut().find(|pin| pin.id == id).ok_or_else(|| bad("graph.pin.edit", format!("no pin {id}")))?;
-    if let Some(description) = strp(parameters, "description").or_else(|| strp(parameters, "name")) {
-        pin.name = description.into();
-    }
-    if let Some(position) = point(parameters, "at") {
-        pin.pos = position;
-    }
+    AnnotationTarget::edit(session, parameters, id, "Edit pin", |items| {
+        let pin = items.pins.iter_mut().find(|pin| pin.id == id).ok_or_else(|| bad("graph.pin.edit", format!("no pin {id}")))?;
+        if let Some(description) = strp(parameters, "description").or_else(|| strp(parameters, "name")) {
+            pin.name = description.into();
+        }
+        if let Some(position) = point(parameters, "at") {
+            pin.pos = position;
+        }
 
-    session.edit_merged(&format!("pin:{target:?}:{id}"), "Edit pin", |session| {
-        target.replace(session, items)?;
-        Ok(Value::Null)
+        Ok(())
     })
 }
 

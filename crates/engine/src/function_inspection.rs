@@ -1,5 +1,5 @@
 use crate::FunctionGraphTarget;
-use materialcraft_core::{FunctionGraph, Graph, Value};
+use materialcraft_core::{BaseParameter, FunctionGraph, Graph, Value};
 
 pub fn warnings_for(document: &Graph, target: &FunctionGraphTarget, function: &FunctionGraph) -> Vec<String> {
     let mut messages = materialcraft_nodes::function::warnings(function);
@@ -21,6 +21,12 @@ pub fn warnings(graph: &Graph) -> Vec<(FunctionGraphTarget, Vec<String>)> {
     };
     if let Some(function) = &graph.function {
         inspect(FunctionGraphTarget::Graph, function);
+    }
+    if let Some(function) = &graph.seed_function {
+        inspect(FunctionGraphTarget::GraphBase { parameter: BaseParameter::RandomSeed }, function);
+    }
+    if let Some(function) = &graph.output_size_function {
+        inspect(FunctionGraphTarget::GraphBase { parameter: BaseParameter::OutputSize }, function);
     }
 
     for node in &graph.nodes {

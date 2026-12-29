@@ -185,14 +185,14 @@ fn resource_counts_do_not_truncate_saved_packages() {
 }
 
 #[test]
-fn archives_preserve_all_linked_packages() {
+fn archives_keep_all_loaded_graph_references_external() {
     let mut original = Package::new("Dependencies");
     let mut graph = Graph::new("Material");
     let mut source = Package::new("Source");
     source.graphs.push(Graph::new("Material"));
     let source = std::sync::Arc::new(source);
     for index in 0..65 {
-        let path = format!("/source/{index}.sbs");
+        let path = format!("source/{index}.sbs");
         let node = graph.add_node("graph_instance", [0.0; 2]);
         graph.node_mut(node).unwrap().instance = Some(GraphInstance {
             label: String::new(),
@@ -210,36 +210,35 @@ fn archives_preserve_all_linked_packages() {
     let read = project::read(&files.zip().unwrap(), "dependencies.mcraft").unwrap();
 
     assert!(read.warnings.is_empty(), "{:?}", read.warnings);
-    assert_eq!(read.pkg.dependencies.len(), original.dependencies.len() + 1);
-
-    for node in &read.pkg.graphs[0].nodes {
-        let instance = node.instance.as_ref().unwrap();
-        assert!(read.pkg.dependencies[&instance.package].graph_by_name(&instance.graph).is_some());
+    assert_eq!(files.files.len(), 1, "an editable project only needs the root SBS");
+    assert_eq!(read.pkg.graphs[0].instances().count(), original.dependencies.len());
+    for (instance, expected) in read.pkg.graphs[0].instances().zip(original.graphs[0].instances()) {
+        assert_eq!(instance.package, expected.package);
+        assert!(original.dependencies[&instance.package].graph_by_name(&instance.graph).is_some());
     }
 }
 
 #[test]
-fn archives_bundle_linked_graphs_and_can_be_converted_back_to_sbs() {
-    let source = package();
+fn saving_an_sbs_download_keeps_its_graphs_and_assets_beside_the_project() {
+    let source = ProjectFiles::build(&package(), "material.sbs", false).unwrap();
     let mut package = Package::new("Consumer");
     let mut graph = Graph::new("Graph");
     let id = graph.add_node("graph_instance", [0.0; 2]);
     graph.node_mut(id).unwrap().instance = Some(GraphInstance {
         label: String::new(),
-        package: "/source/material.sbs".into(),
+        package: "source/material.sbs".into(),
         graph: "Material".into(),
         inputs: Vec::new(),
         outputs: Vec::new(),
         defaults: Default::default(),
     });
     package.graphs.push(graph);
-    package.dependencies.insert("/source/material.sbs".into(), std::sync::Arc::new(source));
-    let files = ProjectFiles::build(&package, "consumer.mcraft", true).unwrap();
-    let read = project::read(&files.zip().unwrap(), "consumer.mcraft").unwrap();
+    let mut files = ProjectFiles::build(&package, "consumer.sbs", false).unwrap();
+    files.files.extend(source.files.into_iter().map(|(path, bytes)| (format!("source/{path}"), bytes)));
+    let read = project::read(&files.zip().unwrap(), "consumer_sbs.zip").unwrap();
 
     assert!(read.warnings.is_empty(), "{:?}", read.warnings);
     let reference = &read.pkg.graphs[0].nodes[0].instance.as_ref().unwrap().package;
-    assert!(reference.starts_with("mcraft://"));
     let dependency = read.pkg.dependencies.get(reference).unwrap();
     assert_eq!(dependency.resources[1].bytes.as_slice(), SVG);
 
@@ -248,6 +247,21 @@ fn archives_bundle_linked_graphs_and_can_be_converted_back_to_sbs() {
 
     assert!(xml.contains("resources/packages/"));
     assert!(!xml.contains("mcraft://"));
-    assert!(!xml.contains("/source/material.sbs"));
+    assert!(!xml.contains("source/material.sbs"));
     assert!(native.files.keys().any(|name| name.ends_with(".svg")));
+
+    let migrated = ProjectFiles::build(&read.pkg, "new.mcraft", true).unwrap();
+    assert!(migrated.zip().is_err(), "a download cannot silently omit private graphs");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.mcraft");
+    migrated.write_archive(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let unpacked = project::unpack(&bytes).unwrap();
+    assert_eq!(unpacked.files.len(), 1, "only the root belongs in the new archive");
+    let reopened = project::read(&bytes, "new.mcraft").unwrap();
+    let reference = &reopened.pkg.graphs[0].instances().next().unwrap().package;
+    assert!(dir.path().join(reference).is_file());
+    for (name, asset) in &migrated.sidecars {
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), asset.as_slice());
+    }
 }

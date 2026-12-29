@@ -7,9 +7,10 @@ them). Everything below the UI is plain Rust with no UI toolkit and builds for
 `wasm32-unknown-unknown`.
 
 ```text
-L0  core      the craft-material-document crate from storytold/craft-libs, imported as materialcraft_core:
-              Package → Graph → Node / Connection / Frame / Comment / Pin / ExposedParameter;
-              Value (float, vectors, int, bool, color, enum, text, curve, gradient, function graph)
+L0  core      materialcraft-core in crates/core extends craft-material-document from storytold/craft-libs.
+              The app owns Package, Graph, graph snapshots and indexes, Node, Resource, graph template
+              settings, output usages and preview channels. Shared types include Value, function graphs,
+              port metadata, base parameters, annotations, curves and gradients.
 L0  image     the craft-texture crate from storytold/craft-libs: grayscale or RGBA f32 planes behind an
               Arc (free to share); repeat/clamp sampling, bilinear, box/bilinear resampling, sRGB, 8-bit display
 L0  geom      meshes, primitives (rounded cube, sphere, cylinder, plane, torus, material ball), BVH, camera
@@ -32,6 +33,11 @@ L5  ui-egui   the egui shell: docking (craft-ui), graph editor, library, propert
               dialogs, menus, control channel with synthetic input
 apps          materialcraft (desktop), materialcraft-cli, materialcraft-web
 ```
+
+MaterialCraft keeps `Graph`, `Node` and `Package` in `crates/core` while the project and
+material file formats are being finalized. This lets the app change how these types handle
+links, editing and publication without changing the shared API on each revision. Once
+the formats are stable, a separate change can move reusable definitions into `craft-libs`.
 
 ## Cooking
 
@@ -166,14 +172,19 @@ the current graph zoom. Asking whether to save the active package keeps its came
 The Explorer New submenu creates items immediately with numbered default names, advancing past
 name conflicts in the destination folder. Rename remains an explicit context-menu action.
 
-`sbs://` resolves beneath `assets/sbs/`. A link such as `sbs://materials/pbr/bricks_001.sbs`
-selects `assets/sbs/materials/pbr/bricks_001.mcraft`. The resolver tries the same relative
-path with the `.sbs` extension only when the archive is absent. Both formats share one catalog
-entry. Saved links keep the `.sbs` spelling for interoperability. The bundled archives contain
-`package.sbs` and refer to other packages and shared resources by alias to avoid duplicating them.
+For a graph package such as `sbs://materials/pbr/bricks_001.sbs`, a project first checks
+its own directory for `bricks_001.mcraft`, then `bricks_001.sbs`. If neither exists, it
+checks `assets/sbs/materials/pbr/bricks_001.mcraft`, then the corresponding `.sbs` file.
+The resolver identifies local files by their full paths so projects in different directories
+can override the same library link independently. Saved links keep the original `sbs://`
+alias and `.sbs` spelling. Both storage formats share one catalog entry.
 Native installations can place the library beside the executable or set `MATERIALCRAFT_SBS_DIR`.
 Installed and browser builds also embed the standard library. Alias paths cannot escape that root. The Function
 Library lists these source graphs and inserts references into Function and processor canvases.
+The engine embeds the editable project archives in `assets/sbs/starters/` directly for desktop,
+headless and browser builds. Starters link to reusable graphs under `assets/sbs/components/`.
+The node library omits the built-in `starters/` folder from disk scans and its embedded
+fallback. A separate user library can still organize its own packages under `starters/`.
 Library aliases and packages under the app's `assets/` directory (in the source tree or beside
 the executable) are read-only on disk. The Explorer marks them with a lock on the package icon.
 You can edit a graph in memory. Save asks for a new
@@ -318,15 +329,14 @@ Other imported format headers carry through subsequent saves. `updaterVersion` r
 workspace release that wrote the file.
 
 A release number in a linked SBS header opens quietly. Saving the source itself
-corrects the header. A MaterialCraft archive save also writes the corrected headers
-of its bundled copies. Opening or saving a caller leaves external files untouched.
+corrects the header. Opening or saving a caller leaves external files untouched.
 
-The loader tries the saved path first. For a missing external package it tries
+For ordinary paths the loader tries the saved path first. For a missing external package it tries
 the same filename beside the referring file, then the same stem with the other
 project extension (`.sbs` or `.mcraft`). Package reads use the caller's access rules
 and shared dependency read budget. A library link keeps its `.sbs` spelling when
 the underlying file is a `.mcraft` archive. A relative asset can also be found
-beside its owner. Inside a `.mcraft` archive, a missing member can match a unique filename
+beside its owner. Inside a legacy `.mcraft` archive, a missing member can match a unique filename
 elsewhere in that archive. A member reference never falls back to a disk file.
 Reloading replaces the archive's private members so a cached copy cannot hide a
 broken link.
@@ -438,10 +448,12 @@ while discrete edits always receive their own undo entry.
 
 ## Files
 
-SBS XML is the document representation. A native `.sbs` saves assets in an adjacent `resources/`
-directory and references them with relative paths. A `.mcraft` is a ZIP containing the fixed root
-entry `package.sbs` and `resources/`, with no manifest or private graph payload. Both formats open,
-save, reload and save copies independently. The same clean-room SBS codec writes native filters,
+SBS XML is the document representation. The default `.mcraft` project is a ZIP with a single
+`package.sbs` and its non-SBS assets under `resources/`. A plain `.sbs` saves assets in an
+adjacent `resources/` directory and references them with relative paths. Both project formats
+retain references to other packages. Publishing a `.mcmat` material resolves those links,
+writes each reachable graph once in `source.sbs` and stores the required assets under
+`resources/` in the same ZIP. The same clean-room SBS codec writes native filters,
 ports, parameters, function graphs, pattern graphs and resources. Unsupported imports produce
 warnings; unknown nodes remain placeholders.
 
@@ -466,8 +478,10 @@ asset filenames avoid overwriting resources shared by another SBS and allow the 
 last. Missing assets cause saving to fail. Existing unreferenced files are left in place. Archives
 are read in memory and validate paths, duplicate entries, symlinks and malformed data. Project I/O
 and resource imports impose no fixed file-size, resource-count or linked-package-count ceilings.
-Referenced packages are included under `resources/packages/`;
-unresolved installed-library aliases retain their `sbs://` references. Autosaves use `.mcraft`.
+Autosaves use `.mcraft`. Older archives can contain private packages with no external
+file to link to. A disk save extracts those members under `resources/packages/` beside
+the project and records their relative paths. Keep these extracted files with the project.
+Existing filesystem links and library aliases stay external.
 
 Explorer shows its reserved Resources folder once it contains assets or subfolders. Its Import
 submenu accepts bitmaps or SVG vector graphics into the selected asset folder. Subfolders can be

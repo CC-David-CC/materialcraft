@@ -1,7 +1,11 @@
 //! The annotations of the active editor: backdrops, notes and markers on the framework node graph.
 
+mod comment_ink;
+mod navigation_pin;
+pub(crate) use comment_ink::style_text;
+
 use craft_behavior::EditEvent;
-use craft_ui::graph::{AnnotationEvent, AnnotationKey, AnnotationRect, Backdrop, Marker, Note};
+use craft_ui::graph::{AnnotationEvent, AnnotationKey, AnnotationRect, Backdrop, Note};
 use craft_ui::style::DataColor;
 use egui::{Color32, Rect, Vec2, pos2, vec2};
 use materialcraft_engine::core::{CanvasAnnotations, Comment, Frame, Pin, linear_to_srgb};
@@ -16,6 +20,12 @@ use crate::MaterialCraftApp;
 const NOTE_HEIGHT: f32 = 16.0;
 /// A move or resize shorter than this, in graph units, commits nothing.
 const SLOP: f32 = 0.5;
+
+/// Frame headings and navigation markers share a document face and scale with the canvas.
+fn label_font(zoom: f32) -> egui::FontId {
+    const LABEL_SIZE: f32 = 18.0;
+    egui::FontId::proportional((LABEL_SIZE * zoom).max(1.0))
+}
 
 /// The owned annotation items of the active editor and the selected key, each already placed where this pass shows
 /// it: shifted by a move preview, resized by a resize preview.
@@ -45,11 +55,6 @@ impl AnnotationLayers {
     /// The comments as the node graph's notes; each wraps to its comment's width.
     pub(crate) fn notes(&self) -> Vec<Note<'_>> {
         self.comments.iter().map(|comment| Note::new(comment.id, note_rect(comment), &comment.text)).collect()
-    }
-
-    /// The pins as the node graph's markers.
-    pub(crate) fn markers(&self) -> Vec<Marker<'_>> {
-        self.pins.iter().map(|pin| Marker::new(pin.id, pos2(pin.pos[0], pin.pos[1]), &pin.name)).collect()
     }
 
     /// The selected annotation, at most one.

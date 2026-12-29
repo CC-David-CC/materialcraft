@@ -18,6 +18,7 @@ pub(super) fn definition() -> NodeDefinition {
         .choice("mode", "Blending mode", BLEND_MODES, 0)
         .boolean("alpha", "Alpha blending", true)
         .choice("color_blending", "Alpha interpretation", &["Source alpha", "Ignore alpha", "Straight", "Premultiplied"], 0)
+        .text("crop_shape", "Crop shape", "")
         .float4("crop", "Cropping area", FULL_AREA, 0.0, 1.0)
         .any_out()
         .cook(blend)
@@ -29,7 +30,21 @@ const FULL_AREA: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 /// The cropping rectangle when it restricts the blend to part of the image.
 /// Fast paths that forward or reduce an input apply only without one.
 pub fn blend_crop(params: &std::collections::BTreeMap<String, materialcraft_core::Value>) -> Option<[f32; 4]> {
-    let area = params.get("crop").and_then(materialcraft_core::Value::as_vec4)?;
+    let shape = match params.get("crop_shape") {
+        Some(materialcraft_core::Value::Text(shape)) => shape.as_str(),
+        _ => "",
+    };
+    if shape == "disabled" {
+        return None;
+    }
+
+    let area = params.get("crop").and_then(materialcraft_core::Value::as_vec4).unwrap_or(FULL_AREA);
+    // Nonrectangular areas and invalid shapes must reach the full cook, even
+    // when their bounding rectangle covers every pixel.
+    if !matches!(shape, "" | "rectangle") {
+        return Some(area);
+    }
+
     let [left, right, top, bottom] = area;
     let unrestricted = |start: f32, end: f32| start > end || (start <= 0.0 && end >= 1.0);
     (!(unrestricted(left, right) && unrestricted(top, bottom))).then_some(area)
@@ -76,6 +91,11 @@ fn blend(context: &CookContext) -> CookResult {
 
 /// Cook with the resolved opacity and whether its expression reads an exposed graph parameter.
 pub fn blend_with_opacity(context: &CookContext, dynamic_opacity: bool) -> CookResult {
+    let ellipse = match context.text("crop_shape") {
+        "" | "rectangle" | "disabled" => false,
+        "ellipse" => true,
+        other => return Err(format!("Unsupported crop shape {other}")),
+    };
     let (mode, opacity) = (context.i("mode"), context.f("opacity"));
 
     // Bound computed opacity to the mode's range before applying the mask
@@ -128,7 +148,15 @@ pub fn blend_with_opacity(context: &CookContext, dynamic_opacity: bool) -> CookR
         // Outside the cropping area the background passes as if the foreground had no weight
         let inside = crop.is_none_or(|[left, right, top, bottom]| {
             let (u, v) = ((x as f32 + 0.5) / w, (y as f32 + 0.5) / h);
-            within(u, left, right) && within(v, top, bottom)
+            if ellipse {
+                let axis = |value: f32, start: f32, end: f32| {
+                    let (start, end) = if start > end { (0.0, 1.0) } else { (start, end) };
+                    if start == end { f32::INFINITY } else { (2.0 * value - start - end) / (end - start) }
+                };
+                axis(u, left, right).powi(2) + axis(v, top, bottom).powi(2) <= 1.0
+            } else {
+                within(u, left, right) && within(v, top, bottom)
+            }
         });
         let (x, y) = (x as i64, y as i64);
         if !inside {

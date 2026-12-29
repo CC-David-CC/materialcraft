@@ -16,20 +16,11 @@ pub fn decode_with_color_space(bytes: &[u8], space: BitmapColorSpace) -> Result<
         return guard(|| crate::dds_image::decode(bytes, space == BitmapColorSpace::Linear), || FormatError::Image("DDS decoder failed".into()));
     }
 
-    const SVG_SNIFF_BYTES: usize = 4096;
-    if std::str::from_utf8(bytes.get(..bytes.len().min(SVG_SNIFF_BYTES)).unwrap_or_default()).is_ok_and(|text| text.contains("<svg")) {
+    if is_svg(bytes) {
         return guard(|| crate::svg::decode(bytes), || FormatError::Image("SVG decoder failed".into()));
     }
 
-    let limits = CodecLimits::new(MAX_SIDE, MAX_SIDE, u64::from(MAX_SIDE) * u64::from(MAX_SIDE), MAX_DECODE_BYTES);
-    let opts = DecodeOptions { limits, keep_orientation: true };
-    let format = craft_image_codecs::detect(bytes).unwrap_or(Format::Tga);
-    let failed = || FormatError::Image("the decoder failed on this file".into());
-    let codec_error = |error: CodecError| match error {
-        CodecError::LimitExceeded(message) => FormatError::Image(message),
-        error => FormatError::Image(error.to_string()),
-    };
-    let decoded = guard(|| craft_image_codecs::decode_as_with(format, bytes, &opts).map_err(codec_error), failed)?;
+    let (format, decoded, limits) = read_pixels(bytes)?;
     let (w, h) = decoded.dimensions();
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
         return Err(FormatError::Image(format!("{w}x{h} is outside 1..={MAX_SIDE} pixels")));
@@ -76,6 +67,27 @@ pub fn decode_with_color_space(bytes: &[u8], space: BitmapColorSpace) -> Result<
         .map_err(|error| FormatError::Image(error.to_string()))
 }
 
+pub(crate) fn is_svg(bytes: &[u8]) -> bool {
+    const SVG_SNIFF_BYTES: usize = 4096;
+    std::str::from_utf8(bytes.get(..bytes.len().min(SVG_SNIFF_BYTES)).unwrap_or_default()).is_ok_and(|text| text.contains("<svg"))
+}
+
+pub(crate) fn read_pixels(bytes: &[u8]) -> Result<(Format, craft_image_codecs::Image, CodecLimits)> {
+    let limits = CodecLimits::new(MAX_SIDE, MAX_SIDE, u64::from(MAX_SIDE) * u64::from(MAX_SIDE), MAX_DECODE_BYTES);
+    let opts = DecodeOptions { limits, keep_orientation: true };
+    let format = craft_image_codecs::detect(bytes).unwrap_or(Format::Tga);
+    let failed = || FormatError::Image("the decoder failed on this file".into());
+    let decoded = guard(|| craft_image_codecs::decode_as_with(format, bytes, &opts).map_err(codec_error), failed)?;
+    Ok((format, decoded, limits))
+}
+
+fn codec_error(error: CodecError) -> FormatError {
+    match error {
+        CodecError::LimitExceeded(message) => FormatError::Image(message),
+        error => FormatError::Image(error.to_string()),
+    }
+}
+
 fn png_channel_table(bytes: &[u8], maximum: u32) -> Option<Vec<f32>> {
     let metadata = craft_image_codecs::png_probe::color_chunks(bytes)?;
     if metadata.srgb {
@@ -108,6 +120,7 @@ pub fn encode(image: &Image, ext: &str, depth: Depth, srgb: bool) -> Result<Vec<
         "webp" => Format::WebP,
         "exr" => Format::OpenExr,
         "hdr" => Format::Hdr,
+        "dds" => return crate::DdsExport::new(image, depth.output_format()).encode(srgb),
         other => return Err(FormatError::Image(format!("unsupported export format `{other}`"))),
     };
 

@@ -1,8 +1,8 @@
 //! Materials ▸ Add: the dialog that names a new material of the 3D view's scene
 
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::HeldAnswer;
-use craft_ui::form::{Field, FieldGroup};
+use craft_ui::form::Field;
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::text::TextField;
 use serde_json::json;
@@ -35,16 +35,21 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     }
 
     let named = !draft.0.trim().is_empty();
-    let output = FormDialog::new(tr("Enter Material Name"), Bind::bound(&mut draft)).held(&mut held).ok_enabled(named).show(ui, |ui, _, draft| {
-        let _ = FieldGroup::new(tr("Enter Material Name")).show(ui, |ui, _| {
-            let _ = Field::new(tr("Material Name:")).show(ui, |ui, _| {
-                let _ = TextField::new(tr("Material Name:"), Bind::bound(&mut draft.0)).show(ui);
-            });
+    let mut open = true;
+    let form = FormDialog::new(tr("Enter Material Name"), Bind::bound(&mut draft))
+        .opened(Bind::bound(&mut open))
+        .shaped(|dialog| dialog.id_salt("material-name"))
+        .held(&mut held)
+        .ok_enabled(named)
+        .opens_on_field(true);
+    let output = form.show(ui, |ui, _, draft| {
+        let _ = Field::new(tr("Name")).show(ui, |ui, _| {
+            let _ = TextField::new(tr("Name"), Bind::bound(&mut draft.0)).sizing(Sizing::FillWidth).show(ui);
         });
         !draft.0.trim().is_empty()
     });
 
-    if output.closed.is_some() {
+    if !open || output.closed.is_some() {
         return;
     }
 
@@ -67,6 +72,25 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
 mod tests {
     use super::*;
     use crate::shell::modality::{Blocker, Modality};
+
+    #[test]
+    fn opening_focuses_the_name_and_escape_keeps_the_scene_unchanged() {
+        use egui_kittest::kittest::{By, Queryable};
+
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        open(&mut app);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+            })
+            .build_ui_state(|ui, app| show(app, ui), app);
+        harness.run_steps(4);
+        assert!(harness.get(By::new().role(egui::accesskit::Role::TextInput).label("Name")).is_focused());
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(!is_open(harness.state()));
+        assert!(harness.state().session.view3d.materials.is_empty());
+    }
 
     #[test]
     fn naming_a_material_blocks_menus_and_the_draft_does_not_follow_a_document_switch() {

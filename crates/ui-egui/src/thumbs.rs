@@ -30,6 +30,10 @@ pub use node_face::NodeFace;
 mod node_thumbnail;
 pub use node_thumbnail::color_image;
 
+#[path = "graph_icon.rs"]
+mod graph_icon;
+pub(crate) use graph_icon::GraphIcon;
+
 /// The largest texture uploaded for a node card, shared across graph zoom and display scale.
 use materialcraft_engine::eval::NODE_FACE_SIDE;
 const NODE_THUMB_STORE: &str = "materialcraft-node-thumbs";
@@ -254,12 +258,44 @@ impl Thumbs {
 
     /// The store of template pictures, kept in the context.
     pub fn templates(&self, ctx: &egui::Context) -> Thumbnails<ThumbKey> {
-        const MAX_TEMPLATE_SIDE_PX: u32 = 96;
-        let options = ThumbnailOptions::new().max_side(MAX_TEMPLATE_SIDE_PX);
+        let options = ThumbnailOptions::new().max_side(template_preview::PREVIEW_SIDE);
         #[cfg(not(target_arch = "wasm32"))]
         let options = options.lanes(1).jobs(craft_host::default_jobs());
 
         Thumbnails::in_context(ctx, TEMPLATE_STORE, options)
+    }
+
+    /// No cook jobs or disk I/O, so this store remains available while a
+    /// foreground job has paused the live template queue.
+    pub(crate) fn bundled_templates(&self, ctx: &egui::Context) -> Thumbnails<ThumbKey> {
+        // The shared upload limit can otherwise defer pictures even after
+        // synchronous decoding. Keep the normal byte budget for this store.
+        let cards = materialcraft_engine::samples::STARTERS.len();
+        let mut options = ThumbnailOptions::new().max_side(template_preview::PREVIEW_SIDE).lanes(0).renders_per_pass(cards);
+        options.store.budget.uploads_per_pass = cards;
+        Thumbnails::in_context(ctx, "materialcraft-bundled-templates", options)
+    }
+
+    /// Paint straight onto the selectable card so a cutout material never
+    /// inherits the thumbnail library's opaque cell and border.
+    pub(crate) fn paint_template(&self, ui: &egui::Ui, picture: egui::Rect, id: &str) -> bool {
+        let ctx = ui.ctx();
+        let key = ThumbKey::Template(id.to_owned());
+        let (store, request) = if template_preview::bundled(id).is_some() {
+            (self.bundled_templates(ctx), ThumbRequest::exact(template_preview::PREVIEW_SIDE as f32, 1.0))
+        } else {
+            (self.templates(ctx), ThumbRequest::exact(picture.width(), ctx.pixels_per_point()))
+        };
+        let state = store.state(ctx, &TemplateSource, &key, &request, Priority::VISIBLE);
+        if let Some(image) = state.shown() {
+            let size = image.size_vec2();
+            let scale = (picture.width() / size.x).min(picture.height() / size.y);
+            ui.painter().image(image.id, egui::Rect::from_center_size(picture.center(), size * scale), image.uv(), egui::Color32::WHITE);
+            true
+        } else {
+            ui.painter().add(egui::Shape::circle_stroke(picture.center(), picture.width() * 0.4, ui.visuals().widgets.inactive.bg_stroke));
+            false
+        }
     }
 
     pub(crate) fn template_source(&self) -> template_preview::TemplatePreview {
@@ -319,6 +355,7 @@ impl Thumbs {
             self.library_thumbs(ctx).retain(ctx, |_| false);
             self.environment_previews(ctx).retain(ctx, |_| false);
             self.templates(ctx).retain(ctx, |_| false);
+            self.bundled_templates(ctx).retain(ctx, |_| false);
         }
     }
 

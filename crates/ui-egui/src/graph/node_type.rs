@@ -13,7 +13,7 @@ impl NodeType<'_> {
         matches!(self, Self::Material("dot") | Self::Function("passthrough") | Self::Pattern(PatternNodeKind::Dot))
     }
 
-    pub(super) fn icon(self) -> Option<craft_behavior::IconId> {
+    pub(crate) fn icon(self) -> Option<craft_behavior::IconId> {
         let name = match self {
             Self::Material(def) => {
                 super::toolbar::ATOMIC_QUICK.iter().copied().flatten().chain(std::iter::once(&super::toolbar::DOT)).find(|(id, _)| *id == def)?.1

@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use craft_keymap::{CommandDef, Keymap};
 use craft_menu::shortcuts::{DialogState, FixedRow, Options, Outcome, ShortcutsDialog};
+use craft_ui::runtime::env::Env;
 use egui::Ui;
 
 use crate::MaterialCraftApp;
@@ -74,7 +75,13 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             app.ui.windows.shortcuts = false;
             return;
         };
-        app.shortcuts = Some(Editor::new((*map).clone(), &app.ui.prefs));
+        let mut editor = Editor::new((*map).clone(), &app.ui.prefs);
+        let env = Env::of(ui);
+        if crate::appearance::is_graphite(&env) {
+            // Leave room for the binding column. Craft fits the list to the window and remembers user resizes.
+            editor.options.size = Some(egui::vec2(env.tokens.size.dialog.wide, ui.ctx().content_rect().height()));
+        }
+        app.shortcuts = Some(editor);
     }
     let Some(editor) = app.shortcuts.as_mut() else { return };
     let out = ShortcutsDialog::new(&mut editor.map).options(&editor.options).show(ui, &mut editor.state);

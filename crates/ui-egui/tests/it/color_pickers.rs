@@ -51,9 +51,8 @@ fn press(h: &mut Harness<'static, MaterialCraftApp>, at: Pos2, pressed: bool) {
 }
 
 /// Opens the Color well of the Uniform color node's Properties and drags in its area: the colour follows the pointer
-/// while the button is held and keeps where it was released, from black, a grey and a colour. Regression: the node
-/// stores linear colour, so the picker got back a colour a float step off the one it emitted and without its hue; its
-/// area took that as a change under the drag and cancelled it.
+/// while the button is held and keeps where it was released, from black, a grey and a colour. A loss of hue or
+/// precision on the return trip used to make the area cancel the drag.
 #[test]
 fn a_drag_in_the_parameter_colour_picker_edits_live_and_sets_the_colour() {
     for start in [[0.0, 0.0, 0.0, 1.0], [0.5, 0.5, 0.5, 1.0], [0.2, 0.4, 0.6, 1.0]] {
@@ -163,6 +162,32 @@ fn grayscale_mode_preserves_rgba_until_its_luminance_is_edited() {
 }
 
 #[test]
+fn floating_image_inputs_accept_hdr_levels_and_hold_brightness_during_hue_edits() {
+    let (mut h, _) = harness([0.0; 4]);
+    let color = h.state_mut().run("graph.node.add", json!({"def":"input_color","params":{"default":[2.0,0.0,0.0,0.75]}})).unwrap()["id"].clone();
+    h.state_mut().run("graph.node.base", json!({"id":color,"format":"f32"})).unwrap();
+    h.run_steps(6);
+    let stored = |h: &Harness<'static, MaterialCraftApp>| {
+        let session = &h.state().session;
+        session.graph().unwrap().node(session.selection[0]).unwrap().params["default"].as_vec4().unwrap()
+    };
+
+    type_channel(&mut h, "Value", "3.5");
+    assert_eq!(stored(&h), [3.5, 0.0, 0.0, 0.75]);
+    type_channel(&mut h, "Hue", "0.33333334");
+    let [r, g, b, a] = stored(&h);
+    assert!(g > r && g > b);
+    assert_eq!(g, 3.5);
+    assert_eq!(a, 0.75);
+
+    let gray = h.state_mut().run("graph.node.add", json!({"def":"input_grayscale"})).unwrap()["id"].clone();
+    h.state_mut().run("graph.node.base", json!({"id":gray,"format":"f16"})).unwrap();
+    h.run_steps(6);
+    type_channel(&mut h, "Grayscale", "1.75");
+    assert_eq!(stored(&h), [1.75, 1.75, 1.75, 1.0]);
+}
+
+#[test]
 fn graph_image_input_pickers_edit_the_selected_default() {
     let (mut h, _) = harness([0.0; 4]);
     let rgb = NodeId(h.state_mut().run("graph.node.add", json!({"def":"input_color"})).unwrap()["id"].as_u64().unwrap());
@@ -182,6 +207,28 @@ fn graph_image_input_pickers_edit_the_selected_default() {
 
     assert_eq!(stored(&h, gray), [0.375, 0.375, 0.375, 1.0]);
     assert_eq!(stored(&h, rgb), [original[0], original[1], original[2], 0.375]);
+}
+
+#[test]
+fn the_graph_editor_hex_field_sets_the_color_seen_in_the_default_preview() {
+    let (mut h, id) = harness([0.0; 4]);
+    open_well(&mut h);
+    let editor = h.get_by_role_and_label(Role::Dialog, "Color Editor");
+    let plane = editor.get_by_label("Saturation and brightness").rect();
+    let hue = editor.get_by_label("Hue strip").rect();
+    let preview = editor.get_by_label("Color preview").rect();
+    assert!(plane.is_positive() && hue.is_positive() && preview.is_positive());
+    assert!(!plane.intersects(hue) && !plane.intersects(preview));
+    editor.get_by_label("Hex color").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(Event::Text("#8040c0".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let image = h.state_mut().session.cook().image(id, 0).unwrap();
+    assert_eq!(&materialcraft_engine::graph_pixels::rgba8(image, true)[..4], &[0x80, 0x40, 0xc0, 0xff]);
 }
 
 #[test]

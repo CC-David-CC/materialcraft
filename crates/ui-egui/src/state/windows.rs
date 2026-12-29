@@ -10,7 +10,6 @@ pub struct Windows {
     pub preferences: bool,
     pub shortcuts: bool,
     pub home: bool,
-    pub plugin_manager: bool,
     #[serde(skip)]
     pub package_save: Option<crate::web_files::PackageSave>,
 }

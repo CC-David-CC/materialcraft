@@ -28,7 +28,7 @@ const AFTER_HELP: &str = concat!(
 );
 
 const INPUTS: &str =
-    "An <INPUT> is an .sbs, .mcraft or .mcmat file, or `sample` (the built-in atomic sample). Packages save as native SBS. See docs/control-protocol.md.";
+    "An <INPUT> is a .mcraft, .sbs or .mcmat file, or `sample` (the built-in atomic sample). Project output defaults to .mcraft. See docs/control-protocol.md.";
 
 /// Headless MaterialCraft
 #[derive(Parser, Debug)]
@@ -55,9 +55,9 @@ pub(crate) enum Command {
     Run(RunArgs),
     /// Run a script of commands
     ///
-    /// The script is JSON: [{"id", "params"}, ...] or {"open": <input>, "steps": [...], "save": <out.sbs>}.
+    /// The script is JSON: [{"id", "params"}, ...] or {"open": <input>, "steps": [...], "save": <out.mcraft>}.
     Batch(BatchArgs),
-    /// A new package with one graph from a template (empty, pbr, atomics)
+    /// A new package, optionally with a graph from the starter catalog
     New(NewArgs),
     /// Print the published outputs, sizes and means for a material, or an authoring graph inspection
     #[command(after_help = INPUTS)]
@@ -167,8 +167,8 @@ pub(crate) struct RunArgs {
     /// The command's parameters as JSON
     #[arg(value_name = "PARAMS-JSON", value_parser = json_value)]
     pub(crate) params: Option<Value>,
-    /// Save the package afterwards
-    #[arg(short = 'o', value_name = "OUT.SBS")]
+    /// Save the project afterwards as .mcraft (default) or .sbs
+    #[arg(short = 'o', value_name = "OUT.MCRAFT")]
     pub(crate) output: Option<PathBuf>,
     /// Let -o replace the input
     #[arg(long, requires = "output")]
@@ -191,8 +191,8 @@ pub(crate) struct BatchArgs {
 
 /// `new`'s template, one the engine makes.
 fn template(s: &str) -> Result<String, UnknownTemplate> {
-    let known: Vec<&'static str> = materialcraft_engine::samples::TEMPLATES.iter().map(|(id, _)| *id).collect();
-    if known.contains(&s) { Ok(s.to_string()) } else { Err(UnknownTemplate { name: s.to_string(), known }) }
+    let known: Vec<&'static str> = materialcraft_engine::samples::STARTERS.iter().map(|card| card.id).collect();
+    if materialcraft_engine::samples::starter(s).is_some() { Ok(s.to_string()) } else { Err(UnknownTemplate { name: s.to_string(), known }) }
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -204,10 +204,11 @@ pub(crate) struct UnknownTemplate {
 
 #[derive(Args, Debug)]
 pub(crate) struct NewArgs {
-    /// The template: empty, pbr or atomics
+    /// A material from graph.templates, or the function and package actions
     #[arg(value_name = "TEMPLATE", value_parser = template)]
     pub(crate) template: String,
-    #[arg(value_name = "OUT.SBS")]
+    /// Save as .mcraft (default) or .sbs
+    #[arg(value_name = "OUT.MCRAFT")]
     pub(crate) output: PathBuf,
     /// Graph size in pixels (1024)
     #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(1..))]
@@ -370,10 +371,11 @@ pub(crate) struct ExportArgs {
     /// A named preset of the material
     #[arg(long, value_name = "NAME")]
     pub(crate) preset: Option<String>,
-    /// Image format: png, jpg, tga, bmp, webp, exr or hdr (a leading dot and any case are accepted)
+    /// Image format: png, jpg, tga, bmp, webp, exr, hdr or dds (a leading dot and any case are accepted).
+    /// DDS uses each output's format and mipmaps.
     #[arg(long, value_name = "EXT", value_parser = export_format, conflicts_with = "profile")]
     pub(crate) format: Option<String>,
-    /// Bits per channel
+    /// Bits per channel. For DDS this applies to outputs whose export format is Default.
     #[arg(long, value_name = "BITS", value_parser = depth)]
     pub(crate) depth: Option<u32>,
     /// Export only this output identifier (repeat for more). Defaults to all connected outputs
@@ -408,11 +410,11 @@ fn output_space(s: &str) -> Result<Assignment, BadOutputSpace> {
 /// `--format`: the engine's image extensions, spelt as its request accepts them (`.PNG` is `png`).
 fn export_format(s: &str) -> Result<String, BadFormat> {
     let ext = s.trim_start_matches('.').to_ascii_lowercase();
-    if ["png", "jpg", "tga", "bmp", "webp", "exr", "hdr"].contains(&ext.as_str()) { Ok(ext) } else { Err(BadFormat(s.to_string())) }
+    if materialcraft_engine::formats::EXPORT_FORMATS.iter().any(|(extension, _)| *extension == ext) { Ok(ext) } else { Err(BadFormat(s.to_string())) }
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
-#[error("`{0}` is not png, jpg, tga, bmp, webp, exr or hdr")]
+#[error("`{0}` is not png, jpg, tga, bmp, webp, exr, hdr or dds")]
 pub(crate) struct BadFormat(String);
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -614,7 +616,7 @@ fn would_replace(output: &'static str, input: &'static str, to: &Path, from: &Pa
     if same_file(to, from) { Err(UsageError::WouldReplace { output, input, path: to.to_owned(), in_place_helps }) } else { Ok(()) }
 }
 
-/// The file `rule` makes of `path`, as the engine writes it: `package_path` adds `.sbs` (or keeps
+/// The file `rule` makes of `path`, as the engine writes it: `package_path` adds `.mcraft` (or keeps
 /// `.sbs`/`.mcraft`), a publish adds `.mcmat`. A path that isn't Unicode is left as given.
 fn destination(path: &Path, rule: fn(&str) -> String) -> PathBuf {
     path.to_str().map_or_else(|| path.to_owned(), |text| PathBuf::from(rule(text)))

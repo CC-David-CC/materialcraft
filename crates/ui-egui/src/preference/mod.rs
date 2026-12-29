@@ -3,6 +3,7 @@
 //! and push it into the session, Cancel (or closing the window) drops it. Language, theme and scale take effect on
 //! Apply, never as a preview.
 
+mod classic;
 mod general_page;
 mod gesture_rows;
 mod graph_page;
@@ -15,24 +16,27 @@ mod shortcut_response;
 mod shortcut_slots;
 mod shortcut_tab;
 mod shortcuts_page;
+mod trackpad_capture;
 mod view3d_page;
 
 use std::ops::RangeInclusive;
 
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Entry};
 use craft_ui::form::{SliderField, SliderFieldLayout};
-use craft_ui::patterns::preferences::{PageSpec, PrefValue, PreferencesDraft, PreferencesMode, PreferencesModel, PreferencesWindow};
+use craft_ui::patterns::preferences::{PageSpec, PrefValue, PreferencesDraft, PreferencesModel};
+use craft_ui::pickers::Select;
 use egui::Ui;
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) use general_page::{brightness, set_brightness};
-pub(crate) use gesture_rows::record;
 pub(crate) use preferences_page::PAGES;
 pub(crate) use preferences_state::{Draft, State, merge_shortcuts};
+pub(crate) use trackpad_capture::TrackpadCapture;
 
 use crate::MaterialCraftApp;
 use crate::i18n::tr;
 use crate::state::Prefs;
+use crate::toolbar::dropdown::Picker as _;
 
 /// The Preferences window, shown on every pass while `ui.windows.preferences` is set: staged mode, where `apply`
 /// writes `ui.prefs` and `ui.shortcut_overrides`. The draft is made when the window opens and dropped when it closes.
@@ -45,15 +49,15 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     // The window's state is out of `app` for the call, so its binding and the model's `&mut app` do not overlap
     let mut window = std::mem::take(&mut app.ui.preferences.window);
     window.selected = app.ui.preferences_page.clone();
-    let mut model = PrefsDraft::new(app, ui.ctx());
-    let output = PreferencesWindow::new(Bind::bound(&mut window)).mode(PreferencesMode::Staged).embedded().show(ui, &mut model);
+    let model = PrefsDraft::new(app, ui.ctx());
+    let closed = classic::show(ui, &mut window, model);
     if window.selected != app.ui.preferences_page {
         app.ui.preferences.capturing = None;
         app.ui.preferences_page = window.selected.clone();
     }
     app.ui.preferences.window = window;
 
-    if output.closed.is_some() {
+    if closed {
         app.ui.windows.preferences = false;
         discard(app);
     }
@@ -121,7 +125,7 @@ impl PreferencesModel for PrefsDraft<'_> {
             general_page::page(prefs, &self.texts),
             projects_page::page(prefs),
             graph_page::page(prefs),
-            view3d_page::page(prefs),
+            view3d_page::page(),
             library_page::page(prefs),
             shortcuts_page::page(self.app.ui.preferences.shortcut_tab),
         ]
@@ -148,8 +152,9 @@ impl PreferencesModel for PrefsDraft<'_> {
         match page_of(key) {
             preferences_page::GENERAL => general_page::custom_row(&mut self.draft_mut().prefs, ui, key),
             preferences_page::PROJECTS => projects_page::custom_row(&mut self.draft_mut().prefs, ui, key),
+            preferences_page::GRAPH => graph_page::custom_row(&mut self.draft_mut().prefs, ui, key),
             preferences_page::VIEW3D => view3d_page::custom_row(&mut self.draft_mut().prefs, ui, key),
-            preferences_page::LIBRARY => library_page::custom_row(self.app, ui, key),
+            preferences_page::LIBRARY => library_page::custom_row(self, ui, key),
             preferences_page::SHORTCUTS => shortcuts_page::rows(self.app, ui),
             _ => false,
         }
@@ -213,11 +218,25 @@ impl PreferencesDraft for PrefsDraft<'_> {
     }
 }
 
+/// Preferences supplies the field and its label. Show the native choice through the same picker as Properties.
+fn choice<T: craft_behavior::Value>(ui: &mut Ui, label: &'static str, value: &mut T, options: impl IntoIterator<Item = (T, &'static str)>) -> bool {
+    let entries: Vec<_> = options.into_iter().map(|(value, name)| Entry::new(value, name)).collect();
+    Select::new(label, Bind::bound(value), &entries).show_picker(ui).events.landed().is_some()
+}
+
+/// A labeled checkbox in the same field column as the page's other controls.
+fn check(ui: &mut Ui, label: &'static str, value: &mut bool) -> bool {
+    let before = *value;
+    crate::toolbar::checkbox::bound(ui, label, value);
+    *value != before
+}
+
 /// A slider and number field over `value` for a custom row, on one line under the row's label. Returns whether the
 /// value changed this pass.
 pub(super) fn slider(ui: &mut Ui, label: &str, value: &mut f64, range: RangeInclusive<f64>, step: f64, decimals: usize) -> bool {
     let before = *value;
-    let _ = SliderField::new(label.to_owned(), Bind::bound(value), range).layout(SliderFieldLayout::Inline).step(step).typed_decimals(decimals).show(ui);
+    let field = SliderField::new(label.to_owned(), Bind::bound(value), range).layout(SliderFieldLayout::Inline).step(step).typed_decimals(decimals);
+    let _ = crate::properties::show_slider(ui, field);
     *value != before
 }
 

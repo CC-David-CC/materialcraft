@@ -69,7 +69,7 @@ for forward Delete.
 | 2D | Z, F, Space | Actual size, fit, toggle tiling |
 | 3D | R, Shift+R, F | Restore position, reset the current camera or light, frame |
 | 3D | Alt+S, Alt+C | Save or copy a rendered image |
-| Explorer | Ctrl+F4 on Windows and Linux or Command+W on Mac | Close the selected package, with the normal unsaved work prompt |
+| Explorer | Ctrl+F4 on Windows and Linux or Command+W on Mac | Close the selected graph's tab. On a package row or the graph in the last tab, close the package and prompt for unsaved changes. |
 | Explorer | Mod+R | Reload a saved package |
 | Explorer | F2, Delete, Enter | Rename or remove a graph or folder, open a graph |
 

@@ -2,6 +2,7 @@
 //! project, a close button, and for a filter one line per rule (kind, field, comparison, value, remove and add). The
 //! user's own folders and filters can be edited there; a built-in row reads the same way, greyed.
 
+use crate::toolbar::dropdown::Picker as _;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Icon, Text};
@@ -73,7 +74,7 @@ fn heading(app: &mut MaterialCraftApp, ui: &mut Ui, key: &str) {
             // Only folders choose a project because filters inherit it
             let mut project = 0_u8;
             let projects = [Entry::new(0_u8, tr("User project"))];
-            let _ = Select::new(tr("Project"), Bind::bound(&mut project), &projects).enabled(folder).show(ui);
+            let _ = Select::new(tr("Project"), Bind::bound(&mut project), &projects).enabled(folder).show_picker(ui);
         }
         None => {
             let mut name = tr(key.rsplit('/').next().unwrap_or(key)).to_string();
@@ -102,9 +103,9 @@ fn rules(app: &mut MaterialCraftApp, ui: &mut Ui, key: &str) {
     let count = rules.len();
     for (at, rule) in rules.iter_mut().enumerate() {
         Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-            let _ = Select::new(tr("Type"), Bind::bound(&mut rule.scope), &scopes).enabled(editable).show(ui);
-            let _ = Select::new(tr("Field"), Bind::bound(&mut rule.field), &fields).enabled(editable).show(ui);
-            let _ = Select::new(tr("Match"), Bind::bound(&mut rule.matching), &matches).enabled(editable).show(ui);
+            let _ = Select::new(tr("Type"), Bind::bound(&mut rule.scope), &scopes).enabled(editable).show_picker(ui);
+            let _ = Select::new(tr("Field"), Bind::bound(&mut rule.field), &fields).enabled(editable).show_picker(ui);
+            let _ = Select::new(tr("Match"), Bind::bound(&mut rule.matching), &matches).enabled(editable).show_picker(ui);
             let _ = TextField::new(tr("Value"), Bind::bound(&mut rule.value)).edit_target((key, at)).enabled(editable).sizing(Sizing::FillWidth).show(ui);
 
             if rule.value.chars().count() > FilterRule::MAX_VALUE {

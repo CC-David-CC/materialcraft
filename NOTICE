@@ -20,6 +20,10 @@ Third-party material
 This product bundles third-party material under its own licenses, listed below. The per-file
 list (author, source, license) is in ATTRIBUTION.md.
 
+DDS export uses the following crates under the MIT License (permission notice and disclaimer in LICENSE-MIT).
+dds, Copyright (c) 2025 Michael Schmidt
+bytemuck, Copyright (c) 2019 Daniel "Lokathor" Gee.
+
 Phosphor Icons (compiled in through the egui-phosphor crate and bundled as SVGs
 from @phosphor-icons/core 2.1.1) — MIT. Copyright (c) 2023 Phosphor Icons.
 The SVG license text is in assets/icons/phosphor/LICENSE.txt.

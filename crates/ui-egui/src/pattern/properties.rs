@@ -1,4 +1,4 @@
-use crate::properties::caption::{caption, saved_node};
+use crate::properties::caption::{caption, saved_graph};
 use crate::{MaterialCraftApp, function::FunctionTarget, i18n::tr};
 use craft_behavior::IconId;
 use craft_ui::buttons::IconButton;
@@ -9,9 +9,9 @@ use materialcraft_engine::core::{FunctionGraph, NodeId, Value};
 use std::collections::BTreeMap;
 
 /// The parameters pattern node `id` of the FX-Map node `owner` had as the package was last saved or opened.
-fn saved_parameters(app: &MaterialCraftApp, owner: NodeId, id: u32) -> Option<BTreeMap<String, Value>> {
-    let Some(Value::PatternGraph(graph)) = saved_node(app, owner)?.params.get("pattern") else { return None };
-    graph.nodes.iter().find(|node| node.id == id).map(|node| node.parameters.clone())
+fn saved_parameters(saved: &materialcraft_engine::core::Graph, owner: NodeId, id: u32) -> Option<&BTreeMap<String, Value>> {
+    let Some(Value::PatternGraph(graph)) = saved.node(owner).ok()?.params.get("pattern") else { return None };
+    graph.nodes.iter().find(|node| node.id == id).map(|node| &node.parameters)
 }
 
 pub(crate) fn title(app: &MaterialCraftApp) -> String {
@@ -30,24 +30,39 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
 }
 
 pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialcraft_engine::GraphTarget, owner: NodeId, inspected: Option<u32>) {
-    let Some(graph) = target.get(&app.session).ok().and_then(|graph| crate::properties::pattern_graph(graph, owner)) else { return };
-    let node_data = graph.nodes.iter().find(|node| Some(node.id) == inspected).cloned();
+    let Ok(snapshot) = target.get(&app.session).cloned() else { return };
+    let Some(graph) = crate::properties::pattern_graph(&snapshot, owner) else { return };
+    let node_data = graph.nodes.iter().find(|node| Some(node.id) == inspected);
     let root = graph.root;
     let mut edits = Vec::new();
     let mut function_target = None;
     let active = target == materialcraft_engine::GraphTarget::active(&app.session);
-    let saved = node_data.as_ref().filter(|_| active).and_then(|node| saved_parameters(app, owner, node.id));
+    let original = saved_graph(app).filter(|_| active).cloned();
+    let saved = node_data.and_then(|node| saved_parameters(original.as_ref()?, owner, node.id));
 
-    // Match the material panel inset and row layout
-    let salt = (target, owner, node_data.as_ref().map(|node| node.id));
-    crate::properties::inspect(app, ui, salt, |app, ui| {
-        let Some(node) = &node_data else {
+    let salt = (target, owner, node_data.map(|node| node.id));
+    crate::properties::inspect_fields(app, ui, salt, |app, ui| {
+        let Some(node) = node_data else {
+            let name = root
+                .and_then(|id| graph.nodes.iter().find(|node| node.id == id))
+                .map(|node| format!("{} #{}", tr(node.kind.label()), node.id))
+                .unwrap_or_else(|| tr("None").to_owned());
+            let _ = craft_ui::display::Text::new(format!("{} · {name}", tr("Root node"))).show(ui);
+            let _ = craft_ui::display::Text::new(format!("{} · {}", tr("Pattern nodes"), graph.nodes.len())).show(ui);
+            if let Ok(fx) = snapshot.node(owner) {
+                crate::image_input_editor::show(app, ui, target, fx);
+            }
             let _ = craft_ui::display::Text::new(tr("Select a node to edit its parameters")).show(ui);
             return;
         };
 
         if root == Some(node.id) {
             let _ = craft_ui::display::Text::new(tr("Root node")).show(ui);
+            ui.add_space(craft_ui::runtime::env::Env::of(ui).tokens.space.gap.tight);
+        }
+        for (slot, child) in node.children.iter().enumerate() {
+            let value = child.map(|id| format!("#{id}")).unwrap_or_else(|| tr("Unconnected").to_owned());
+            let _ = craft_ui::display::Text::new(format!("{} {slot} · {value}", tr("Child"))).show(ui);
         }
 
         let Some(definition) = materialcraft_engine::nodes::pattern::definition(node.kind) else { return };
@@ -59,13 +74,11 @@ pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialc
             .or_else(|| definition.params.iter().find(|other| other.id == "patterntype").map(|other| &other.default))
             .and_then(Value::as_i32);
 
-        for parameter in &definition.params {
-            let value = node.parameters.get(parameter.id).unwrap_or(&parameter.default);
-            if !active {
-                crate::properties::display_value(ui, parameter.label, value);
-                continue;
+        for (index, parameter) in definition.params.iter().enumerate() {
+            if index > 0 {
+                crate::properties::caption::parameter_gap(ui);
             }
-
+            let value = node.parameters.get(parameter.id).unwrap_or(&parameter.default);
             let unsaved = saved.as_ref().is_some_and(|saved| saved.get(parameter.id).unwrap_or(&parameter.default) != value);
             let function = matches!(value, Value::Function(_));
             let (mut to_function, mut open, mut reset) = (false, false, false);
@@ -73,7 +86,7 @@ pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialc
             // Keep function and reset actions on the parameter caption line
             let mut actions = |ui: &mut Ui| {
                 if function {
-                    open |= IconButton::new(IconSpec::svg(IconId::new("fx"))).label(tr("Edit function")).show(ui).clicked();
+                    open |= IconButton::new(IconSpec::svg(IconId::new("fx"))).label(tr("Edit function")).enabled(active).show(ui).clicked();
                     reset |= IconButton::new(IconSpec::svg(IconId::new("undo"))).label(tr("Reset")).show(ui).clicked();
                 } else {
                     to_function |= IconButton::new(IconSpec::svg(IconId::new("fx"))).label(tr("Function")).show(ui).clicked();
@@ -89,12 +102,12 @@ pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialc
                     crate::properties::caption::line(ui, |ui| caption(ui, tr(parameter.label), unsaved), &mut actions);
                     let _ = craft_ui::display::Text::new(tr("Function")).tone(craft_theme::variant::Tone::Accent).show(ui);
                 } else {
-                    super::parameter_value::show(app, ui, owner, node.id, parameter, node.parameters.get(parameter.id), unsaved, &mut actions);
+                    super::parameter_value::show(app, ui, (target, owner), node.id, parameter, node.parameters.get(parameter.id), unsaved, &mut actions);
                 }
             });
-            let target = || FunctionTarget::Pattern { node: node.id, parameter: parameter.id.to_string() };
+            let function_owner = || FunctionTarget::Pattern { node: node.id, parameter: parameter.id.to_string() };
             if open {
-                function_target = Some(target());
+                function_target = Some(function_owner());
             }
 
             if reset {
@@ -102,24 +115,34 @@ pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialc
             }
 
             if to_function {
+                let constant =
+                    if parameter.id == "opacity" && super::parameter_value::grayscale(app, target, owner) { grayscale_constant(value) } else { value.clone() };
                 edits.push((
                     materialcraft_engine::PatternEdit::Value {
                         id: node.id,
                         parameter: parameter.id.into(),
-                        value: Some(Value::Function(Box::new(FunctionGraph::constant(value.clone())))),
+                        value: Some(Value::Function(Box::new(FunctionGraph::constant(constant)))),
                     },
                     false,
                 ));
-                function_target = Some(target());
+                function_target = active.then(function_owner);
             }
         }
     });
     for (edit, merge) in edits {
-        app.run("graph.pattern.edit", serde_json::json!({"id": owner, "edit": edit, "merge": merge}));
+        app.run("graph.pattern.edit", serde_json::json!({"document":target.document,"graph":target.graph,"id": owner, "edit": edit, "merge": merge}));
     }
 
     if let Some(target) = function_target {
         crate::graph::subgraph_navigation::open_function(app, owner, target);
+    }
+}
+
+fn grayscale_constant(value: &Value) -> Value {
+    match value {
+        // A grayscale swatch uses mean RGB, but a grayscale expression reads the alpha component
+        Value::Float4([r, g, b, _]) | Value::Color([r, g, b, _]) => Value::Float((r + g + b) / 3.0),
+        _ => value.clone(),
     }
 }
 

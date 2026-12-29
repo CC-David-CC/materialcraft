@@ -207,20 +207,224 @@ mod panel {
         h.run_steps(3);
     }
 
+    #[test]
+    fn the_category_highlight_fills_the_same_row_as_hover_without_moving_it() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::NodeT as _;
+
+        fn highlight(shape: &egui::Shape, row: Rect) -> bool {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| highlight(shape, row)),
+                egui::Shape::PaintChunk(shapes) => shapes.iter().any(|part| highlight(&part.shape, row)),
+                egui::Shape::Rect(r) => {
+                    r.fill == rgba_color(crate::appearance::graphite::ACCENT) && r.rect == row && r.corner_radius == egui::CornerRadius::ZERO
+                }
+                _ => false,
+            }
+        }
+
+        let mut h = harness();
+        let category = By::new().role(Role::TreeItem).label("Graph items");
+        let bounds = h.get(category.clone()).rect();
+        for (label, selected) in [("Graph items", true), ("Atomic nodes", false)] {
+            click(&mut h, Role::TreeItem, label);
+            let item = h.get(category.clone());
+            assert_eq!(item.rect(), bounds);
+            assert_eq!(item.accesskit_node().is_selected(), Some(selected));
+            assert_eq!(h.output().shapes.iter().any(|part| highlight(&part.shape, bounds)), selected);
+        }
+    }
+
     /// The category tree selects a category on click, opens a closed group, and lists an open group's
     /// sub-categories.
     #[test]
     fn the_category_tree_selects_and_opens_groups() {
+        fn branch_ink(shape: &egui::Shape, row: Rect) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(items) => items.iter().find_map(|item| branch_ink(item, row)),
+                egui::Shape::PaintChunk(items) => items.iter().find_map(|item| branch_ink(&item.shape, row)),
+                egui::Shape::LineSegment { points: [a, b], stroke } if a.y == row.center().y && b.y == a.y && row.contains(*a) && b.x < row.center().x => {
+                    Some(stroke.color)
+                }
+                _ => None,
+            }
+        }
+
         let mut h = harness();
         assert!(h.query_by_label("Blurs").is_none(), "a closed group hides its sub-categories");
         click(&mut h, egui::accesskit::Role::TreeItem, "Filters");
         assert_eq!(h.state().ui.library_category, "Filters");
         assert!(h.state().ui.library_expanded.contains("Filters"), "a click opens a closed group");
+
+        let row = h.get(By::new().role(egui::accesskit::Role::TreeItem).label("Blurs")).rect();
+        let ink = |h: &Harness<'static, MaterialCraftApp>| h.output().shapes.iter().find_map(|part| branch_ink(&part.shape, row));
+        let env = Env::of_root(&h.ctx);
+        assert_eq!(ink(&h), Some(rgba_color(env.tokens.color.line.control_edge)));
         click(&mut h, egui::accesskit::Role::TreeItem, "Blurs");
         assert_eq!(h.state().ui.library_category, "Filters/Blurs");
+        assert_eq!(ink(&h), Some(rgba_color(env.tokens.color.text.on_selected)));
+
         click(&mut h, egui::accesskit::Role::TreeItem, "Filters");
         click(&mut h, egui::accesskit::Role::TreeItem, "Filters");
         assert!(!h.state().ui.library_expanded.contains("Filters"), "a click on the selected group closes it");
+    }
+
+    #[test]
+    fn asset_hover_and_selection_fade_across_the_entire_cell_in_every_view() {
+        use LibraryIcons::{Large, Medium, Small, Tiny};
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::NodeT as _;
+
+        fn fill(shape: &egui::Shape, cell: Rect) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(items) => items.iter().find_map(|part| fill(part, cell)),
+                egui::Shape::PaintChunk(items) => items.iter().find_map(|part| fill(&part.shape, cell)),
+                egui::Shape::Rect(r) if r.rect == cell && r.fill.a() > 0 => Some(r.fill),
+                _ => None,
+            }
+        }
+
+        let mut h = harness();
+        // Kittest starts with reduced motion. Here we want to observe the intermediate fills.
+        h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
+        h.state_mut().ui.library_search = "2 Pi".into();
+        let item = By::new().role(Role::ListItem).label("2 Pi");
+        let selected = rgba_color(Env::of_root(&h.ctx).tokens.color.state.selected);
+        for (icons, list) in [(Large, false), (Medium, false), (Small, false), (Tiny, false), (Tiny, true)] {
+            let prefs = &mut h.state_mut().ui.prefs;
+            prefs.library_icons = icons;
+            prefs.library_list = list;
+            prefs.library_labels = true;
+            h.run_steps(4);
+            let cell = h.get(item.clone()).rect();
+            let ink = |h: &Harness<'static, MaterialCraftApp>| {
+                h.output().shapes.iter().find_map(|part| fill(&part.shape, cell)).unwrap_or(egui::Color32::TRANSPARENT)
+            };
+            let sample = |h: &mut Harness<'static, MaterialCraftApp>, phase: &str| {
+                let start = ink(h);
+                let mut intermediate = Vec::new();
+                for _ in 0..9 {
+                    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 0.05);
+                    h.step();
+                    intermediate.push(ink(h));
+                }
+                let end = ink(h);
+                assert_ne!(start, end, "{phase} left fill unchanged in {icons:?}, list {list}");
+                assert!(
+                    intermediate.iter().any(|&color| color != start && color != end),
+                    "instant {phase} in {icons:?}, list {list}: {start:?} -> {intermediate:?}"
+                );
+                end
+            };
+            let idle = ink(&h);
+            h.get(item.clone()).hover();
+            let hover = sample(&mut h, "hover");
+            assert_eq!(hover, rgba_color(Env::of_root(&h.ctx).tokens.color.state.hover), "match the navigation hover in {icons:?}");
+            assert_ne!(hover, selected);
+            h.input_mut().events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+                pos: cell.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            assert_eq!(sample(&mut h, "selection"), selected);
+            assert_eq!(h.get(item.clone()).accesskit_node().is_selected(), Some(true));
+            h.event(egui::Event::PointerGone);
+            h.state_mut().ui.library_selected = None;
+            assert_eq!(sample(&mut h, "exit"), idle);
+        }
+    }
+
+    /// Even a function the material graph cannot take keeps its caption legible on hover.
+    #[test]
+    fn entry_names_keep_primary_ink_before_during_and_after_hover_in_every_view() {
+        use LibraryIcons::{Large, Medium, Small, Tiny};
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::NodeT as _;
+
+        fn caption(shape: &egui::Shape, row: Rect) -> Option<(egui::Color32, egui::FontFamily)> {
+            match shape {
+                egui::Shape::Vec(items) => items.iter().find_map(|item| caption(item, row)),
+                egui::Shape::PaintChunk(items) => items.iter().find_map(|item| caption(&item.shape, row)),
+                egui::Shape::Text(text) if text.galley.text() == "2 Pi" && row.contains(text.pos + text.galley.size() * 0.5) => {
+                    let format = &text.galley.job.sections.first()?.format;
+                    let color = if format.color == egui::Color32::PLACEHOLDER { text.fallback_color } else { format.color };
+                    Some((text.override_text_color.unwrap_or(color), format.font_id.family.clone()))
+                }
+                _ => None,
+            }
+        }
+
+        let mut h = harness();
+        h.state_mut().ui.library_search = "2 Pi".into();
+        let item = By::new().role(Role::ListItem).label("2 Pi");
+        let env = Env::of_root(&h.ctx);
+        let ink = rgba_color(env.tokens.color.text.normal);
+        let regular = Some((ink, egui::FontFamily::Proportional));
+        for (icons, list) in [(Large, false), (Medium, false), (Small, false), (Tiny, false), (Tiny, true)] {
+            h.state_mut().ui.library_selected = None;
+            let prefs = &mut h.state_mut().ui.prefs;
+            prefs.library_icons = icons;
+            prefs.library_list = list;
+            prefs.library_labels = true;
+            h.run_steps(4);
+            let row = h.get(item.clone()).rect();
+            let style = |h: &Harness<'static, MaterialCraftApp>| h.output().shapes.iter().find_map(|part| caption(&part.shape, row));
+            assert_eq!(style(&h), regular, "view {icons:?}, list {list}");
+            h.get(item.clone()).hover();
+            h.run_steps(3);
+            assert_eq!(style(&h), regular, "hover changed the label in view {icons:?}, list {list}");
+            h.get(item.clone()).click();
+            h.run_steps(4);
+            assert_eq!(style(&h), regular, "selection in view {icons:?}, list {list}");
+            assert_eq!(h.get(item.clone()).accesskit_node().is_selected(), Some(true));
+            h.event(egui::Event::PointerGone);
+            h.run_steps(4);
+            assert_eq!(h.get(item.clone()).accesskit_node().is_selected(), Some(true));
+            assert_eq!(style(&h), regular, "view {icons:?}, list {list}");
+        }
+    }
+
+    #[test]
+    fn selecting_a_wrapped_asset_keeps_each_line_centered_under_its_thumbnail() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::NodeT as _;
+
+        const ASSET: &str = "3D linear gradient";
+        fn caption(shape: &egui::Shape, tile: Rect) -> Option<&egui::epaint::TextShape> {
+            match shape {
+                egui::Shape::Vec(items) => items.iter().find_map(|part| caption(part, tile)),
+                egui::Shape::PaintChunk(items) => items.iter().find_map(|part| caption(&part.shape, tile)),
+                egui::Shape::Text(text) if text.galley.text() == ASSET && tile.contains(text.pos) => Some(text),
+                _ => None,
+            }
+        }
+
+        let mut h = harness();
+        h.state_mut().ui.library_search = "3D linear".into();
+        let item = By::new().role(Role::ListItem).label(ASSET);
+        for icons in [LibraryIcons::Medium, LibraryIcons::Large] {
+            h.state_mut().ui.library_selected = None;
+            let prefs = &mut h.state_mut().ui.prefs;
+            prefs.library_list = false;
+            prefs.library_labels = true;
+            prefs.library_icons = icons;
+            h.run_steps(4);
+
+            let tile = h.get(item.clone()).rect();
+            let lines = |h: &Harness<'static, MaterialCraftApp>| {
+                let text = h.output().shapes.iter().find_map(|part| caption(&part.shape, tile)).expect("asset label");
+                text.galley.rows.iter().map(|row| Rect::from_min_size(text.pos + row.pos.to_vec2(), row.size)).collect::<Vec<_>>()
+            };
+            let idle = lines(&h);
+            h.get(item.clone()).click();
+            h.run_steps(4);
+
+            assert_eq!(h.get(item.clone()).accesskit_node().is_selected(), Some(true));
+            assert!(idle.len() > 1);
+            assert!(idle.iter().all(|line| (line.center().x - tile.center().x).abs() < 1.0));
+            assert_eq!(lines(&h), idle, "selection moved a line in {icons:?}");
+        }
     }
 
     /// The list view selects a row, stars it with the star button, adds it from its context menu, and the icon view

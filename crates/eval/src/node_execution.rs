@@ -113,7 +113,7 @@ pub(crate) async fn cook_node<'a>(
                 None
             };
             if node.def == "fx_map"
-                && let Some(level) = base_level_only.get_mut(incoming.len())
+                && let Some(level) = base_level_only.get_mut(sources.len())
             {
                 *level = wired.as_ref().map_or(matches!(output, Some(NodeOutput::BaseLevel(_))), |input| input.base_level);
                 if port.id == "background" {
@@ -134,6 +134,10 @@ pub(crate) async fn cook_node<'a>(
         incoming.push(source.map(|(output, _, base)| (output, base)));
     }
 
+    // Named value sockets precede catalog inputs. Instances keep the full declared argument order
+    let offset = if node.def == "graph_instance" { 0 } else { input_ports.len() - sources.len() };
+    let catalog_inputs = &incoming[offset..];
+    let catalog_ports = &input_ports[offset..];
     let input_base = prepared.input_base(node.id, cooked).or_else(|| {
         if !matches!(node.def.as_str(), "input_color" | "input_grayscale") {
             return None;
@@ -378,7 +382,7 @@ pub(crate) async fn cook_node<'a>(
         if node.def == "graph_instance" {
             key = sampling.reuse_instance(previous, node.id, key);
         } else if node.def == "fx_map" && base_level_only.contains(&true) {
-            key = sampling.stamp(previous, node.id, key, &input_keys, &mut base_level_only);
+            key = sampling.stamp(previous, node.id, key, &input_keys[offset..], &mut base_level_only);
         }
     }
     let (hit, _pending) = reuse.lookup(key, cache);
@@ -419,7 +423,7 @@ pub(crate) async fn cook_node<'a>(
     // Preserve connected planes and sampling metadata without an extra dispatch
     let default_image = match node.def.as_str() {
         "input_color" | "input_grayscale" => device_input.is_none() && input_image.is_none(),
-        "output" | "dot" => keep_device_output && incoming.first().is_none_or(Option::is_none),
+        "output" | "dot" => keep_device_output && catalog_inputs.first().is_none_or(Option::is_none),
         _ => false,
     };
     if !node.disabled
@@ -582,7 +586,7 @@ pub(crate) async fn cook_node<'a>(
     }
 
     if matches!(node.def.as_str(), "dot" | "output")
-        && let Some(Some((NodeOutput::Device(source), _))) = incoming.first()
+        && let Some(Some((NodeOutput::Device(source), _))) = catalog_inputs.first()
         && source.size == [w, h]
     {
         let image = if keep_device_output {
@@ -704,7 +708,7 @@ pub(crate) async fn cook_node<'a>(
         && base.format == OutputFormat::F16
         && input_formats.first().is_some_and(|format| matches!(format, OutputFormat::Inherit | OutputFormat::U8 | OutputFormat::U16))
         && sources.first().copied().flatten().is_some_and(|source| source.size() == [w, h])
-        && input_ports
+        && catalog_ports
             .first()
             .is_some_and(|port| prepared.source_base(node.id, &port.id, cooked).is_some_and(|source| source.dynamic_size != base.dynamic_size));
 
@@ -740,10 +744,10 @@ pub(crate) async fn cook_node<'a>(
     let mut output_bases: Option<Arc<[_]>> = None;
     let mut gpu = None;
     let result: Result<Vec<NodeOutput>, String> = if node.disabled {
-        let input = if let Some(primary) = definition.and_then(|definition| definition.bypass_input) {
+        let input = if let Some(primary) = prepared.primary_input(node.id) {
             input_ports.iter().position(|port| port.id == primary).and_then(|index| incoming.get(index)).copied().flatten()
         } else {
-            incoming.iter().find_map(|output| *output)
+            incoming.iter().zip(input_ports).find_map(|(output, port)| if node.input_values.contains_key(&port.id) { None } else { *output })
         };
         let output = input.map(|(output, _)| output.clone()).unwrap_or_else(|| NodeOutput::Image(Image::filled(w, h, Kind::Gray, [0.0; 4])));
         Ok(vec![output; output_ports.len().max(1)])
@@ -753,7 +757,7 @@ pub(crate) async fn cook_node<'a>(
     } else if let Some(value) = value {
         value.map(|value| vec![NodeOutput::Value(value)])
     } else if matches!(node.def.as_str(), "output" | "dot")
-        && let Some(Some((output, _))) = incoming.first()
+        && let Some(Some((output, _))) = catalog_inputs.first()
         && (output.is_value()
             || matches!(output, NodeOutput::BaseLevel(stored) | NodeOutput::BoundBitmap { stored, .. } if (stored.width(), stored.height()) == (w, h)))
     {
@@ -850,7 +854,7 @@ pub(crate) async fn cook_node<'a>(
         if store_inputs {
             // A single parameter-controlled size requires normalized inputs at working precision
             // Images stamped by a pattern keep their sampling precision
-            for ((image, format), port) in inputs.iter_mut().zip(&mut input_formats).zip(input_ports) {
+            for ((image, format), port) in inputs.iter_mut().zip(&mut input_formats).zip(catalog_ports) {
                 if (node.def != "fx_map" || port.id == "background")
                     && matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
                     && let Some(image) = image
@@ -1027,7 +1031,7 @@ pub(crate) async fn cook_node<'a>(
                 (definition.cook)(&context)
             };
             let selected = if node.def == "blend" && !dynamic_blend_opacity {
-                materialcraft_nodes::atomic::blend_selected_input(&context).and_then(|slot| incoming.get(slot).copied().flatten())
+                materialcraft_nodes::atomic::blend_selected_input(&context).and_then(|slot| catalog_inputs.get(slot).copied().flatten())
             } else {
                 None
             };

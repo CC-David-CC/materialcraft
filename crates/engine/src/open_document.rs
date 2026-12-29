@@ -6,6 +6,7 @@ pub struct OpenDocument {
     pub id: u64,
     pub pkg: Package,
     pub path: Option<String>,
+    pub(crate) resolved_path: Option<String>,
     recovery_origin: Option<String>,
     pub graph: usize,
     pub modified: bool,
@@ -15,13 +16,20 @@ pub struct OpenDocument {
     view2d: View2d,
     view3d: View3d,
     material_preview: MaterialPreview,
-    load_warnings: Vec<String>,
+    pub(crate) load_warnings: Vec<String>,
     clipboard: Option<Clip>,
     embedded_clipboard: Option<EmbeddedClipboard>,
     pub(crate) history: crate::document_history::DocumentHistory,
 }
 
 impl OpenDocument {
+    pub(crate) fn forget_port(&mut self, id: NodeId) {
+        self.selection.retain(|selected| *selected != id);
+        if self.view2d.node == Some(id) {
+            self.view2d.node = None;
+        }
+    }
+
     fn snapshot(&self, label: &str) -> Snapshot {
         Snapshot {
             pkg: self.pkg.clone(),
@@ -103,6 +111,7 @@ impl OpenDocument {
             material_preview: if show_outputs { MaterialPreview::for_graph(&pkg, 0) } else { MaterialPreview::default() },
             pkg,
             path,
+            resolved_path: None,
             recovery_origin: None,
             graph: 0,
             modified: false,
@@ -129,6 +138,7 @@ impl OpenDocument {
         exchange!(
             pkg,
             path,
+            resolved_path,
             recovery_origin,
             graph,
             modified,

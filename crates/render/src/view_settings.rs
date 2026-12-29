@@ -45,6 +45,8 @@ impl Settings {
             channels: view.view_channels,
             color_space: view.color_space,
             look: Look::of(view),
+            layer_maps: Default::default(),
+            ground_local_lights: view.ground_local_lights,
             relief: Relief { depth: view.height_scale, level: view.height_level },
             ground: view
                 .ground_plane

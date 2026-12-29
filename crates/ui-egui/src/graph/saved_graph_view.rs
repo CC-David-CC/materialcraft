@@ -169,6 +169,7 @@ impl SavedGraphView {
         app.graph.cancel_drag();
         app.inspected_graph = None;
         app.inspected_folder = None;
+        app.inspected_resource = None;
         crate::properties::clear_breadcrumb(app);
         app.reconcile_editors();
         if let Some(editor) = &mut app.function_editor

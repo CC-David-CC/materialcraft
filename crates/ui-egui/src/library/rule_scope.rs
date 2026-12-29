@@ -65,11 +65,17 @@ impl RuleScope {
                 matches!(&entry.item, LibraryItem::Node { def } if def != "dot")
                     || matches!(entry.item, LibraryItem::Operation { .. } | LibraryItem::Pattern { .. })
             }
-            RuleScope::Bitmap => matches!(entry.item, LibraryItem::Bitmap { .. } | LibraryItem::Environment { .. }),
+            RuleScope::Bitmap => {
+                matches!(entry.item, LibraryItem::Bitmap { .. } | LibraryItem::Environment { .. })
+                    || matches!(&entry.item, LibraryItem::ImageResource{file,..} if materialcraft_engine::formats::resource_kind(file)==materialcraft_engine::formats::ResourceKind::Bitmap)
+            }
             RuleScope::Favorites => favorite,
             RuleScope::Function => matches!(entry.item, LibraryItem::FunctionInstance { .. }),
             RuleScope::Graph => matches!(entry.item, LibraryItem::Instance { .. }),
-            RuleScope::Font | RuleScope::Mesh | RuleScope::VectorGraphic => false,
+            RuleScope::VectorGraphic => {
+                matches!(&entry.item, LibraryItem::ImageResource{file,..} if materialcraft_engine::formats::resource_kind(file)==materialcraft_engine::formats::ResourceKind::Svg)
+            }
+            RuleScope::Font | RuleScope::Mesh => false,
         }
     }
 }

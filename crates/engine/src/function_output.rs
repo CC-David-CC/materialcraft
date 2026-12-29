@@ -15,7 +15,7 @@ pub fn expected_type(document: &Graph, target: &FunctionGraphTarget) -> Option<V
             };
             ValueType::of(default)
         }
-        FunctionGraphTarget::Base { parameter, .. } => Some(parameter.value_type()),
+        FunctionGraphTarget::Base { parameter, .. } | FunctionGraphTarget::GraphBase { parameter } => Some(parameter.value_type()),
         FunctionGraphTarget::Parameter { node, parameter } => {
             let node = document.node(*node).ok()?;
             if node.def != "pixel_processor" || parameter != "function" {
@@ -58,5 +58,27 @@ pub fn validate(document: &Graph, target: &FunctionGraphTarget, function: &Funct
         return Err(format!("Output node returns {}; expected {}", actual.label(), expected.label()));
     }
 
+    Ok(())
+}
+
+/// Whole graph replacements need a result. Incremental edits can leave the output disconnected while wiring it.
+pub(crate) fn validate_graph_driver(document: &Graph, target: &FunctionGraphTarget, function: &FunctionGraph) -> Result<(), String> {
+    for node in &function.nodes {
+        if let Some(value) = &node.value {
+            validate_graph_setting(&node.op, value)?;
+        }
+    }
+    let id = function.output.ok_or("select the result of the graph base function")?;
+    validate(document, target, function, id)
+}
+
+pub(crate) fn validate_graph_setting(operation: &str, value: &Value) -> Result<(), String> {
+    // Encoded selectors and samplers can have a legacy scalar representation.
+    if (operation.starts_with("const_") || operation.starts_with("get_") || matches!(operation, "set" | "isdefined"))
+        && let Some(kind) = materialcraft_nodes::function::default_value(operation).as_ref().and_then(ValueType::of)
+        && ValueType::of(value) != Some(kind)
+    {
+        return Err(format!("{operation} requires a {} setting", kind.label()));
+    }
     Ok(())
 }

@@ -64,7 +64,7 @@ pub fn finder_variables(session: &Session, target: Option<&SelectionTarget>) -> 
 
 fn scope(session: &Session, target: Option<&SelectionTarget>) -> FunctionScope {
     match target {
-        Some(SelectionTarget::Function(target)) => crate::function_variables::variable_scope(target, session),
+        Some(SelectionTarget::Function(target)) => target.scope(session),
         Some(SelectionTarget::Pattern(_)) => FunctionScope::FxMap,
         None => FunctionScope::Node,
     }

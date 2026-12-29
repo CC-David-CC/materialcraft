@@ -138,3 +138,24 @@ fn sbs_repeat_addressing_wraps_the_texel_index_before_and_after_save() {
         }
     }
 }
+
+#[test]
+fn automatic_handles_remain_automatic_and_oversized_tables_cannot_be_silently_truncated() {
+    use materialcraft_core::{Curve, CurvePoint, Graph, Package};
+    let mut graph = Graph::new("Automatic tangents");
+    let id = graph.add_node("curve", [0.0; 2]);
+    let mut curve = Curve::default();
+    curve.points.insert(1, CurvePoint::new(0.4, 0.5));
+    graph.node_mut(id).unwrap().params.insert("curve".into(), Value::Curve(curve.clone()));
+    let mut package = Package::new("Curves");
+    package.graphs.push(graph);
+    let mut read = read_sbs(&write_sbs(&package).unwrap(), "curve.sbs", &|_| None).unwrap();
+    let Value::Curve(restored) = read.pkg.graphs[0].nodes[0].params.get_mut("curve").unwrap() else { panic!("expected curve") };
+    let before = restored.segment(0).unwrap();
+    restored.points[1].x = 0.25;
+    curve.points[1].x = 0.25;
+    assert_ne!(restored.segment(0).unwrap()[1], before[1]);
+    assert_eq!(restored.segment(0), curve.segment(0));
+    restored.points.resize(4097, CurvePoint::new(1.0, 1.0));
+    assert!(write_sbs(&read.pkg).is_err());
+}

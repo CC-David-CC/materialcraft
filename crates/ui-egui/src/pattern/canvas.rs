@@ -6,18 +6,16 @@ use super::kind::FxMapKind;
 use super::pattern_editor::{PatternWire, wires};
 use crate::MaterialCraftApp;
 use crate::graph::annotations;
+use crate::graph::canvas::{CardPaint, PortDrop, PortHover, card_edge_fade};
 use crate::graph::{LibraryDrag, PortHit, wire_id};
 use crate::i18n::tr;
 use craft_behavior::canvas::CanvasView;
-use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
+use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::value::EditEvent;
 use craft_behavior::{Selection, SelectionModel as _};
 use craft_ui::canvas::{Canvas, ViewCommands, ViewRequest, ViewTarget, canvas_space};
-use craft_ui::canvas_controls::CanvasGrid;
-use craft_ui::contract::{Bind, CollectionEvent, DropAt, DropKind, DropPayload, DropPlace, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
-use craft_ui::graph::{
-    AnnotationEvent, AnnotationRect, Node, NodeEvent, NodeGraph, NodeId, NodeKind, PortLabels, PortRef, PortSide, Wire, WireEvent, wire_controls,
-};
+use craft_ui::contract::{Bind, CollectionEvent, DropAt, DropKind, DropPayload, DropPlace, Props as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::graph::{AnnotationEvent, AnnotationRect, Node, NodeEvent, NodeGraph, NodeId, NodeKind, PortRef, PortSide, Wire, WireEvent, wire_controls};
 use craft_ui::runtime::env::with_env;
 use egui::{Pos2, Rect, Ui, Vec2, pos2, vec2};
 use materialcraft_engine::core::NodeId as GraphNodeId;
@@ -62,18 +60,9 @@ fn given_selection(selection: &[u32], positions: &HashMap<u32, usize>) -> Select
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let Some(mut editor) = app.pattern_editor.take() else { return };
 
-    if let Some(graph) = editor.current(app) {
-        let present: std::collections::BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
-        editor.selection.retain(|id| present.contains(id));
-    }
     canvas(app, &mut editor, ui);
     editor.inspected_node = crate::graph::node_selection::inspected(&editor.selection, editor.inspected_node);
-    let count = editor.selection.len();
-    let inspected = editor.inspected_node.map(|node| crate::properties::OwnerProperties::Pattern { owner: editor.node, node });
     app.pattern_editor = Some(editor);
-
-    // The Properties context includes the editor that the canvas temporarily took
-    crate::graph::canvas::mark_inspected(app, ui, app.graph.view, count, inspected);
 }
 
 fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
@@ -100,15 +89,21 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
     let positions: HashMap<u32, usize> = ids.iter().enumerate().rev().map(|(at, id)| (*id, at)).collect();
     let index = |id: u32| positions.get(&id).map(|at| NodeId::new(*at as u32));
 
-    // Drop wire selections when their child slots are emptied
-    let live: Vec<PatternWire> = wires(graph);
+    // Reuse the canvas index to drop stale node selections
+    editor.selection.retain(|id| positions.contains_key(id));
+    let live: Vec<PatternWire> = wires(graph).collect();
     let live_ids: Vec<u64> = live.iter().map(|wire| wire_id(&wire.wire)).collect();
-    let live_set: HashSet<_> = live_ids.iter().copied().collect();
-    editor.selected_wires.items.retain(|id| live_set.contains(id));
-    let gone = |key: &Option<u64>| key.is_some_and(|key| !live_set.contains(&key));
-    if gone(&editor.selected_wires.lead) || gone(&editor.selected_wires.anchor) {
-        let items = std::mem::take(&mut editor.selected_wires.items);
-        editor.selected_wires = Selection::new(items.clone(), items.last().copied(), items.first().copied());
+    let selection = &mut editor.selected_wires;
+    if !selection.items.is_empty() || selection.lead.is_some() || selection.anchor.is_some() {
+        let live_set: HashSet<_> = live_ids.iter().copied().collect();
+        selection.items.retain(|id| live_set.contains(id));
+        let gone = |key: Option<u64>| key.is_some_and(|key| !live_set.contains(&key));
+        if gone(selection.lead) || gone(selection.anchor) {
+            let items = std::mem::take(&mut selection.items);
+            let lead = items.last().copied();
+            let anchor = items.first().copied();
+            *selection = Selection::new(items, lead, anchor);
+        }
     }
 
     if app.ui.frame_all {
@@ -117,7 +112,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
 
     let selected: HashSet<_> = editor.selection.iter().copied().collect();
     let layers = annotations::layers(app);
-    let (backdrops, notes, markers) = (layers.backdrops(), layers.notes(), layers.markers());
+    let (backdrops, notes) = (layers.backdrops(), layers.notes());
     let carried = layers.carried().map(|(contents, by)| (contents.function_nodes.iter().copied().collect::<HashSet<_>>(), by));
 
     // Preview the snapped move only after the drag starts
@@ -166,7 +161,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
     let navigation = crate::canvas_navigation::graph_navigation(ui.ctx(), app.ui.prefs.invert_zoom);
 
     // Information > Display connector name, as in the material graph
-    let port_labels = if app.ui.prefs.display_connector_names { PortLabels::Outside } else { PortLabels::Hidden };
+    let show_names = app.ui.prefs.display_connector_names;
     let source = crate::graph::CanvasNodes(ids.len());
 
     // Only capture Tab over the canvas when node search is enabled
@@ -179,7 +174,8 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
     let mut shown = None;
 
     // Scope graph keys to the focused canvas and its node graph
-    let _ = craft_ui::layout_components::Stack::new().fill().command_scope(crate::commands::GRAPH_SCOPE).show(ui, |ui, _| {
+    let theme = crate::appearance::graph_theme(ui, &app.ui.prefs);
+    let _ = craft_ui::layout_components::Stack::new().fill().theme(theme).command_scope(crate::commands::GRAPH_SCOPE).show(ui, |ui, _| {
         shown = Some(with_env(
             ui,
             |scope| {
@@ -197,6 +193,11 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                     .view(start_view)
                     .show(ui, |ui, body| {
                         let space = canvas_space(&body.env)?;
+                        let mut hover = PortHover::at_pointer(ui, &space.view, &rects, &kind_refs, &[]);
+                        let env = craft_ui::runtime::env::Env::of(ui);
+                        let label_ctx = ui.ctx().clone();
+                        let label_style = craft_ui::style::StyleCx::of_env(&label_ctx, &env);
+                        let title_size = crate::graph::title_size(&label_style, space.view.zoom as f32, false);
                         let mut nodes = NodeGraph::new(&rects, &kind_refs, &graph_wires)
                             .label(tr("FX-Map nodes"))
                             .command_scope(crate::graph::editor_target::EditorTarget::Pattern.node_scope())
@@ -205,14 +206,28 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                             .allow_empty(true)
                             .selection(Bind::given(given.clone()))
                             .wire_selection(Bind::bound(&mut *wire_selection))
-                            .port_labels(port_labels)
+                            .port_labels(craft_ui::graph::PortLabels::Hidden)
                             .backdrops(&backdrops)
                             .notes(&notes)
-                            .markers(&markers)
                             .annotation_selection(Bind::given(annotation))
                             .takes_drop(DropKind::new::<LibraryDrag>(DropPlace::Spot, |_, _| true));
                         nodes = nodes.zoom(crate::state::graph_transform(&space.view));
-                        let response = nodes.show_items(ui, &source, &mut |key, _| Node::new(*key, kind_refs[key.0 as usize]));
+                        let mut paint = CardPaint::new(crate::appearance::is_graphite(&env));
+                        let fade = card_edge_fade(app, &label_ctx, &env);
+                        let response = nodes.show_items(ui, &source, &mut |key, item| {
+                            let kind = &kinds[key.0 as usize];
+                            paint.add(item.rect, kind);
+                            let over = hover.over(key.0 as usize, item.row.pointer_over);
+                            let edge = fade(u64::from(ids[key.0 as usize]), over, item.row.selected);
+                            if over && show_names {
+                                hover.card(&space.view, rects[key.0 as usize], kind, &label_style, false);
+                            }
+                            kind.face.prepare(over, item.row.selected, false, title_size, edge);
+                            Node::new(*key, kind)
+                        });
+                        let radius = crate::graph::port_radius(&label_style);
+                        let drop = PortDrop::at_release(ui.ctx(), &response, &space.view, &rects, &kind_refs, radius);
+                        paint.finish(ui, space.view.rect, radius);
                         crate::graph::node_fade::fade_unmatched(
                             ui,
                             response.collection.response.rect.min.to_vec2(),
@@ -223,20 +238,20 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                             &graph_wires,
                         );
 
-                        // Keep the grid below the nodes
-                        let _ = CanvasGrid::new(tr("Grid"))
-                            .spacing(DocVec::new(step, step))
-                            .color(crate::graph::canvas::grid_ink(ui))
-                            .picture()
-                            .show_at(ui, body.rect);
-                        Some((response, space.view))
+                        crate::graph::canvas::grid(ui, body.rect, &space, step, false);
+                        annotations::style_text(ui, response.collection.response.rect.min.to_vec2(), &backdrops, &notes, layers.selected());
+                        Some((response, space.view, hover, drop, radius))
                     })
             },
         ));
     });
     let Some(shown) = shown else { return };
     editor.view = crate::state::graph_view(shown.output.view.unwrap_or(start_view));
-    let Some(Some((response, view))) = shown.inner else { return };
+    let Some(Some((response, view, hover, drop, radius))) = shown.inner else { return };
+    let pick = crate::graph::node_selection::marquee(swept.as_ref(), editor.selection.iter().copied().map(graph_id));
+    crate::graph::node_selection::inspect_pick(app, &response.collection.events, &given, pick);
+    app.graph.port_radius = radius * view.zoom as f32;
+    hover.paint(ui, view.rect);
 
     let mut selection = given;
     for event in &response.collection.events {
@@ -246,13 +261,12 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                 editor.selection = selection.items.iter().filter_map(|node| ids.get(node.0 as usize)).copied().collect();
             }
             CollectionEvent::Move(edit) => moved(app, editor, edit, snap),
+            CollectionEvent::Item(_, event) if let Some((from, to, _)) = drop.resolve(event) => {
+                let (Some(&parent), Some(&child)) = (ids.get(from.node.0 as usize), ids.get(to.node.0 as usize)) else { continue };
+                let Some(slot) = kinds.get(from.node.0 as usize).and_then(|kind| kind.port_slot(from.port)) else { continue };
+                editor.edit(app, PatternEdit::Connect { parent, slot, child }, false);
+            }
             CollectionEvent::Item(key, event) => match event {
-                // The parent slot is the output regardless of drag direction
-                NodeEvent::Wired { from, to, .. } => {
-                    let (Some(&parent), Some(&child)) = (ids.get(from.node.0 as usize), ids.get(to.node.0 as usize)) else { continue };
-                    let Some(slot) = kinds.get(from.node.0 as usize).and_then(|kind| kind.port_slot(from.port)) else { continue };
-                    editor.edit(app, PatternEdit::Connect { parent, slot, child }, false);
-                }
                 NodeEvent::WireEnded { from, loose: Some(at), refused: None, .. }
                     if app.ui.prefs.wire_drop_opens_node_search
                         && view.rect.contains(to_screen(&view, *at))
@@ -303,14 +317,22 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
         editor.selection = selected.into_iter().filter_map(|id| u32::try_from(id.0).ok()).collect();
         editor.selected_wires = wires;
     }
-    publish(app, &positions, &kinds, &ids, &rects, &live, &view, &response.annotation_rects);
+    publish(app, &positions, &kinds, &ids, &rects, live, &view, &response.annotation_rects);
+    let pins = layers.show_pins(app, ui, &view, false);
+    if pins.picked {
+        editor.selection.clear();
+        editor.selected_wires = Selection::default();
+    }
+    if let Some(at) = pins.menu {
+        editor.open_menu(to_graph(&view, at));
+    }
     for event in &response.wires {
         if let WireEvent::ContextMenu { wire, at, .. } = *event
-            && let Some(link) = live.iter().zip(&live_ids).find(|(_, id)| **id == wire)
+            && let Some((link, _)) = app.graph.wires.iter().find(|(link, _)| wire_id(link) == wire)
         {
             editor.menu_at = to_graph(&view, at);
             editor.menu_open = false;
-            editor.menu_wire = Some(link.0.wire.clone());
+            editor.menu_wire = Some(link.clone());
         }
     }
 
@@ -358,22 +380,28 @@ fn publish(
     kinds: &[FxMapKind],
     ids: &[u32],
     rects: &[Rect],
-    live: &[PatternWire],
+    live: Vec<PatternWire>,
     view: &CanvasView,
     annotation_rects: &[AnnotationRect],
 ) {
     let port_at = |at: usize, port: usize| rects.get(at).zip(kinds.get(at)).map(|(rect, kind)| rect.min + kind.port_offset(port, rect.size()));
     let screen_rects =
         ids.iter().zip(rects).map(|(id, rect)| (graph_id(*id), Rect::from_min_max(to_screen(view, rect.min), to_screen(view, rect.max)))).collect();
-    let mut ports = Vec::new();
+    // Reuse only the string storage. Every field, including the localized label,
+    // can change when switching graphs even if the port count stays the same.
+    let mut previous = std::mem::take(&mut app.graph.ports).into_iter();
+    let mut ports = Vec::with_capacity(kinds.iter().map(|kind| kind.port_count()).sum());
     for (at, (id, kind)) in ids.iter().zip(kinds).enumerate() {
         for port in 0..kind.port_count() {
             let Some(pos) = port_at(at, port) else { continue };
+            let (mut name, mut label) = previous.next().map(|hit| (hit.port, hit.label)).unwrap_or_default();
+            kind.port_id(port).clone_into(&mut name);
+            kind.port_label(port).clone_into(&mut label);
             ports.push(PortHit {
                 node: graph_id(*id),
                 output: kind.port_slot(port).is_some(),
-                port: kind.port_id(port),
-                label: kind.port_name(port),
+                port: name,
+                label,
                 pos: to_screen(view, pos),
                 kind: PortKind::Any,
             });
@@ -381,11 +409,11 @@ fn publish(
     }
     let at_of = |id: u32| positions.get(&id).copied();
     let wires = live
-        .iter()
+        .into_iter()
         .filter_map(|wire| {
             let start = port_at(at_of(wire.parent)?, 1 + wire.slot)?;
             let end = port_at(at_of(wire.child)?, 0)?;
-            Some((wire.wire.clone(), wire_controls(start, PortSide::Bottom, end, PortSide::Top).map(|point| to_screen(view, point))))
+            Some((wire.wire, wire_controls(start, PortSide::Bottom, end, PortSide::Top).map(|point| to_screen(view, point))))
         })
         .collect();
     app.graph.publish(view.rect, screen_rects, ports, wires, annotations::screen_rects(annotation_rects));

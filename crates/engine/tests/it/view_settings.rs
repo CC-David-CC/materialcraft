@@ -498,6 +498,7 @@ fn the_resets_put_back_their_own_part_and_a_saved_default_replaces_the_built_in_
     // The base color is shared by every shader, the glossiness by two
     let common = execute(&mut session, "view.3d.resetMaterial", &json!({"common": true})).unwrap();
     assert_eq!((&common["shader"], &common["material"]), (&json!("blinn"), &json!({})));
+    assert!(!session.view3d.follow_graph_model);
     execute(&mut session, "view.3d", &json!({"material": {"fuzzWeight": 1.0}})).unwrap();
     assert_eq!(
         execute(&mut session, "view.3d.resetMaterial", &json!({"common": true})).unwrap()["material"],
@@ -506,6 +507,7 @@ fn the_resets_put_back_their_own_part_and_a_saved_default_replaces_the_built_in_
     );
     let all = execute(&mut session, "view.3d.resetMaterial", &json!({})).unwrap();
     assert_eq!((&all["shader"], &all["material"]), (&json!("openPbr"), &json!({})));
+    assert!(session.view3d.follow_graph_model);
 
     execute(&mut session, "view.3d", &json!({"scene": "torus", "focalLength": 20.0})).unwrap();
     execute(&mut session, "view.3d.saveDefault", &json!({})).unwrap();
@@ -536,6 +538,25 @@ fn large_render_counts_clamp_before_narrowing() {
 
     assert_eq!(view["samples"], materialcraft_engine::View3d::MAX_SAMPLES);
     assert_eq!(view["ambientOcclusion"], 32);
+}
+
+#[test]
+fn state_restore_reports_substitutions_and_preserves_session_only_bindings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pose.mcview");
+    let mut session = new_session();
+    let saved = json!({"format": "materialcraft-3d-view", "version": 2,
+        "view": {"scene":"missing", "yaw":73.0, "target":[1234.0,0.0,0.0], "environment":"missing"}});
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let before = session.view3d.clone();
+    let assignments = session.material_preview.clone();
+    let result = execute(&mut session, "view.3d.loadState", &json!({"path":path,"mesh":true})).unwrap();
+    assert_eq!(session.view3d.scene, before.scene);
+    assert_eq!(session.view3d.environment, before.environment);
+    assert_eq!(session.view3d.target[0], session.camera.pan_limit);
+    assert_eq!(session.view3d.yaw, 73.0);
+    assert_eq!(session.material_preview, assignments);
+    assert!(result["warnings"].as_array().is_some_and(|items| items.len() >= 3));
 }
 
 #[test]

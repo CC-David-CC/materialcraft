@@ -1,5 +1,6 @@
 //! The Histogram panel: the plot with its selectable range, and what the image and the selection hold
 
+use crate::toolbar::dropdown::Picker as _;
 use craft_behavior::ColumnWidth;
 use craft_imaging::ui::histogram::{ChannelColor, Histogram as Plot, HistogramData, HistogramScale, LevelRange, PlotHeight};
 use craft_ui::buttons::ToggleButton;
@@ -7,7 +8,6 @@ use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _}
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::pickers::Select;
-use craft_ui::sections::{HeaderAction, Panel};
 use craft_ui::style::{DataChannel, TypeRole};
 use egui::Ui;
 use materialcraft_engine::HistogramChannel;
@@ -18,8 +18,7 @@ use super::shown::Shown;
 use crate::MaterialCraftApp;
 use crate::i18n::{tr, trf};
 
-/// `weight` is the panel's share of the row it fills; the caller (views-w4) passes it and adds no container.
-pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weight: f32) {
+pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown) {
     let channel = if shown.image.is_gray() { HistogramChannel::Luminance } else { app.session.view2d.histogram_channel };
 
     // The panel distinguishes pending readback from a lost device
@@ -47,46 +46,56 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weigh
     let mut bits_pick = None;
     let mut sqrt_pick = None;
 
-    let panel = Panel::new(tr("Histogram")).titled().actions([HeaderAction::Close]).fill_weight(weight).show(ui, |ui, _| {
-        Row::new().fill().show(ui, |ui, _| {
-            // The plot takes what the statistics column leaves, as in production: a filling child gets the Row's rest
-            Stack::new().fill().show(ui, |ui, _| {
-                let plot = Plot::new(tr("Histogram plot"), &data).height(PlotHeight::Fill).selection(Bind::given(given)).used(used).show(ui);
-                if let Some(now) = plot.selection.value() {
-                    picked = Some(*now);
-                }
-            });
+    // Reserve room for both the plot and the readouts in a wide dock. In a split
+    // dock, put the readouts below the plot so the range remains easy to drag.
+    const SIDE_BY_SIDE_CONTROLS: f32 = 16.0;
+    let wide = ui.available_width() >= craft_ui::runtime::env::Env::of(ui).tokens.size.control.md * SIDE_BY_SIDE_CONTROLS;
+    let mut plot = |ui: &mut Ui, height| {
+        let plot = Plot::new(tr("Histogram plot"), &data).height(height).selection(Bind::given(given)).used(used).show(ui);
+        if let Some(now) = plot.selection.value() {
+            picked = Some(*now);
+        }
+    };
 
-            Stack::new().show(ui, |ui, _| {
-                let channels: &[HistogramChannel] = if shown.image.is_gray() { &[HistogramChannel::Luminance] } else { &HistogramChannel::ALL };
-                let entries: Vec<Entry<usize>> = channels.iter().enumerate().map(|(at, each)| Entry::new(at, tr(each.label()).to_string())).collect();
-                let at = channels.iter().position(|each| *each == channel).unwrap_or(0);
-                let pick = Select::new(tr("Histogram channel"), Bind::given(at), &entries).show(ui);
-                channel_pick = pick.value().and_then(|at| channels.get(*at).copied());
+    let mut details = |ui: &mut Ui| {
+        let channels: &[HistogramChannel] = if shown.image.is_gray() { &[HistogramChannel::Luminance] } else { &HistogramChannel::ALL };
+        let entries: Vec<Entry<usize>> = channels.iter().enumerate().map(|(at, each)| Entry::new(at, tr(each.label()).to_string())).collect();
+        let at = channels.iter().position(|each| *each == channel).unwrap_or(0);
+        let pick = Select::new(tr("Histogram channel"), Bind::given(at), &entries).show_picker(ui);
+        channel_pick = pick.value().and_then(|at| channels.get(*at).copied());
 
-                // The controls come before the read-outs, so they stay in view where the panel's height scrolls the
-                // read-outs (production fit both in its row with smaller text)
-                Row::new().show(ui, |ui, _| {
-                    let sizes = [8_u32, 16, 32];
-                    let entries: Vec<Entry<u32>> = sizes.iter().map(|each| Entry::new(*each, bits_label(*each))).collect();
-                    let pick = Select::new(tr("Histogram bit depth"), Bind::given(bits), &entries).show(ui);
-                    bits_pick = pick.value().copied();
+        match missing {
+            Some(missing) => {
+                Text::new(missing).shade(Shade::Muted).show(ui);
+            }
+            None => statistics(ui, &histogram, selection, bits),
+        }
 
-                    let toggle = ToggleButton::new(tr("Sqrt"), Bind::given(sqrt))
-                        .tooltip(tr("Plot the square root of the counts, so small counts stay visible"))
-                        .show(ui);
-                    sqrt_pick = toggle.value().copied();
-                });
+        Row::new().show(ui, |ui, _| {
+            let sizes = [8_u32, 16, 32];
+            let entries: Vec<Entry<u32>> = sizes.iter().map(|each| Entry::new(*each, bits_label(*each))).collect();
+            let pick = Select::new(tr("Histogram bit depth"), Bind::given(bits), &entries).show_picker(ui);
+            bits_pick = pick.value().copied();
 
-                match missing {
-                    Some(missing) => {
-                        Text::new(missing).shade(Shade::Muted).show(ui);
-                    }
-                    None => statistics(ui, &histogram, selection, bits),
-                }
-            });
+            sqrt_pick = ToggleButton::new(tr("Sqrt"), Bind::given(sqrt))
+                .tooltip(tr("Plot the square root of the counts, so small counts stay visible"))
+                .show(ui)
+                .value()
+                .copied();
         });
-    });
+    };
+
+    if wide {
+        Row::new().fill().show(ui, |ui, _| {
+            Stack::new().fill().show(ui, |ui, _| plot(ui, PlotHeight::Fill));
+            Stack::new().show(ui, |ui, _| details(ui));
+        });
+    } else {
+        Stack::new().fill_width().show(ui, |ui, _| {
+            plot(ui, PlotHeight::Standard);
+            details(ui);
+        });
+    }
 
     if let Some(range) = picked {
         let fractions = range.map(|range| [fraction(range.start), fraction(range.end)]);
@@ -100,9 +109,6 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weigh
     }
     if let Some(sqrt) = sqrt_pick {
         app.run("view.2d", json!({"histogramSqrt": sqrt}));
-    }
-    if panel.output.closed.is_some() {
-        app.run("view.2d", json!({"histogram": false}));
     }
 }
 

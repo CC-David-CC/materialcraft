@@ -2,15 +2,17 @@
 //! a sampler's image index and mode, and a while loop's iteration limit. The stored values stay as they were, so
 //! a graph saves and reloads the same.
 
+use crate::toolbar::dropdown::Picker as _;
 use craft_behavior::value::EditEvents;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft_ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
+use craft_ui::form::{FieldDecimals, SliderField, SliderFieldLayout};
 use craft_ui::pickers::Select;
 use egui::Ui;
 use materialcraft_engine::core::Value;
 use materialcraft_engine::nodes::function::FunctionScope;
 
 use crate::i18n::tr;
+use crate::properties::caption;
 use crate::value_editor::with_component;
 
 /// The captions of the components of a swizzle's result and of the source components it can read, in index order.
@@ -102,8 +104,8 @@ fn swizzle(ui: &mut Ui, selectors: &[i32]) -> EditEvents<Value> {
     let sources: Vec<Entry<i32>> = AXES.iter().zip(0..).map(|(axis, index)| Entry::new(index, tr(axis))).collect();
     let mut events = EditEvents::new();
     for (index, (source, axis)) in selectors.iter().copied().zip(AXES).enumerate() {
-        let picked = Field::new(tr(axis))
-            .show(ui, |ui, _| Select::new(tr(axis), Bind::given(source), &sources).sizing(Sizing::FillWidth).show(ui).events)
+        let picked = caption::field(ui, tr(axis))
+            .show(ui, |ui, _| Select::new(tr(axis), Bind::given(source), &sources).sizing(Sizing::FillWidth).show_picker(ui).events)
             .inner
             .unwrap_or_default();
         events.extend(picked.map(|source| {
@@ -129,11 +131,11 @@ fn sampler(ui: &mut Ui, value: &Value, image: i32, mode: i32, scope: FunctionSco
     let addressing = [Entry::new(false, tr("Repeat")), Entry::new(true, tr("Clamp"))];
     let mut events = EditEvents::new();
 
-    let picked = Field::new(tr("Image input"))
+    let picked = caption::field(ui, tr("Image input"))
         .show(ui, |ui, _| {
             if let Some(images) = images {
                 let choices: Vec<_> = images.iter().map(|&index| Entry::new(index, index.to_string())).collect();
-                Select::new(tr("Image input"), Bind::given(image), &choices).placeholder(image.to_string()).sizing(Sizing::FillWidth).show(ui).events
+                Select::new(tr("Image input"), Bind::given(image), &choices).placeholder(image.to_string()).sizing(Sizing::FillWidth).show_picker(ui).events
             } else {
                 // Caller-supplied images of reusable functions are only known at invocation
                 craft_ui::text::NumberField::new(tr("Image input"), Bind::given(Some(f64::from(image))))
@@ -151,8 +153,8 @@ fn sampler(ui: &mut Ui, value: &Value, image: i32, mode: i32, scope: FunctionSco
         .unwrap_or_default();
     events.extend(picked.map(|index| with_component(value, 0, f64::from(index))));
 
-    let picked = Field::new(tr("Filtering"))
-        .show(ui, |ui, _| Select::new(tr("Filtering"), Bind::given(bilinear), &filtering).sizing(Sizing::FillWidth).show(ui).events)
+    let picked = caption::field(ui, tr("Filtering"))
+        .show(ui, |ui, _| Select::new(tr("Filtering"), Bind::given(bilinear), &filtering).sizing(Sizing::FillWidth).show_picker(ui).events)
         .inner
         .unwrap_or_default();
     events.extend(picked.map(|bilinear| with_sample_mode(value, sample_mode(bilinear, clamp))));
@@ -161,8 +163,8 @@ fn sampler(ui: &mut Ui, value: &Value, image: i32, mode: i32, scope: FunctionSco
         return events;
     }
 
-    let picked = Field::new(tr("Addressing"))
-        .show(ui, |ui, _| Select::new(tr("Addressing"), Bind::given(clamp), &addressing).sizing(Sizing::FillWidth).show(ui).events)
+    let picked = caption::field(ui, tr("Addressing"))
+        .show(ui, |ui, _| Select::new(tr("Addressing"), Bind::given(clamp), &addressing).sizing(Sizing::FillWidth).show_picker(ui).events)
         .inner
         .unwrap_or_default();
     events.extend(picked.map(|clamp| with_sample_mode(value, sample_mode(bilinear, clamp))));
@@ -171,15 +173,12 @@ fn sampler(ui: &mut Ui, value: &Value, image: i32, mode: i32, scope: FunctionSco
 
 /// A while loop's maximum iteration count; a negative limit means no limit.
 fn loop_limit(ui: &mut Ui, limit: i32) -> EditEvents<Value> {
-    SliderField::new(tr("Maximum iterations"), Bind::given(f64::from(limit)), LOOP_LIMIT_TRACK)
+    let field = SliderField::new(tr("Maximum iterations"), Bind::given(f64::from(limit)), LOOP_LIMIT_TRACK)
         .layout(SliderFieldLayout::Inline)
         .step(1.0)
         .field_decimals(FieldDecimals::Step)
-        .typed_range(f64::from(i32::MIN)..=f64::from(i32::MAX))
-        .show(ui)
-        .edit
-        .events
-        .map(|shown| Value::Int(shown.round() as i32))
+        .typed_range(f64::from(i32::MIN)..=f64::from(i32::MAX));
+    crate::properties::show_slider(ui, field).edit.events.map(|shown| Value::Int(shown.round() as i32))
 }
 
 #[cfg(test)]

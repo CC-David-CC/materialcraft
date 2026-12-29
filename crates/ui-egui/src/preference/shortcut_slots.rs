@@ -1,14 +1,15 @@
 use super::shortcut_edit::ShortcutEdit as Edit;
 use super::shortcut_response::ShortcutResponse as Response;
-use crate::gesture::fits;
+use crate::gesture::{Button, Pointer, fits};
 use crate::i18n::{tr, trf};
 use craft_behavior::IconId;
-use craft_keymap::Key;
+use craft_keymap::{Chord, Key};
 use craft_menu::shortcuts::ChordRecorder;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Elide, Shade, Text};
 use craft_ui::layout_components::Row;
+use craft_ui::runtime::pointer::RecordedClick;
 use egui::Ui;
 
 /// One control strip for each alternative. The plus and reset affect the whole row.
@@ -19,6 +20,25 @@ pub(super) struct ShortcutSlots<'a> {
     pub waiting: Option<usize>,
     pub recorded: Option<Edit>,
     pub mouse: bool,
+}
+
+// A plain command click cancels recording and still reaches the control beneath it
+fn pointer_edit(click: &RecordedClick) -> Option<Edit> {
+    if click.passed_on {
+        return Some(Edit::Key(Chord::plain(Key::Escape)));
+    }
+
+    let button = match click.button {
+        craft_keymap::Button::Primary => Button::Left,
+        craft_keymap::Button::Secondary => Button::Right,
+        craft_keymap::Button::Middle => Button::Middle,
+        _ => return None,
+    };
+    if click.held.len() > 1 || !fits(click.mods, 1 + click.held.len()) {
+        return Some(Edit::TooMany);
+    }
+
+    Some(Edit::Pointer(Pointer { button, mods: click.mods, key: click.held.first().copied() }))
 }
 
 impl ShortcutSlots<'_> {
@@ -41,9 +61,11 @@ impl ShortcutSlots<'_> {
             } else {
                 "Press keys…"
             };
-            let out = ChordRecorder::new(edit.clone(), true, tr(prompt)).sizing(Sizing::FillWidth).show(ui);
+            let out = ChordRecorder::new(edit.clone(), true, tr(prompt)).clicks(self.mouse).sizing(Sizing::FillWidth).show(ui);
             if let Some(Edit::Pointer(input)) = self.recorded {
                 response.edit = Some((slot, Edit::Pointer(input)));
+            } else if let Some(click) = out.clicks.iter().find_map(pointer_edit) {
+                response.edit = Some((slot, click));
             } else if let Some(&key) = out.chords.first()
                 && (!self.mouse || key.mods.is_none() && matches!(key.key, Key::Backspace | Key::Delete | Key::Escape))
             {

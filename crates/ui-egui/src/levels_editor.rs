@@ -1,3 +1,4 @@
+use crate::toolbar::dropdown::Picker as _;
 use craft_behavior::value::{EditEvent, EditEvents, Mixed};
 use craft_imaging::ui::adjust::{Levels, LevelsEditor, LevelsFields, LevelsPart};
 use craft_imaging::ui::histogram::{ChannelColor, HistogramData};
@@ -106,19 +107,29 @@ fn input_histogram(app: &mut MaterialCraftApp, ui: &Ui, node: NodeId, channel: H
     });
     let host = |image: &Image| {
         let bins = crate::view2d::channel_bins(image, channel);
-        bins.first().map(|bins| HistogramData::tone(&bins[..], ink))
+        match bins.as_slice() {
+            [r, g, b] => Some(HistogramData::rgb([&r[..], &g[..], &b[..]])),
+            [one] => Some(HistogramData::tone(&one[..], ink)),
+            _ => None,
+        }
     };
     let data = if let NodeOutput::Device(image) = output {
         let wake = || {
             let (ctx, viewport) = (ui.ctx().clone(), ui.ctx().viewport_id());
             move || ctx.request_repaint_of(viewport)
         };
-        if image.kind == Kind::Gray || matches!(channel, HistogramChannel::Red | HistogramChannel::Green | HistogramChannel::Blue) {
+        if image.kind == Kind::Gray || matches!(channel, HistogramChannel::Rgb | HistogramChannel::Red | HistogramChannel::Green | HistogramChannel::Blue) {
             image.request_histogram(wake());
             if !image.histogram_unavailable() {
                 let bins = image.ready_histogram()?;
-                let at = if image.kind == Kind::Gray { 0 } else { component(channel)? };
-                Some(HistogramData::tone(&bins.get(at)?[..], ink))
+                if channel == HistogramChannel::Rgb
+                    && let [r, g, b, ..] = bins
+                {
+                    Some(HistogramData::rgb([&r[..], &g[..], &b[..]]))
+                } else {
+                    let at = if image.kind == Kind::Gray { 0 } else { component(channel)? };
+                    Some(HistogramData::tone(&bins.get(at)?[..], ink))
+                }
             } else {
                 image.request_host(wake());
                 host(image.ready_host()?)
@@ -168,11 +179,21 @@ fn moves(events: &EditEvents<Levels>, part: LevelsPart, current: f32) -> bool {
 /// The editor for Levels node `n`
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui, n: &Node) {
     let mut channel = app.controls_for(n.id).histogram_channel;
-    let choices: Vec<_> =
-        HistogramChannel::ALL.into_iter().filter(|c| *c != HistogramChannel::Rgb).map(|c| craft_ui::contract::Entry::new(c, tr(c.label()))).collect();
-    let _ = craft_ui::pickers::Select::new(tr("Histogram channel"), Bind::bound(&mut channel), &choices).show(ui);
+    let choices: Vec<_> = HistogramChannel::ALL.into_iter().map(|c| craft_ui::contract::Entry::new(c, tr(c.label()))).collect();
+    let _ = craft_ui::pickers::Select::new(tr("Histogram channel"), Bind::bound(&mut channel), &choices).show_picker(ui);
     app.controls_for(n.id).histogram_channel = channel;
-    let current = settings(n, channel);
+    let mut current = settings(n, channel);
+    if crate::cook::preview_ready(app)
+        && let Some(cooked) = app.session.cooked.nodes.get(&n.id).filter(|r| r.error.is_none())
+    {
+        for (target, id) in current.iter_mut().zip(IDS) {
+            if (n.functions.contains_key(id) || n.bindings.contains_key(id))
+                && let Some(v) = cooked.parameters.get(id).and_then(Value::as_vec4)
+            {
+                *target = component(channel).map_or_else(|| (v[0] + v[1] + v[2]) / 3.0, |index| v[index]);
+            }
+        }
+    }
     let levels = Levels::new(f64::from(current[0]), gamma_of(current[1]), f64::from(current[2]), f64::from(current[3]), f64::from(current[4]));
     let data = input_histogram(app, ui, n.id, channel);
     let mut editor = LevelsEditor::new(tr("Levels"), Bind::given(levels))
@@ -209,8 +230,9 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui, n: &Node) {
     if auto {
         app.run("graph.node.levels.auto", json!({"id": n.id.0}));
     }
-    if data.is_none() && !connected {
-        let _ = Text::new(tr("Connect an input to see its histogram")).shade(Shade::Muted).show(ui);
+    if data.is_none() {
+        let message = if connected { "The input histogram is unavailable" } else { "Connect an input to see its histogram" };
+        let _ = Text::new(tr(message)).shade(Shade::Muted).show(ui);
     }
 
     // A gesture's start closes the previous undo step whichever part it moves

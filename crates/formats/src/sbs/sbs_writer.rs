@@ -1,10 +1,10 @@
 use super::base_parameters::base_params_xml;
 use super::canvas::write_canvas_items;
 use super::constant::NODE_HALF_SIZE;
-use super::filter_map::filter_by_def;
+use super::filter_map::{BASE_PARAMS, filter_by_def};
 use super::function_graph;
 use super::node_identifiers::NodeIdentifiers;
-use super::node_parameter::{param_xml, resource_parameter_xml, special_filter_params_xml, text_param};
+use super::node_parameter::{dynamic_parameter_xml, param_xml, resource_parameter_xml, special_filter_params_xml, text_param};
 use super::output::output_type;
 use super::port_metadata;
 use super::sbs_value::{constant_xml, exposed_type_code, input_default_xml};
@@ -73,6 +73,7 @@ impl SbsWriter {
             let _ = write!(out, "<graphtype v=\"{}\"/>", xml_escape(&graph.attributes.graph_type));
         }
         super::graph_attributes::write(out, graph);
+        super::port_metadata::write_entries(out, &graph.metadata, self);
 
         let mut node_uids: HashMap<NodeId, u64> = HashMap::new();
         let mut node_outputs: HashMap<NodeId, WrittenOutputs> = HashMap::new();
@@ -105,6 +106,17 @@ impl SbsWriter {
             if node.disabled {
                 out.push_str("<materialcraftDisabled v=\"1\"/>");
             }
+            if !node.is_graph_port() && !node.label.is_empty() {
+                let _ = write!(out, "<materialcraftLabel v=\"{}\"/>", xml_escape(&node.label));
+            }
+            self.write_extra_drivers(out, node)?;
+            if !node.image_inputs.is_empty() {
+                out.push_str("<materialcraftImageInputs>");
+                for (index, visible) in &node.image_inputs {
+                    let _ = write!(out, "<slot><index v=\"{index}\"/><visible v=\"{}\"/></slot>", u8::from(*visible));
+                }
+                out.push_str("</materialcraftImageInputs>");
+            }
 
             if !node.input_values.is_empty() {
                 out.push_str("<inputValues>");
@@ -135,7 +147,9 @@ impl SbsWriter {
                         continue;
                     };
 
-                    let identifier = if node.def == "output" {
+                    let identifier = if node.input_values.contains_key(&wire.to_port) {
+                        wire.to_port.clone()
+                    } else if node.def == "output" {
                         "inputNodeOutput".to_string()
                     } else {
                         let mapped = filter.and_then(|f| f.inputs.iter().find(|(_, port)| *port == wire.to_port));
@@ -145,9 +159,12 @@ impl SbsWriter {
                             .unwrap_or_else(|| wire.to_port.clone())
                     };
 
+                    // A named value socket can match the native spelling of a different image socket
+                    let native =
+                        if identifier != wire.to_port && node.input_values.contains_key(&identifier) { "<materialcraftNativeInput v=\"1\"/>" } else { "" };
                     let _ = write!(
                         out,
-                        "<connection><identifier v=\"{}\"/><connRef v=\"{from_uid}\"/><connRefOutput v=\"{output_uid}\"/>{}</connection>",
+                        "<connection><identifier v=\"{}\"/><connRef v=\"{from_uid}\"/><connRefOutput v=\"{output_uid}\"/>{native}{}</connection>",
                         xml_escape(&identifier),
                         if node.portal.as_deref().is_some_and(|p| p.linked) && wire.to_port == "input" { "<displayType v=\"1\"/>" } else { "" }
                     );
@@ -174,11 +191,12 @@ impl SbsWriter {
                 .collect(),
             format: graph.format,
             format_mode: materialcraft_core::ParameterInheritance::Absolute,
+            pixel_size: graph.pixel_size,
+            pixel_size_mode: graph.pixel_size_mode,
             pixel_ratio: graph.pixel_ratio,
             pixel_ratio_mode: graph.pixel_ratio_mode,
             tiling: graph.tiling,
             tiling_mode: graph.tiling_mode,
-            ..Default::default()
         };
         out.push_str(&super::base_parameters::base_params_xml(&base, self, false).map_err(FormatError::Io)?);
         out.push_str("</baseParameters>");
@@ -310,7 +328,6 @@ impl SbsWriter {
             let code = output_type(graph, node.id, "output");
             let channels = format!("<channels v=\"{code}\"/>");
             let identifier = text_param(node, "identifier", "output");
-            let label = if node.label.is_empty() { identifier.clone() } else { node.label.clone() };
 
             let description = text_param(node, "description", "");
             let description = if description.is_empty() { String::new() } else { format!("<description v=\"{}\"/>", xml_escape(&description)) };
@@ -318,7 +335,7 @@ impl SbsWriter {
                 out,
                 "<graphoutput><identifier v=\"{}\"/><uid v=\"{uid}\"/><attributes><label v=\"{}\"/>{description}</attributes>",
                 xml_escape(&identifier),
-                xml_escape(&label)
+                xml_escape(&node.label)
             );
             port_metadata::write(out, node, self);
             let group = text_param(node, "group", "");
@@ -328,6 +345,31 @@ impl SbsWriter {
 
         out.push_str("</graphOutputs>");
         output_uids
+    }
+
+    // Bridge declarations are static and native grayscale weights share one vector
+    fn write_extra_drivers(&mut self, out: &mut String, node: &Node) -> Result<()> {
+        let port = node.is_graph_port();
+        let instance = node.def == "graph_instance";
+        if !port && !instance && node.def != "grayscale_conversion" {
+            return Ok(());
+        }
+
+        let extra = |name: &str| port || matches!(name, "red" | "green" | "blue" | "alpha");
+        let mut drivers = String::new();
+        if !instance {
+            for (name, function) in node.functions.iter().filter(|(name, _)| extra(name)) {
+                drivers.push_str(&dynamic_parameter_xml(name, 0, function, None, self).map_err(FormatError::Io)?);
+            }
+        }
+        for (name, input) in node.bindings.iter().filter(|(name, _)| instance || extra(name)) {
+            let _ = write!(drivers, "<binding><name v=\"{}\"/><input v=\"{}\"/></binding>", xml_escape(name), xml_escape(input));
+        }
+        if !drivers.is_empty() {
+            let _ = write!(out, "<materialcraftDrivers>{drivers}</materialcraftDrivers>");
+        }
+
+        Ok(())
     }
 
     pub(super) fn write_implementation(
@@ -344,7 +386,11 @@ impl SbsWriter {
 
         match node.def.as_str() {
             "output" => {
-                let _ = write!(out, "<compOutputBridge><output v=\"{}\"/></compOutputBridge>", ids.graph_output.unwrap_or(0));
+                let _ = write!(out, "<compOutputBridge><output v=\"{}\"/>", ids.graph_output.unwrap_or(0));
+                if !base.is_empty() {
+                    let _ = write!(out, "<parameters>{base}</parameters>");
+                }
+                out.push_str("</compOutputBridge>");
             }
             "input_color" | "input_grayscale" | "input_value" => {
                 let _ = write!(out, "<compInputBridge><entry v=\"{}\"/><parameters>{base}", ids.input_entry.unwrap_or(0));
@@ -363,23 +409,23 @@ impl SbsWriter {
                     .as_ref()
                     .filter(|instance| !instance.package.is_empty())
                     .map_or(ids.self_uid, |instance| self.external_package_uid(&instance.package));
-                let mut params: String = node
-                    .params
-                    .iter()
-                    .filter(|(name, _)| *name != "graph" && !node.functions.contains_key(*name))
-                    .filter_map(|(name, value)| param_xml(name, value))
-                    .collect();
-                for (name, function) in &node.functions {
-                    let body = function_graph::write(function, self).map_err(FormatError::Io)?;
-                    let _ = write!(params, "<parameter><name v=\"{}\"/><relativeTo v=\"0\"/><paramValue>{body}</paramValue></parameter>", xml_escape(name));
-                }
+                let _ = write!(out, "<compInstance><path v=\"pkg:///{}?dependency={dependency}\"/><parameters>{base}", xml_escape(&sub_graph));
 
-                let _ = write!(
-                    out,
-                    "<compInstance><path v=\"pkg:///{}?dependency={}\"/><parameters>{base}{params}</parameters>",
-                    xml_escape(&sub_graph),
-                    dependency
-                );
+                // A graph input may have the same identifier as a native base parameter
+                let mut overrides = String::new();
+                for name in node.params.keys().filter(|name| *name != "graph" && !node.functions.contains_key(*name)).chain(node.functions.keys()) {
+                    let target = if BASE_PARAMS.contains(&name.as_str()) { &mut overrides } else { &mut *out };
+                    let literal = node.params.get(name).filter(|_| name != "graph");
+                    if let Some(function) = node.functions.get(name) {
+                        target.push_str(&dynamic_parameter_xml(name, 0, function, literal, self).map_err(FormatError::Io)?);
+                    } else if let Some(value) = literal.and_then(|value| param_xml(name, value)) {
+                        target.push_str(&value);
+                    }
+                }
+                out.push_str("</parameters>");
+                if !overrides.is_empty() {
+                    let _ = write!(out, "<materialcraftOverrides>{overrides}</materialcraftOverrides>");
+                }
                 if let Some(instance) = &node.instance {
                     super::instance_interface::write(out, &instance.inputs).map_err(FormatError::Io)?;
                 }
@@ -426,15 +472,14 @@ impl SbsWriter {
                             _ => None,
                         });
                         if let Some(graph) = function {
-                            let function = function_graph::write(graph, self).map_err(FormatError::Io)?;
-                            let _ = write!(
-                                out,
-                                "<parameter><name v=\"{}\"/><relativeTo v=\"0\"/><paramValue>{function}</paramValue></parameter>",
-                                xml_escape(sbs_name)
-                            );
+                            let fallback = (!matches!(value, Value::Function(_))).then_some(value);
+                            out.push_str(&dynamic_parameter_xml(sbs_name, 0, graph, fallback, self).map_err(FormatError::Io)?);
                             continue;
                         }
 
+                        if matches!(*mc_name, "smoothness" | "crop_shape") && !node.params.contains_key(*mc_name) {
+                            continue;
+                        }
                         if filter.sbs == "shuffle"
                             && let Value::Enum(selector) = value
                         {
@@ -455,9 +500,14 @@ impl SbsWriter {
                     }
                     out.push_str(&special_filter_params_xml(filter.sbs, &value_of, ids.self_uid, package));
                     out.push_str("</parameters>");
-                    out.push_str(&super::parameter_array::write(node, value_of, self));
+                    out.push_str(&super::parameter_array::write(node, value_of, self)?);
                     if let Some(Value::PatternGraph(graph)) = value_of("pattern") {
                         out.push_str(&super::pattern_graph::write(graph, self).map_err(FormatError::Io)?);
+                    }
+                    if matches!(filter.def, "bitmap" | "svg")
+                        && let Some(Value::Text(reference)) = node.params.get("unresolved_resource")
+                    {
+                        let _ = write!(out, r#"<materialcraftUnresolvedResource v="{}"/>"#, xml_escape(reference));
                     }
                     if materialcraft_nodes::atomic::uses_builtin_font(node) {
                         out.push_str("<materialcraftBuiltinFont v=\"1\"/>");

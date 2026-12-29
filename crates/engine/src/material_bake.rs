@@ -2,7 +2,7 @@
 mod planned_map;
 
 use planned_map::PlannedMap;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use craft_texture::Kind;
 use materialcraft_core::{Graph, GraphIndex, NodeId};
@@ -12,6 +12,7 @@ use serde_json::{Value as J, json};
 use sha2::{Digest, Sha256};
 
 use crate::commands::{CommandSpec, bad, has_graph};
+use crate::graph_visibility::GraphVisibility;
 use crate::{ExportRequest, Exported, MaterialOptions, Result, Session, cmd, graph_cmds::graph_index};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -50,20 +51,43 @@ pub fn read_input(_: &str) -> Result<Vec<u8>> {
 pub fn info(s: &Session, p: &J) -> Result<J> {
     let index = graph_index(s, p)?;
     let graph = s.pkg.graph(index)?;
+    Ok(interface(graph, &GraphVisibility::new(graph)))
+}
+
+/// Report every declaration, including those currently hidden from preview controls.
+fn interface(graph: &Graph, visibility: &GraphVisibility<'_>) -> J {
     let parameters: Vec<_> = graph
         .exposed
         .iter()
         .map(|param| {
             let mut json = json!(param);
-            json["value"] = json!(graph.input_value(&param.id));
+            json["value"] = json!(visibility.input(&param.id));
+            json["visible"] = json!(visibility.evaluate(&param.visible_if) != Some(false));
             json
         })
         .collect();
-    Ok(json!({"version": materialcraft_formats::material::VERSION, "graph":graph.sbs_path(), "name":graph.display_name(),
+    // Shared image inputs have one row if any corresponding declaration is visible.
+    let visible_images: HashSet<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.def.as_str(), "input_grayscale" | "input_color") && visibility.port_visible(node))
+        .map(materialcraft_eval::identifier)
+        .collect();
+    let inputs: Vec<_> = crate::material_cmds::image_inputs(graph)
+        .into_iter()
+        .map(|input| {
+            let mut row = json!(input);
+            row["visible"] = json!(visible_images.contains(&input.identifier));
+            row
+        })
+        .collect();
+    let outputs: Vec<_> = graph.nodes.iter().filter(|node| node.def == "output").map(|node| {
+        json!({"identifier":materialcraft_eval::identifier(node),"usage":materialcraft_eval::output_usage(node),"visible":visibility.port_visible(node)})
+    }).collect();
+    json!({"version": materialcraft_formats::material::VERSION, "graph":graph.sbs_path(), "name":graph.display_name(),
         "size":graph.size_px(), "supportedSizes":(materialcraft_core::MIN_SIZE_LOG2..=materialcraft_core::MAX_SIZE_LOG2).map(|v| 1u32 << v).collect::<Vec<_>>(),
-        "parameters":parameters,"presets":graph.presets,"inputs":crate::material_cmds::image_inputs(graph),
-        "outputs":graph.nodes.iter().filter(|n|n.def=="output").map(|n|json!({"identifier":materialcraft_eval::identifier(n),"usage":materialcraft_eval::output_usage(n)})).collect::<Vec<_>>()
-    }))
+        "parameters":parameters,"presets":graph.presets,"inputs":inputs,"outputs":outputs
+    })
 }
 
 pub(crate) fn check_publish(s: &Session, index: usize) -> Result<()> {
@@ -153,19 +177,9 @@ pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emi
     let cooked = options.cook_output_images(s, request.graph, selected, &probes)?;
     let mut report = encode_maps(graph, &cooked, &request, materialx, scale, normal_y_down, emit)?;
 
-    // Report the same graph selected by the legacy numeric coercion
-    let mut interface = info(s, &json!({"graph": request.graph}))?;
-    if let Some(params) = interface["parameters"].as_array_mut() {
-        for parameter in params {
-            if let Some(value) = parameter["id"].as_str().and_then(|id| options.values.get(id)) {
-                parameter["value"] = json!(value);
-            }
-        }
-    }
-
     report["gpuOperations"] = json!(cooked.gpu_work.operations);
     report["gpuDispatches"] = json!(cooked.gpu_work.dispatches);
-    report["material"] = interface;
+    report["material"] = interface(graph, &GraphVisibility::new(graph).with_overrides(&options.values));
     Ok(report)
 }
 

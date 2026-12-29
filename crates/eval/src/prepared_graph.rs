@@ -1,4 +1,4 @@
-use crate::{Port, ports_with_connections};
+use crate::{Port, ports::cook_ports};
 use materialcraft_core::{Connection, Graph, GraphIndex, NodeId, Package};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +11,7 @@ pub(crate) struct PreparedGraph<'a> {
     pub probed_switches: bool,
     // An inactive picture can still supply the primary input's drawing properties
     pub inactive: BTreeMap<NodeId, (&'a Connection, crate::ResolvedBaseParameters)>,
+    instance_primaries: BTreeMap<NodeId, String>,
     ports: BTreeMap<NodeId, (Vec<Port>, Vec<Port>)>,
 }
 
@@ -42,9 +43,19 @@ impl<'a> PreparedGraph<'a> {
         incremental: bool,
     ) -> Self {
         let mut ports = BTreeMap::new();
+        let mut instance_primaries = BTreeMap::new();
         let mut resolve = |id| {
             if let Some(node) = index.node(id) {
-                ports.entry(id).or_insert_with(|| ports_with_connections(package, node, index.incoming(id).iter().copied()));
+                ports.entry(id).or_insert_with(|| {
+                    if node.def == "graph_instance"
+                        && let Some((_, _, source)) = crate::graph_instance::resolve(options.registry.unwrap_or(package), package, node)
+                        && let Some(input) = crate::ports::instance_primary(source)
+                    {
+                        instance_primaries.insert(id, input.to_owned());
+                    }
+
+                    cook_ports(package, node, index.incoming(id).iter().copied())
+                });
             }
         };
         for &id in &order {
@@ -61,7 +72,7 @@ impl<'a> PreparedGraph<'a> {
         let mut parent_base = crate::resolved_base_parameters::ResolvedBaseParameters::graph(graph, options);
         let base_error =
             parent_base.evaluate_graph_size(graph, options, variables).and_then(|()| parent_base.evaluate_graph_seed(graph, options, variables)).err();
-        Self { index, order, ports, parent_base, base_error, probed_switches: false, inactive: BTreeMap::new() }
+        Self { index, order, ports, instance_primaries, parent_base, base_error, probed_switches: false, inactive: BTreeMap::new() }
     }
 
     pub fn use_device(&self, package: &Package, graph: &Graph, options: &crate::Options<'_>, executor: &dyn materialcraft_nodes::atomic::BlurExecutor) -> bool {
@@ -152,10 +163,19 @@ impl<'a> PreparedGraph<'a> {
         needed
     }
 
+    pub fn primary_input(&self, id: NodeId) -> Option<&str> {
+        let node = self.index.node(id)?;
+        if node.def == "graph_instance" {
+            return self.instance_primaries.get(&id).map(String::as_str);
+        }
+        let definition = materialcraft_nodes::find(&node.def)?;
+        if node.disabled { definition.bypass_input } else { definition.primary_input }
+    }
+
     pub fn input_base(&self, id: NodeId, cooked: &crate::Cooked) -> Option<crate::ResolvedBaseParameters> {
         let node = self.index.node(id)?;
         let definition = materialcraft_nodes::find(&node.def);
-        let primary = definition.and_then(|definition| if node.disabled { definition.bypass_input } else { definition.primary_input });
+        let primary = self.primary_input(id);
         let mut base = self
             .ports(id)
             .0

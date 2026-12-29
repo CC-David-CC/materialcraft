@@ -185,12 +185,10 @@ fn save(app: &mut MaterialCraftApp, mut pending: Pending, document: u64) -> Opti
         return Some(pending);
     }
 
-    let archive = app.session.path.as_deref().is_some_and(materialcraft_engine::file_cmds::is_mcraft);
-    let name = format!("{}.{}", materialcraft_engine::formats::safe_file_name(&app.session.pkg.name), if archive { "mcraft" } else { "sbs" });
     pending.saving = true;
     app.unsaved = Some(pending);
     let then = crate::native_dialogs::Then::SavePackage { document, copy: false, before_action: true };
-    crate::native_dialogs::ask(app, crate::windows::package_dialog(false, archive).file_name(name), then);
+    crate::native_dialogs::ask(app, crate::native_dialogs::save_dialog(app), then);
     None
 }
 

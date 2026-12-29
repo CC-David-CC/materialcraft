@@ -29,7 +29,14 @@ pub(super) fn given_selection(selected: &[NodeId], rows: &HashMap<NodeId, usize>
 
 /// Maps the events, calls `annotations::apply`, `context_menu::show`, `wire_actions::wire_menu` and the node search
 /// open; `nodes` is the pass's node list the graph's `NodeId`s index.
-pub(crate) fn apply(app: &mut MaterialCraftApp, ui: &mut Ui, response: &NodeGraphResponse<()>, nodes: &[NodeId], rows: &HashMap<NodeId, usize>) {
+pub(crate) fn apply(
+    app: &mut MaterialCraftApp,
+    ui: &mut Ui,
+    response: &NodeGraphResponse<()>,
+    nodes: &[NodeId],
+    rows: &HashMap<NodeId, usize>,
+    drop: super::canvas::PortDrop,
+) {
     let node = |id: &GraphNodeId| nodes.get(id.0 as usize).copied();
     let mut port_click = false;
     for event in &response.collection.events {
@@ -69,7 +76,7 @@ pub(crate) fn apply(app: &mut MaterialCraftApp, ui: &mut Ui, response: &NodeGrap
             CollectionEvent::Item(id, event) => {
                 port_click |= matches!(event, NodeEvent::Clicked { port: Some(_), .. });
                 if let Some(id) = node(id) {
-                    item(app, ui.ctx(), nodes, id, event);
+                    item(app, ui.ctx(), nodes, id, event, drop);
                 }
             }
             _ => {}
@@ -141,8 +148,18 @@ fn moved(app: &mut MaterialCraftApp, edit: &EditEvent<Vec2>) {
 /// keeps the current preview.
 fn clicked_node(app: &mut MaterialCraftApp, id: NodeId) {
     if app.session.selection.contains(&id) && app.session.view2d.node != Some(id) {
-        app.run("view.2d", json!({"node": id.0}));
+        preview_first(app, id);
     }
+}
+
+fn preview_first(app: &mut MaterialCraftApp, id: NodeId) {
+    let slot = if app.session.graph().ok().and_then(|graph| graph.node(id).ok()).is_some_and(|node| node.def == "graph_instance") {
+        let Some((slot, _)) = super::visible_node_outputs(app, id).next() else { return };
+        slot
+    } else {
+        0
+    };
+    app.run("view.2d", json!({"node": id.0, "port": slot}));
 }
 
 /// A double click on a node previews its first output; an embedded graph opens only through its own edit action.
@@ -160,11 +177,11 @@ fn menu_at(app: &mut MaterialCraftApp, at: Pos2) {
 }
 
 /// What a node reported: a wire made, let go or detached, and clicks on its body and its ports.
-fn item(app: &mut MaterialCraftApp, ctx: &egui::Context, nodes: &[NodeId], id: NodeId, event: &NodeEvent<()>) {
+fn item(app: &mut MaterialCraftApp, ctx: &egui::Context, nodes: &[NodeId], id: NodeId, event: &NodeEvent<()>, drop: super::canvas::PortDrop) {
     match event {
-        NodeEvent::Wired { from, to, detached, .. } => {
+        _ if let Some((from, to, detached)) = drop.resolve(event) => {
             // The graph orders the ends (output first), a reverse wire's included.
-            let (Some((from, true)), Some((to, false))) = (port_ref(app, nodes, *from), port_ref(app, nodes, *to)) else { return };
+            let (Some((from, true)), Some((to, false))) = (port_ref(app, nodes, from), port_ref(app, nodes, to)) else { return };
             let mut params = json!({"from": from.0.0, "fromPort": from.1, "to": to.0.0, "toPort": to.1});
             if !app.graph.branch
                 && let Some((node, port)) = detached.and_then(|wire| wire_ref(app, wire))
@@ -198,7 +215,7 @@ fn item(app: &mut MaterialCraftApp, ctx: &egui::Context, nodes: &[NodeId], id: N
         NodeEvent::Clicked { port: None, mods, .. }
             if crate::gesture::Gesture::Preview.matches(&app.ui.prefs, craft_ui::runtime::windows::os_of(ctx), app.pointer_press.graph_input(*mods)) =>
         {
-            app.run("view.2d", json!({"node": id.0, "port": 0}));
+            preview_first(app, id);
         }
         NodeEvent::Clicked { port: Some(index), .. } => {
             let Some((port, true)) = port(app, id, *index) else { return };

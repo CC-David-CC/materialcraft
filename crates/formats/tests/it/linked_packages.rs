@@ -6,6 +6,12 @@ use materialcraft_formats::{
 };
 use std::collections::BTreeMap;
 
+// A legacy private graph can still travel in the SBS download with its adjacent files
+fn repack_private_packages(package: &Package) -> sbs::SbsRead {
+    let saved = ProjectFiles::build(package, "copy.sbs", false).unwrap();
+    project::read(&saved.zip().unwrap(), "copy_sbs.zip").unwrap()
+}
+
 fn project_with_link(requested: &str, members: &[(&str, &str)]) -> ProjectFiles {
     let mut caller = Package::new("Caller");
     let mut graph = Graph::new("Target");
@@ -28,7 +34,7 @@ fn project_with_link(requested: &str, members: &[(&str, &str)]) -> ProjectFiles 
         source.graphs.push(graph);
         files.insert(file.into(), ResourceBytes::new(sbs::write_sbs(&source).unwrap()));
     }
-    ProjectFiles { entry, files }
+    ProjectFiles { entry, files, sidecars: BTreeMap::new() }
 }
 
 #[test]
@@ -39,8 +45,7 @@ fn archived_package_and_graph_moves_survive_repacking() {
 
     assert_eq!(instance.package, format!("{}new/material.sbs", project::dependency_prefix("caller.mcraft")));
 
-    let saved = ProjectFiles::build(&opened.pkg, "copy.mcraft", true).unwrap();
-    let copy = project::read(&saved.zip().unwrap(), "copy.mcraft").unwrap();
+    let copy = repack_private_packages(&opened.pkg);
     for read in [opened, copy] {
         assert!(read.warnings.is_empty(), "{:?}", read.warnings);
 
@@ -54,8 +59,7 @@ fn archived_package_and_graph_moves_survive_repacking() {
 fn archived_root_to_folder_move_preserves_the_recovered_graph_identity() {
     let files = project_with_link("Material", &[("new/material.sbs", "Material")]);
     let opened = project::read(&files.zip().unwrap(), "caller.mcraft").unwrap();
-    let saved = ProjectFiles::build(&opened.pkg, "copy.mcraft", true).unwrap();
-    let mut copy = project::read(&saved.zip().unwrap(), "copy.mcraft").unwrap();
+    let mut copy = repack_private_packages(&opened.pkg);
     let instance = copy.pkg.graphs[0].instances().next().unwrap();
     std::sync::Arc::make_mut(copy.pkg.dependencies.get_mut(&instance.package).unwrap()).graphs.push(Graph::new("Material"));
 
@@ -92,6 +96,7 @@ fn check_archived_graph_kind_recovery(kind: GraphKind) {
     source.graphs.push(moved);
     let files = ProjectFiles {
         entry: project::SBS_ENTRY.into(),
+        sidecars: BTreeMap::new(),
         files: BTreeMap::from([
             (project::SBS_ENTRY.into(), ResourceBytes::new(sbs::write_sbs(&caller).unwrap())),
             ("links/source.sbs".into(), ResourceBytes::new(sbs::write_sbs(&source).unwrap())),
@@ -99,8 +104,7 @@ fn check_archived_graph_kind_recovery(kind: GraphKind) {
     };
 
     let opened = project::read(&files.zip().unwrap(), "caller.mcraft").unwrap();
-    let saved = ProjectFiles::build(&opened.pkg, "copy.mcraft", true).unwrap();
-    let copy = project::read(&saved.zip().unwrap(), "copy.mcraft").unwrap();
+    let copy = repack_private_packages(&opened.pkg);
 
     for read in [opened, copy] {
         let graph = read.pkg.graph_by_name("Target").unwrap().1;

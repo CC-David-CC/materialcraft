@@ -9,7 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-craft-mime = { workspace = true }
+bytemuck = { workspace = true }
+dds = { workspace = true }
 craft-xml = { workspace = true }
 craft-sbs = { workspace = true }
 craft-zip = { workspace = true }
@@ -22,7 +23,6 @@ craft-mesh = { workspace = true }
 craft-image-codecs = { workspace = true }
 craft-psd = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
 roxmltree = { workspace = true }
 flate2 = { workspace = true }
@@ -39,6 +39,6 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
-dds = { workspace = true }
 image = { workspace = true }
+serde_json = { workspace = true }
 zip = { workspace = true }

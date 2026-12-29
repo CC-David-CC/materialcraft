@@ -66,7 +66,7 @@ pub use node_result::NodeResult;
 pub use node_size::node_size;
 pub use options::Options;
 pub use port::Port;
-pub use ports::{identifier, instance_graph, ports, ports_with_connections};
+pub use ports::{identifier, instance_graph, ports, ports_with_connections, primary_image_input};
 pub use preview_sampling::PreviewSampling;
 pub use resolved_base_parameters::ResolvedBaseParameters;
 pub use resource_decoder::ResourceDecoder;

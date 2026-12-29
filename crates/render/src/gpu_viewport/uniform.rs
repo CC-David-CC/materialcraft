@@ -27,6 +27,7 @@ pub(super) fn make(scene: &Scene, light: &Lighting, settings: &Settings, [w, h]:
         settings.env_light,
         mixed,
         settings.wireframe,
+        settings.ground_local_lights,
     ]
     .into_iter()
     .enumerate()
@@ -125,7 +126,7 @@ pub(super) fn make(scene: &Scene, light: &Lighting, settings: &Settings, [w, h]:
 }
 
 /// Rows per material in the viewport's material buffer; must match LOOK_ROWS in rays.wgsl
-pub(super) const LOOK_ROWS: usize = 14;
+pub(super) const LOOK_ROWS: usize = 24;
 
 /// The map channels `look` reads, one bit each in the viewport's binding order.
 fn used_maps(look: &Look) -> u32 {
@@ -168,9 +169,69 @@ fn model(look: &Look, s: &Settings) -> f32 {
     }
 }
 
-/// One material's rows, the uniform rows the shader once read for it: 8, 9, 10, 11, 12, then [13.z, 13.w, 14.w, 16.w],
-/// then 30, 32 to 37 and 38
-fn look_rows(look: &Look, s: &Settings, maps: u32) -> [[f32; 4]; LOOK_ROWS] {
+/// The destination in a material's rows. Each map replaces either RGB or one
+/// component. The shader derives range and width from the destination code.
+fn layer_target(channel: materialcraft_core::MaterialChannel) -> f32 {
+    use materialcraft_core::MaterialChannel::*;
+    let (row, component) = match channel {
+        BaseWeight => (0, 3),
+        Specular => (6, 4),
+        Glossiness => (5, 2),
+        SpecularLevel => (6, 3),
+        SpecularWeight => (3, 3),
+        SpecularEdgeColor => (14, 4),
+        AnisotropyLevel => (8, 3),
+        AnisotropyAngle => (14, 3),
+        Ior => (5, 0),
+        ScatteringDistance => (15, 0),
+        ScatteringDistanceScale => (8, 4),
+        Transmissive => (12, 3),
+        TransmissionColor => (12, 4),
+        AbsorptionColor => (17, 4),
+        DiffuseRoughness => (5, 1),
+        ThinFilm => (13, 0),
+        ThinFilmThickness => (13, 1),
+        ThinFilmIor => (13, 2),
+        AbsorptionDistance => (15, 1),
+        TransmissionScatter => (21, 4),
+        TransmissionScatterAnisotropy => (21, 3),
+        TransmissionDispersionScale => (22, 3),
+        TransmissionDispersionAbbeNumber => (23, 3),
+        Tangent => (22, 4),
+        CoatTangent => (23, 4),
+        CoatOpacity => (10, 3),
+        CoatColor => (10, 4),
+        CoatRoughness => (11, 1),
+        CoatSpecularLevel => (15, 2),
+        CoatNormal => (16, 4),
+        CoatIor => (11, 0),
+        SheenOpacity => (9, 3),
+        SheenColor => (9, 4),
+        SheenRoughness => (11, 3),
+        CoatAnisotropy => (16, 3),
+        SpecularColor => (3, 4),
+        _ => return 0.0,
+    };
+    (row * 8 + component) as f32
+}
+
+/// The first fourteen rows hold the base model. Four more describe the coat,
+/// specular edge and transmission, then three rows select per-slot map targets.
+/// The final three carry medium coefficients and the two tangent frames.
+fn look_rows(look: &Look, s: &Settings, mut maps: u32) -> [[f32; 4]; LOOK_ROWS] {
+    let mut targets = [[0.0; 4]; 3];
+    // The first ten entries select maps, followed by the presence flag and alpha cutout.
+    targets[2][3] = look.opacity_threshold;
+    for index in 0..10 {
+        if let Some(channel) = s.layer_maps.at(index) {
+            if maps & (1 << index) != 0 && look.uses_layer(channel) {
+                targets[index / 4][index % 4] = layer_target(channel);
+                targets[2][2] = 1.0;
+            }
+            // An extra map may occupy an unused base channel's physical binding.
+            maps &= !(1 << index);
+        }
+    }
     [
         look.base_color.extend(look.base_weight).to_array(),
         [look.roughness, look.metalness, look.opacity, look.ambient_occlusion],
@@ -178,14 +239,24 @@ fn look_rows(look: &Look, s: &Settings, maps: u32) -> [[f32; 4]; LOOK_ROWS] {
         look.specular_color.extend(look.specular_weight).to_array(),
         look.emission_color.extend(look.emission_luminance).to_array(),
         [look.ior, look.diffuse_roughness, look.glossiness, model(look, s)],
-        look.glossy_specular.extend(if s.normal_y_flip { -1.0 } else { 1.0 }).to_array(),
+        look.glossy_specular.extend(look.specular_level).to_array(),
         look.subsurface_color.extend(look.subsurface_weight).to_array(),
         look.subsurface_tint.extend(look.anisotropy).to_array(),
         look.fuzz_color.extend(look.fuzz_weight).to_array(),
         look.coat_color.extend(look.coat_weight).to_array(),
         [look.coat_ior, look.coat_roughness, look.coat_darkening, look.fuzz_roughness],
         look.transmission_color.extend(look.transmission_weight).to_array(),
-        [look.thin_film_weight, look.thin_film_thickness, look.thin_film_ior, s.ao_opacity.clamp(0.0, 1.0)],
+        [look.thin_film_weight, look.thin_film_thickness, look.thin_film_ior, look.scattering_red_shift],
+        look.edge_color.extend(look.anisotropy_angle).to_array(),
+        [look.subsurface_radius, look.transmission_depth, look.coat_specular_level, look.subsurface_anisotropy],
+        look.coat_normal.extend(look.coat_anisotropy).to_array(),
+        look.absorption_color.extend(if look.thin_walled { 1.0 } else { 0.0 }).to_array(),
+        targets[0],
+        targets[1],
+        targets[2],
+        look.transmission_scatter.extend(look.transmission_scatter_anisotropy).to_array(),
+        look.tangent.extend(look.dispersion_scale).to_array(),
+        look.coat_tangent.extend(look.dispersion_abbe).to_array(),
     ]
 }
 
@@ -196,7 +267,8 @@ pub(super) fn materials(s: &Settings, maps: u32) -> Vec<[f32; 4]> {
     let groups = if slots == 1 { 0 } else { MATERIAL_GROUPS };
     let table = 1 + slots * LOOK_ROWS;
     let mut rows = Vec::with_capacity(table + groups / 4);
-    rows.push([slots as f32, table as f32, groups as f32, 0.0]);
+    // Bits above the normal maps identify the two cutouts, their integer sampling and RGB opacity.
+    rows.push([slots as f32, table as f32, groups as f32, (maps >> super::CHANNELS) as f32]);
 
     for look in std::iter::once(&s.look).chain(s.materials.added()) {
         rows.extend(look_rows(look, s, maps));

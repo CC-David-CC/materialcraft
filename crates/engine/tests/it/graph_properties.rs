@@ -19,8 +19,94 @@ fn graph_parent_dimensions_round_up_and_include_a_single_texel() {
     assert_eq!(session.graph().unwrap().size_px(), [1, 8192]);
 }
 
+#[path = "graph_property/interface.rs"]
+mod interface;
+
 #[path = "graph_property/history_preferences.rs"]
 mod history_preferences;
+
+#[test]
+fn graph_output_gestures_preserve_the_parent_and_target_the_inspected_graph() {
+    use materialcraft_engine::{GraphTarget, core::SizeMode};
+
+    let mut package = Package::new("Source");
+    package.graphs.push(Graph::new("First"));
+    let mut inspected = Graph::new("Inspected");
+    inspected.size = [6, 5];
+    package.graphs.push(inspected);
+    let mut session = Session::new(package);
+    let target = GraphTarget { document: session.document_id, graph: 1 };
+    execute(&mut session, "file.newPackage", &json!({"name": "Canvas"})).unwrap();
+    let active = session.document_id;
+    let before = session.pkg.clone();
+
+    let edit = |value| json!({"document": target.document, "graph": target.graph, "value": value, "inheritance": "relativeToParent"});
+    execute(&mut session, "graph.outputSize", &edit([-1, 0])).unwrap();
+    execute(&mut session, "graph.outputSize", &edit([-1, -1])).unwrap();
+    session.finish_edit();
+    let graph = target.get(&session).unwrap();
+    assert_eq!(graph.parent_size_px(), [64, 32]);
+    assert_eq!(graph.size_px(), [32, 16]);
+
+    let mut absolute = edit([5, 5]);
+    absolute["inheritance"] = json!("absolute");
+    execute(&mut session, "graph.outputSize", &absolute).unwrap();
+    assert_eq!(target.get(&session).unwrap().size_px(), [32, 32]);
+    execute(&mut session, "edit.undo", &json!({"document": target.document})).unwrap();
+    assert_eq!(target.get(&session).unwrap().output_size_setting(), (SizeMode::RelativeToParent, [-1, -1]));
+    execute(&mut session, "edit.undo", &json!({"document": target.document})).unwrap();
+    assert_eq!(target.get(&session).unwrap().size_px(), [64, 32]);
+    assert_eq!(session.document_id, active);
+    assert_eq!(session.pkg, before);
+}
+
+#[test]
+fn context_can_edit_an_inactive_graph_with_no_active_canvas_and_undo_one_field() {
+    use materialcraft_engine::{GraphTarget, core::ParameterInheritance};
+
+    let mut package = Package::new("Source");
+    package.graphs.push(Graph::new("Inspected"));
+    let mut session = Session::new(package);
+    let target = GraphTarget::active(&session);
+    execute(&mut session, "file.newPackage", &json!({"name": "Canvas"})).unwrap();
+    session.pkg.graphs.clear();
+    let active = session.document_id;
+    let mut patch = json!({"document": target.document, "graph": target.graph, "pixelRatio": 0, "tiling": [false, true]});
+    execute(&mut session, "graph.context", &patch).unwrap();
+    session.finish_edit();
+    let initial = target.get(&session).unwrap().clone();
+    patch["tilingMode"] = json!("relativeToInput");
+    patch["pixelRatio"] = json!(1);
+    assert!(execute(&mut session, "graph.context", &patch).is_err());
+    assert_eq!(target.get(&session).unwrap(), &initial);
+
+    let mode = json!({"document": target.document, "graph": target.graph, "tilingMode": "relativeToParent"});
+    execute(&mut session, "graph.context", &mode).unwrap();
+    let after = target.get(&session).unwrap();
+    assert_eq!(after.tiling, initial.tiling);
+    assert_eq!(after.tiling_mode, ParameterInheritance::RelativeToParent);
+    assert_eq!(after.pixel_ratio_mode, ParameterInheritance::Absolute);
+    execute(&mut session, "edit.undo", &json!({"document": target.document})).unwrap();
+    assert_eq!(target.get(&session).unwrap(), &initial);
+    assert_eq!(session.document_id, active);
+    assert!(session.pkg.graphs.is_empty());
+}
+
+#[test]
+fn graph_output_rejects_invalid_axes_and_preserves_functions() {
+    let mut package = Package::new("Source");
+    package.graphs.push(Graph::new("Inspected"));
+    let mut session = Session::new(package);
+    for value in [json!([1]), json!([-1, 5]), json!([4, i32::MAX]), json!([true, false])] {
+        assert!(execute(&mut session, "graph.outputSize", &json!({"value": value, "inheritance": "absolute"})).is_err());
+    }
+    assert!(!session.modified);
+
+    session.graph_mut().unwrap().output_size_function = Some(materialcraft_engine::core::FunctionGraph::default());
+    let before = session.pkg.clone();
+    assert!(execute(&mut session, "graph.outputSize", &json!({"value": [4, 5]})).is_err());
+    assert_eq!(session.pkg, before);
+}
 
 #[test]
 fn inactive_seed_gestures_merge_and_finish_independently() {

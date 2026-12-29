@@ -38,7 +38,11 @@ impl SelectionTarget {
     }
 
     pub(crate) fn pattern(session: &Session, owner: NodeId) -> Result<&PatternGraph> {
-        let node = session.graph()?.node(owner)?;
+        Self::pattern_in(session.graph()?, owner)
+    }
+
+    pub(crate) fn pattern_in(graph: &materialcraft_core::Graph, owner: NodeId) -> Result<&PatternGraph> {
+        let node = graph.node(owner)?;
         if node.def != "fx_map" {
             return Err(bad("graph selection", "the node is not an FX-Map"));
         }

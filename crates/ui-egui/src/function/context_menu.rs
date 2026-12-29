@@ -87,10 +87,10 @@ fn background_actions(app: &MaterialCraftApp, editor: &FunctionEditor) -> Vec<cr
     let nodes = add_node_menu::rows("ui.function.add", entries, |id| json!({"operation":id, "at":[at.x, at.y], "snap":app.ui.prefs.snap_to_grid}));
     // The operations sit in an Add node submenu, as in the other graphs: listed inline they pushed every other row far
     // below the window.
-    let mut rows = vec![craft_menu::Node::submenu(tr("Add node"), nodes)];
+    let mut rows = vec![craft_menu::Node::submenu(tr("Add Node"), nodes)];
     rows.extend(annotations(editor));
     rows.push(edit_menu::row("ui.function.annotate", "Add Navigation pin", json!({"command":"graph.pin.add", "params":{"at":[at.x, at.y]}})));
-    rows.push(edit_menu::row("ui.function.add", "Add Dot node", json!({"operation":"passthrough", "at":[at.x, at.y], "snap":app.ui.prefs.snap_to_grid})));
+    rows.push(edit_menu::row("ui.function.add", "Add Dot Node", json!({"operation":"passthrough", "at":[at.x, at.y], "snap":app.ui.prefs.snap_to_grid})));
     rows.push(edit_menu::row("file.save", "Save package", json!({})));
     rows.extend(edit_menu::selection_rows(editor.selection_parameters("edit.selectAll")));
     if let Some(row) = wire_actions::swap_row(app, &editor.selected_wire_refs(app), Some(&SelectionTarget::Function(target))) {

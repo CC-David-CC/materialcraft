@@ -2,8 +2,18 @@ use super::{NodeSearch, PortHit, WireRef};
 use craft_behavior::Selection;
 use craft_ui::canvas::ViewRequest;
 use egui::{Pos2, Rect, Vec2};
-use materialcraft_engine::core::NodeId;
+use materialcraft_engine::FunctionGraphTarget;
+use materialcraft_engine::core::{Graph, GraphData, NodeId};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Weak;
+
+/// The snapshot and preview positions that produced the shared screen hits.
+pub(super) struct FunctionGeometry {
+    document: Weak<GraphData>,
+    target: FunctionGraphTarget,
+    view: craft_behavior::CanvasView,
+    positions: Vec<Rect>,
+}
 
 pub struct GraphView {
     /// The displayed breadcrumb can extend beyond the editor currently shown.
@@ -13,6 +23,8 @@ pub struct GraphView {
     pub(super) material_topology: Option<std::sync::Arc<super::canvas_topology::CanvasTopology>>,
     pub(super) material_view: Option<craft_behavior::CanvasView>,
     pub(super) material_positions: Vec<Rect>,
+    pub(crate) overview: Option<crate::function::Overview>,
+    pub(super) function_geometry: Option<FunctionGeometry>,
     /// Bumped while nothing has the keyboard and the pointer rests over the canvas (with Tab opening the search): the
     /// change of the canvas's shown key makes it take the keyboard, as main's canvas did.
     pub(crate) hover_focus: u64,
@@ -22,6 +34,8 @@ pub struct GraphView {
     pub rects: Vec<(NodeId, Rect)>,
     /// Ports on screen last frame, each node's in its kind's port order
     pub ports: Vec<PortHit>,
+    /// Visible connector radius in screen coordinates, updated with the canvas transform.
+    pub(crate) port_radius: f32,
     pub frames: Vec<(u64, Rect)>,
     pub comments: Vec<(u64, Rect)>,
     pub pins: Vec<(u64, Rect)>,
@@ -171,8 +185,7 @@ impl GraphView {
     }
 
     pub(super) fn hits_port(&self, pos: Pos2) -> bool {
-        const PORT_RADIUS: f32 = 6.0;
-        self.ports.iter().any(|port| port.pos.distance_sq(pos) <= PORT_RADIUS * PORT_RADIUS)
+        self.ports.iter().any(|port| port.pos.distance_sq(pos) <= self.port_radius * self.port_radius)
     }
 
     /// Older NodeGraph releases use epsilon for the marquee inverse. At those scales pick the
@@ -251,6 +264,45 @@ impl GraphView {
         self.pending_views.push(request);
     }
 
+    /// Only prepare retained meshes once the graph and camera have settled.
+    /// A zoom or live edit should never pay the cost of building a cache
+    /// it will immediately throw away.
+    pub(crate) fn same_function_view(&self, graph: &Graph, target: &FunctionGraphTarget, view: craft_behavior::CanvasView, positions: &[Rect]) -> bool {
+        self.function_geometry.as_ref().is_some_and(|old| {
+            old.view.zoom == view.zoom
+                && old.view.rect == view.rect
+                && &old.target == target
+                && old.document.ptr_eq(&graph.weak_snapshot())
+                && old.positions == positions
+        })
+    }
+
+    /// Skip unchanged hit geometry. During a pan, zoom or move preview only the
+    /// coordinates change, so keep the existing port labels and wire references.
+    pub(crate) fn publish_function(
+        &mut self,
+        document: &Graph,
+        target: FunctionGraphTarget,
+        view: craft_behavior::CanvasView,
+        positions: Vec<Rect>,
+        project: impl FnOnce(&mut Self, &[Rect]),
+    ) {
+        let document = document.weak_snapshot();
+        let same = self.function_geometry.as_ref().filter(|old| old.document.ptr_eq(&document) && old.target == target);
+        if same.is_some_and(|old| old.view == view && old.positions == positions) {
+            return;
+        }
+
+        if same.is_none() {
+            self.rects = Vec::new();
+            self.ports = Vec::new();
+            self.wires = Vec::new();
+        }
+        self.material_view = None;
+        project(self, &positions);
+        self.function_geometry = Some(FunctionGeometry { document, target, view, positions });
+    }
+
     /// Stores what the canvas drew this pass: the view, the node, port and wire rects, and the frames', comments' and
     /// pins' rects as `annotations::screen_rects` returns them.
     pub(crate) fn publish(
@@ -262,6 +314,8 @@ impl GraphView {
         (frames, comments, pins): AnnotationRects,
     ) {
         self.material_view = None;
+        self.overview = None;
+        self.function_geometry = None;
         self.view = view;
         self.rects = rects;
         self.ports = ports;
@@ -305,11 +359,14 @@ impl Default for GraphView {
             material_topology: None,
             material_view: None,
             material_positions: Vec::new(),
+            overview: None,
+            function_geometry: None,
             hover_focus: 0,
             inspected_node: None,
             search: None,
             rects: Vec::new(),
             ports: Vec::new(),
+            port_radius: 0.0,
             frames: Vec::new(),
             comments: Vec::new(),
             pins: Vec::new(),

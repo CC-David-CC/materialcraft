@@ -1,6 +1,6 @@
 use super::Panel;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PanelTitleTarget {
     Graph(usize),
     Properties,

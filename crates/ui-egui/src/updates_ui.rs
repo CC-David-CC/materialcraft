@@ -95,21 +95,9 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     let pending_prompt = updater.prompt_open();
     host.with(|host| {
         if result_window_shows(updater.status(), pending_prompt) {
-            let mut opened = false;
-            if host.get::<UpdateCheckDialog>().is_none() {
-                host.open(UpdateCheckDialog::new(materialcraft_engine::VERSION));
-                opened = true;
-            }
-            if let Some(dialog) = host.get_mut::<UpdateCheckDialog>() {
-                dialog.set_status(updater.status().clone());
-                dialog.set_available(updater.available().cloned());
-                dialog.set_installing(updater.is_installing());
-                dialog.set_message(updater.status_message());
-            }
-            if !opened
-                && let Some(result) = host.take::<UpdateCheckDialog>()
-                && let Some(choice) = result.ok()
-            {
+            // Opening another result window discards the previous answer. Read it first so
+            // Escape, the title close button and the footer all settle the same check.
+            if let Some(choice) = host.take::<UpdateCheckDialog>().and_then(|result| result.ok()) {
                 match choice {
                     CheckChoice::Close => updater.dismiss_status(),
                     CheckChoice::CheckAgain | CheckChoice::CheckNow => check_again = true,
@@ -124,6 +112,19 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
                     }
                     _ => {}
                 }
+                return;
+            }
+
+            if host.get::<UpdateCheckDialog>().is_none() {
+                let mut dialog = UpdateCheckDialog::new(materialcraft_engine::VERSION);
+                dialog.set_app(&crate::UPDATE_APP);
+                host.open(dialog);
+            }
+            if let Some(dialog) = host.get_mut::<UpdateCheckDialog>() {
+                dialog.set_status(updater.status().clone());
+                dialog.set_available(updater.available().cloned());
+                dialog.set_installing(updater.is_installing());
+                dialog.set_message(updater.status_message());
             }
         } else if host.get::<UpdateCheckDialog>().is_some() {
             host.close_by_id(craft_ui::dialog::dialog_id("updateDialog.check"));

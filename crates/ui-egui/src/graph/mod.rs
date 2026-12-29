@@ -42,12 +42,13 @@ pub(crate) mod subgraph_navigation;
 pub(crate) mod tabs;
 
 pub use canvas::show;
+pub(crate) use canvas_topology::visible_node_outputs;
 pub use graph_view::{GraphView, wire_id};
 pub use library_drag::LibraryDrag;
 pub use navigation::{add_entry_in_view, add_node_near_selection};
 use node_search::NodeSearch;
 // The card metrics are `pub(crate)`, and every reader is in this crate.
-pub(crate) use node_kind::{NODE_W, node_header, paint_dot, paint_title, port_y};
+pub(crate) use node_kind::{CardFace, DOT_PORT_OFFSET, NODE_W, node_header, paint_dot, port_radius, port_y, title_size};
 pub use node_style::{node_label, shows_preview};
 pub use port_hit::PortHit;
 /// The shared widget numbers cards by row. Navigation can resolve its key without searching every card.

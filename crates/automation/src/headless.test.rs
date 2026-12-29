@@ -198,7 +198,7 @@ mod end_merge_tests {
         assert!(saved.load_warnings.is_empty());
     }
 
-    fn check_saved_sbs_sidecars(confined: bool) {
+    fn check_saved_sbs_sidecars(confined: bool, filename: &str) {
         use materialcraft_engine::{
             Session,
             core::{Graph, NodeId, OutputFormat, Package, ResourceBytes, Value},
@@ -208,7 +208,7 @@ mod end_merge_tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let archive = root.join("origin.mcraft");
-        let destination = root.join("saved.sbs");
+        let destination = root.join(filename);
         let caller = root.join("caller.sbs");
         let initial = [0.25, 0.5, 0.75, 1.0];
         let replacement = [0.75, 0.25, 0.5, 1.0];
@@ -238,7 +238,26 @@ mod end_merge_tests {
             execute(&mut setup, "file.save", &json!({"path":file})).unwrap();
         }
 
-        std::fs::write(&destination, formats::sbs::write_sbs(&color_package("Paint", replacement)).unwrap()).unwrap();
+        // Give the source the old private package layout so saving it must publish both sidecars
+        let mut legacy = setup.pkg.clone();
+        let middle = legacy.graphs[0].instances().next().unwrap().package.clone();
+        let mut dependency = legacy.dependencies[&middle].as_ref().clone();
+        let leaf = dependency.graphs[0].instances().next().unwrap().package.clone();
+        let private_middle = "mcraft://legacy!/middle.sbs".to_owned();
+        let private_leaf = "mcraft://legacy!/leaf.sbs".to_owned();
+        formats::project::remap_package_references(&mut dependency, &[(leaf.clone(), private_leaf.clone())].into());
+        formats::project::remap_package_references(&mut legacy, &[(middle, private_middle.clone())].into());
+        legacy.dependencies.insert(private_middle, std::sync::Arc::new(dependency));
+        legacy.dependencies.insert(private_leaf, setup.pkg.dependencies[&leaf].clone());
+        let old = formats::project::ProjectFiles::build(&legacy, formats::project::SBS_ENTRY, false).unwrap();
+        std::fs::write(&archive, old.zip().unwrap()).unwrap();
+
+        let previous = color_package("Paint", replacement);
+        if file_cmds::is_mcraft(filename) {
+            formats::project::ProjectFiles::build(&previous, filename, true).unwrap().write_archive(&destination).unwrap();
+        } else {
+            std::fs::write(&destination, formats::sbs::write_sbs(&previous).unwrap()).unwrap();
+        }
 
         let mut session = Session::new(Package::new("Initial"));
         file_cmds::open_file(&mut session, destination.to_str().unwrap()).unwrap();
@@ -255,13 +274,13 @@ mod end_merge_tests {
         } else {
             Headless::new(session, Filesystem::TrustedLocal)
         };
-        let save_path = if confined { "saved.sbs" } else { destination.to_str().unwrap() };
+        let save_path = if confined { filename } else { destination.to_str().unwrap() };
         let saved_key = destination.to_str().unwrap();
         let prior_bytes = std::fs::read(&destination).unwrap();
         let prior_link = std::sync::Arc::clone(&writer.session.pkg.dependencies[saved_key]);
         let prior_reference = writer.session.pkg.graphs[0].instances().next().unwrap().package.clone();
         let files = file_cmds::save_files_at(&writer.session, saved_key).unwrap();
-        let sidecar = files.files.keys().find(|name| *name != &files.entry && name.ends_with(".sbs")).unwrap();
+        let sidecar = files.files.keys().chain(files.sidecars.keys()).find(|name| *name != &files.entry && name.ends_with(".sbs")).unwrap();
         let conflict = root.join(sidecar);
         std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
         std::fs::write(&conflict, b"different sidecar").unwrap();
@@ -277,6 +296,10 @@ mod end_merge_tests {
 
         writer.save(Some(save_path)).unwrap();
         let committed = std::fs::read(&destination).unwrap();
+        if file_cmds::is_mcraft(filename) {
+            let project = formats::project::unpack(&committed).unwrap();
+            assert_eq!(project.files.len(), 1, "the project must point to the committed packages on disk");
+        }
         let dependency_count = writer.session.pkg.dependencies.len();
         writer.save(None).unwrap();
 
@@ -328,12 +351,22 @@ mod end_merge_tests {
 
     #[test]
     fn confined_sbs_save_uses_committed_sidecars() {
-        check_saved_sbs_sidecars(true);
+        check_saved_sbs_sidecars(true, "saved.sbs");
     }
 
     #[test]
     fn trusted_sbs_save_uses_committed_sidecars() {
-        check_saved_sbs_sidecars(false);
+        check_saved_sbs_sidecars(false, "saved.sbs");
+    }
+
+    #[test]
+    fn confined_mcraft_save_migrates_private_packages() {
+        check_saved_sbs_sidecars(true, "saved.mcraft");
+    }
+
+    #[test]
+    fn trusted_mcraft_save_migrates_private_packages() {
+        check_saved_sbs_sidecars(false, "saved.mcraft");
     }
 
     #[test]

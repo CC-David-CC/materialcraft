@@ -137,7 +137,7 @@ fn wires_dropped_on_empty_canvas_search_and_connect_the_new_node() {
     frames.run(vec![Event::Text("add".into())], Modifiers::NONE);
     frames.run(Vec::new(), Modifiers::NONE);
     let row = frames.rect_of(egui::accesskit::Role::ListItem, "Add");
-    frames.assert_node_badge(row, super::NodeType::Function("add"), "plus");
+    frames.assert_node_badge(row, super::NodeType::Function("add"), "mc-op-add");
     frames.run(vec![press(Key::Enter)], Modifiers::NONE);
     frames.run(Vec::new(), Modifiers::NONE);
     let (add, _, inputs) = nodes(&frames).into_iter().find(|(_, op, _)| op == "add").unwrap();
@@ -303,11 +303,15 @@ fn material_canvas_with_generator() -> (Frames, NodeId) {
     let mut session = new_session();
     let mut generator = materialcraft_engine::core::Graph::new("LocalGenerator");
 
-    // A reverse drag from an image input must skip the first, scalar output
+    // A reverse drag from an image input must skip a scalar and a hidden image output
     let scalar = generator.add_node("value_processor", [0.0; 2]);
     let number = generator.add_node("output", [210.0, 0.0]);
     generator.node_mut(number).unwrap().params.insert("identifier".into(), Value::Text("number".into()));
     generator.connect(scalar, "output", number, "input").unwrap();
+    let hidden = generator.add_node("output", [210.0, 105.0]);
+    let output = generator.node_mut(hidden).unwrap();
+    output.params.insert("identifier".into(), Value::Text("hidden".into()));
+    output.port_metadata = Some(materialcraft_engine::core::GraphPortMetadata { visible_if: "false".into(), ..Default::default() }.into());
     let image = generator.add_node("output", [210.0, 210.0]);
     generator.node_mut(image).unwrap().params.insert("identifier".into(), Value::Text("image".into()));
 

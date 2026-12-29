@@ -78,6 +78,11 @@ fn main() -> Result<()> {
             return Err("bundled asset exceeds 256 MiB".into());
         }
 
+        // Starters share the scan and size safeguards but the engine embeds them separately
+        if relative.starts_with("starters") {
+            continue;
+        }
+
         let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         encoder.write_all(&bytes)?;
         std::fs::write(compressed.join(format!("{index}.deflate")), encoder.finish()?)?;

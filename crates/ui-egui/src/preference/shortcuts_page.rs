@@ -9,7 +9,6 @@ use super::shortcut_tab::ShortcutTab;
 use craft_behavior::{ColumnWidth, IconId, SelectionChange, keyed};
 use craft_keymap::{AssignError, Binding, Chord, CommandRef, Key, Overrides, Platform, Policy, Trigger};
 use craft_ui::buttons::IconButton;
-use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, CollectionEvent, Lazy, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Elide, Icon, Picture, Shade, Text};
 use craft_ui::layout_components::{Grid, Row};
@@ -179,7 +178,7 @@ fn filters(ui: &mut Ui, state: &mut super::preferences_state::State) -> bool {
             .sizing(Sizing::FillWidth)
             .show(ui);
         if tab != ShortcutTab::Reference {
-            let _ = Checkbox::new(Bind::bound(&mut state.only_assigned)).label(tr("Assigned only")).show(ui);
+            crate::toolbar::checkbox::bound(ui, tr("Assigned only"), &mut state.only_assigned);
         }
         if tab == ShortcutTab::Nodes {
             let any = state.draft.as_ref().is_some_and(|draft| {

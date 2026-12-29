@@ -1,4 +1,4 @@
-use crate::commands::{CommandSpec, bad, has_graph, strp};
+use crate::commands::{CommandSpec, always, bad, has_graph, strp};
 use crate::{Result, Session, cmd};
 use materialcraft_core::Graph;
 use materialcraft_formats::material::ImageInput;
@@ -31,11 +31,11 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Set input preview image",
             [],
             None,
-            "{identifier, resource? | path?, linear?} shows a bitmap on the graph's input node using its file color interpretation. Set linear to true for data or false for sRGB",
-            has_graph,
+            "{identifier, resource? | path?, linear?, document?, graph?} shows a bitmap on the graph's input node using its file color interpretation. Set linear to true for data or false for sRGB",
+            always,
             bind
         ),
-        cmd!("graph.input.unbind", "Clear input preview image", [], None, "{identifier}", has_graph, unbind),
+        cmd!("graph.input.unbind", "Clear input preview image", [], None, "{identifier, document?, graph?}", always, unbind),
     ]
 }
 
@@ -114,9 +114,9 @@ fn send_to_texturecraft(_: &mut Session, _: &J) -> Result<J> {
     Err(bad("file.sendToTextureCraft", "the browser has no shared library folder: export the material instead"))
 }
 
-fn identifier_param(s: &Session, cmd: &str, p: &J) -> Result<String> {
+fn identifier_param(graph: &Graph, cmd: &str, p: &J) -> Result<String> {
     let id = strp(p, "identifier").ok_or_else(|| bad(cmd, "`identifier` is required"))?;
-    if !image_inputs(s.graph()?).iter().any(|i| i.identifier == id) {
+    if !image_inputs(graph).iter().any(|i| i.identifier == id) {
         return Err(bad(cmd, format!("the graph has no input node `{id}`")));
     }
     Ok(id.to_string())
@@ -124,19 +124,30 @@ fn identifier_param(s: &Session, cmd: &str, p: &J) -> Result<String> {
 
 fn bind(s: &mut Session, p: &J) -> Result<J> {
     const CMD: &str = "graph.input.bind";
-    let id = identifier_param(s, CMD, p)?;
+    let target = crate::GraphTarget::resolve(s, p)?;
+    let id = identifier_param(target.get(s)?, CMD, p)?;
+    if p.get("linear").is_some_and(|value| !value.is_boolean()) {
+        return Err(bad(CMD, "linear must be true or false"));
+    }
     let file = match (strp(p, "resource"), strp(p, "path")) {
-        (Some(r), _) if s.pkg.resource(r).is_some() => None,
-        (Some(r), _) => return Err(bad(CMD, format!("no bitmap resource `{r}`"))),
+        (Some(_), Some(_)) => return Err(bad(CMD, "supply either a resource or a path")),
+        (Some(r), None) => {
+            let resource = target.package(s)?.resource(r).ok_or_else(|| bad(CMD, format!("no bitmap resource `{r}`")))?;
+            if resource.is_mesh() || resource.bytes.is_empty() {
+                return Err(bad(CMD, format!("Resource `{r}` has no bitmap data")));
+            }
+            materialcraft_formats::decode(resource.bytes.as_slice(), false)?;
+            None
+        }
         (None, Some(path)) => Some(read_image_file(CMD, path)?),
         (None, None) => return Err(bad(CMD, "give a `resource` or a `path`")),
     };
-    s.edit("Set input preview image", |s| {
+    target.edit(s, "Set input preview image", |package| {
         let res = match file {
-            Some((name, bytes)) => crate::file_cmds::push_resource(&mut s.pkg, &name, bytes, Some(&id)),
+            Some((name, bytes)) => crate::file_cmds::push_resource(package, &name, bytes, Some(&id)),
             None => strp(p, "resource").unwrap_or_default().to_string(),
         };
-        let g = s.graph_mut()?;
+        let g = package.graph_mut(target.graph)?;
         g.input_images.insert(id.clone(), res.clone());
         g.input_images_linear.remove(&id);
         g.input_images_from_file.remove(&id);
@@ -167,9 +178,10 @@ fn read_image_file(cmd: &str, _: &str) -> Result<(String, Vec<u8>)> {
 }
 
 fn unbind(s: &mut Session, p: &J) -> Result<J> {
-    let id = strp(p, "identifier").ok_or_else(|| bad("graph.input.unbind", "`identifier` is required"))?.to_string();
-    s.edit("Clear input preview image", |s| {
-        let graph = s.graph_mut()?;
+    let target = crate::GraphTarget::resolve(s, p)?;
+    let id = identifier_param(target.get(s)?, "graph.input.unbind", p)?;
+    target.edit(s, "Clear input preview image", |package| {
+        let graph = package.graph_mut(target.graph)?;
         graph.input_images_linear.remove(&id);
         graph.input_images_from_file.remove(&id);
         Ok(J::Bool(graph.input_images.remove(&id).is_some()))

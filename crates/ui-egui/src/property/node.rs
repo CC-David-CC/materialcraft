@@ -1,91 +1,145 @@
 mod base_section;
+use crate::toolbar::dropdown::Picker as _;
 use base_section::base_section;
 
 use super::caption::marked;
-use super::{input::input_editor, parameter::param_row, section};
+use super::{parameter::param_row, section};
 use crate::graph::{NodePalette, NodeType};
 use crate::{MaterialCraftApp, edit_commit, i18n::tr};
 use craft_behavior::IconId;
+use craft_behavior::value::EditEvents;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Swatch, SwatchShape};
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout_components::{Row, Stack};
-use craft_ui::notices::Notice;
-use craft_ui::primitives::IconSpec;
+use craft_ui::layout_components::Row;
+use craft_ui::menu::Menu;
+use craft_ui::pickers::Select;
 use craft_ui::runtime::env::Env;
 use craft_ui::style::{StyleCx, TypeRole};
 use craft_ui::text::TextField;
 use egui::Ui;
-use materialcraft_engine::core::{BaseParameter, ExposedParameter, ParameterInheritance, Value};
+use materialcraft_engine::core::{BaseParameter, Node, ParameterInheritance, Value};
 use materialcraft_engine::nodes::ParameterDescriptor;
 use serde_json::json;
 
-pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft_engine::core::Node) {
-    let definition = materialcraft_engine::nodes::find(&node.def);
+/// Parameter functions carry their identifier in the evaluator's diagnostic. Processor
+/// functions compile directly, so their diagnostics have no parameter prefix.
+pub(super) fn cook_warning(app: &MaterialCraftApp, node: &Node, parameter: Option<&str>) -> Option<String> {
+    let message = app.session.cooked.nodes.get(&node.id)?.error.as_deref()?;
+    let affected = if let Some((id, _)) = message.strip_prefix("function of `").and_then(|text| text.split_once("`: ")) {
+        (node.functions.contains_key(id) || node.base.functions.keys().any(|key| key.identifier() == id)).then_some(id)
+    } else if matches!(node.def.as_str(), "pixel_processor" | "value_processor") {
+        Some("function")
+    } else {
+        None
+    };
+    (affected == parameter).then(|| tr(message).to_owned())
+}
 
-    if !definition.is_some_and(|definition| definition.atomic) {
+/// A diagnostic without a matching field belongs on the first section of the node.
+pub(super) fn node_section(
+    app: &mut MaterialCraftApp,
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    warning: Option<&str>,
+    mut body: impl FnMut(&mut MaterialCraftApp, &mut Ui),
+) {
+    if let Some(message) = warning {
+        let mut pressed = false;
+        super::with_controls(ui, id, title, |ui| pressed |= super::caption::warning_button(ui, message), |ui| body(app, ui));
+        if pressed {
+            app.toast_only(message.to_owned(), true);
+        }
+    } else {
+        section(ui, id, title, |ui| body(app, ui));
+    }
+}
+
+pub(super) fn identity(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialcraft_engine::GraphTarget, node: &Node) {
+    super::section::section_closed(ui, "node-identity", tr("Node details"), |ui| {
+        let definition = materialcraft_engine::nodes::find(&node.def);
         let color = {
             let env = Env::of(ui);
             let cx = StyleCx::of_env(ui.ctx(), &env);
             NodePalette::from_style(&cx).tone(NodeType::Material(&node.def))
         };
 
-        let label = if node.label.is_empty() { crate::graph::node_label(node) } else { node.label.clone() };
+        let label = node.label.clone();
         let events = Row::new()
             .show(ui, |ui, _| {
                 let _ = Swatch::new(tr("Node colour"), Srgba::from(color)).shape(SwatchShape::Bar).read_only(true).show(ui);
-                TextField::new(tr("Node label"), Bind::given(label.clone())).role(TypeRole::Heading).sizing(Sizing::FillWidth).show(ui).events.clone()
+                TextField::new(tr("Node label"), Bind::given(label.clone())).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui).events.clone()
             })
             .inner
             .unwrap_or_default();
-        let _ = edit_commit::send(app, &events, "graph.node.rename", |label| json!({"id": node.id.0, "label": label}));
+        let _ = edit_commit::send(
+            app,
+            &events,
+            "graph.node.rename",
+            |label| json!({"document":target.document,"graph":target.graph,"id": node.id.0, "label": label}),
+        );
         if let Some(definition) = definition
             && !definition.description.is_empty()
         {
-            let _ = Text::new(definition.description.to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            let _ = Text::new(tr(definition.description)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
-    }
-    if let Some(response) = app.session.cooked.nodes.get(&node.id)
-        && let Some(entry) = &response.error
-    {
-        let _ = Notice::new(Tone::Bad, entry.to_string()).show(ui);
-    }
+        if let Some((_, source)) = target.package(&app.session).ok().and_then(|p| p.instance_graph(node)) {
+            Text::new(source.sbs_path()).show(ui);
+        }
+    });
+}
 
-    let saved = super::caption::saved_node(app, node.id).cloned();
+pub(super) fn portal(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialcraft_engine::GraphTarget, node: &Node, warning: Option<&str>) {
+    node_section(app, ui, "specific", tr("Specific parameters"), warning, |app, ui| {
+        let Ok(graph) = target.get(&app.session) else { return };
+        let options = graph.nodes.iter().filter(|n| n.id != node.id && n.def == "dot").filter_map(|n| Some((n.id.0, n.portal.as_deref()?.name.clone())));
+        let source = graph.input_of(node.id, "input").map(|w| w.from.0);
+        let (name, link) = super::portal::fields(ui, node.portal.as_deref(), source, options);
+        let _ = edit_commit::send(app, &name, "graph.node.portal", |v| json!({"document":target.document,"graph":target.graph,"id":node.id.0,"name":v}));
+        let _ = edit_commit::send(app, &link, "graph.node.portal", |v| json!({"document":target.document,"graph":target.graph,"id":node.id.0,"source":v}));
+    });
+}
+
+pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
+    let definition = materialcraft_engine::nodes::find(&node.def);
+
+    let mut warning = cook_warning(app, node, None);
+    if warning.is_none()
+        && let Some(error) = app.session.cooked.nodes.get(&node.id).and_then(|result| result.error.as_deref())
+    {
+        // The owning section can be collapsed or showing a different view.
+        Text::new(tr(error).to_owned()).tone(Tone::Bad).show(ui);
+    }
+    let snapshot = super::caption::saved_graph(app).cloned();
+    let saved = snapshot.as_ref().and_then(|graph| graph.node(node.id).ok());
 
     // A node that makes no image has no image base parameters
     if has_image_base(&node.def) {
-        let unsaved = BaseParameter::ALL.map(|p| saved.as_ref().is_some_and(|saved| p.value(&saved.base) != p.value(&node.base)));
-        base_section(app, ui, node, unsaved);
+        let unsaved = BaseParameter::ALL.map(|p| saved.is_some_and(|saved| super::parameter_control::base_changed(saved, node, p)));
+        base_section(app, ui, node, unsaved, warning.take());
     }
 
     if node.is_graph_port() {
-        super::graph_port::show(app, ui, node);
+        super::graph_port::show(app, ui, node, warning.as_deref());
         return;
     }
 
     if node.def == "dot" {
-        section(ui, "specific", tr("Specific parameters"), |ui| {
-            let Ok(graph) = app.session.graph() else { return };
-            let options = graph.nodes.iter().filter(|n| n.id != node.id && n.def == "dot").filter_map(|n| Some((n.id.0, n.portal.as_deref()?.name.clone())));
-            let source = graph.input_of(node.id, "input").map(|w| w.from.0);
-            let (name, link) = super::portal::fields(ui, node.portal.as_deref(), source, options);
-            let _ = edit_commit::send(app, &name, "graph.node.portal", |v| json!({"id":node.id.0,"name":v}));
-            let _ = edit_commit::send(app, &link, "graph.node.portal", |v| json!({"id":node.id.0,"source":v}));
-        });
+        portal(app, ui, materialcraft_engine::GraphTarget::active(&app.session), node, warning.as_deref());
         return;
     }
 
     // The node's parameters come before its value inputs
     'own: {
         // Compare against the saved package to mark unsaved parameters
-        let unsaved = |id: &str| saved.as_ref().is_some_and(|saved| saved.params.get(id) != node.params.get(id));
+        let unsaved = |id: &str| saved.is_some_and(|saved| super::parameter_control::specific_changed(saved, node, id));
         if node.def == "graph_instance" {
-            let any = saved.as_ref().is_some_and(|saved| saved.params != node.params);
-            section(ui, "instance", &marked(tr("Instance parameters"), any), |ui| instance_params(app, ui, node, saved.as_ref().map(|saved| &saved.params)));
+            let any = saved.is_some_and(|saved| saved.params != node.params || saved.functions != node.functions || saved.bindings != node.bindings);
+            section(ui, "instance", &marked(tr("Instance parameters"), any), |ui| instance_params(app, ui, node, saved));
             break 'own;
         }
 
@@ -95,8 +149,16 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft
             break 'own;
         }
 
-        let parameters = inspector_parameters(definition);
-        let any = parameters.iter().any(|parameter| unsaved(parameter.id));
+        let driven = |id: &str| node.functions.contains_key(id) || node.bindings.contains_key(id);
+        // A vector driver overrides all four channel weights during evaluation.
+        let combined_weights = node.def == "grayscale_conversion" && driven("weights");
+        let parameters: Vec<_> = inspector_parameters(definition)
+            .into_iter()
+            .filter(|p| !combined_weights || !matches!(p.id, "red" | "green" | "blue" | "alpha"))
+            .map(|p| (p, driven(p.id) || active(app, node, definition, p.id)))
+            .collect();
+        let any = definition.params.iter().any(|p| unsaved(p.id)) || (combined_weights && unsaved("weights"));
+        let mut expose = None;
         let mut auto = false;
         let mut edit_pattern = false;
         super::section::with_controls(
@@ -109,45 +171,51 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft
                     auto |= Button::new(tr("Auto level")).enabled(literal).show(ui).clicked();
                     edit_pattern |= Button::new(tr("Edit")).show(ui).clicked();
                 }
+                // Offer the same graph-input dialog as a row, for active literal controls.
+                let choices: Vec<_> = parameters
+                    .iter()
+                    .filter(|(p, enabled)| *enabled && !driven(p.id) && !p.resource && materialcraft_engine::core::ValueType::of(&p.default).is_some())
+                    .map(|(p, _)| Entry::new(p.id, tr(p.label)))
+                    .collect();
+                if !choices.is_empty() {
+                    let label = tr("Expose as graph input");
+                    let help = super::ExposeParameterDialog::help();
+                    let button =
+                        crate::toolbar::option_button(IconId::new("mc-overflow")).label(label).tooltip(format!("{label}\n{help}")).description(help).show(ui);
+                    if let Some(id) = Menu::new(label).opened_by(&button.response, Trigger::Press).pick(ui, &choices).picked {
+                        expose = Some(id);
+                    }
+                }
             },
             |ui| {
                 if node.def == "levels" {
                     let mut values = app.controls_for(node.id).levels_values;
-                    let modes = [craft_ui::contract::Entry::new(false, tr("Histogram")), craft_ui::contract::Entry::new(true, tr("Values"))];
-                    let _ = craft_ui::choice::Segmented::new(tr("Levels view"), Bind::bound(&mut values), &modes).show(ui);
+                    let modes = [Entry::new(false, tr("Histogram")), Entry::new(true, tr("Values"))];
+                    let _ = super::input::button_choices(ui, tr("Levels view"), Bind::bound(&mut values), &modes);
                     app.controls_for(node.id).levels_values = values;
-                    if values {
-                        for key in ["in_low", "in_high", "in_mid", "out_low", "out_high", "clamp_intermediate"] {
-                            if let Some(p) = definition.param(key) {
-                                specific_row(app, ui, node, p, unsaved(key));
+                    if !values {
+                        crate::levels_editor::show(app, ui, node);
+                        for (parameter, _) in &parameters {
+                            if driven(parameter.id) {
+                                specific_row(app, ui, node, parameter, unsaved(parameter.id));
                             }
                         }
-                    } else {
-                        crate::levels_editor::show(app, ui, node);
+                        return;
                     }
                 }
 
-                for parameter in &parameters {
-                    let driven = |id: &str| node.functions.contains_key(id) || node.bindings.contains_key(id);
+                if combined_weights && let Some(descriptor) = ParameterDescriptor::for_node(&app.session.pkg, node, "weights") {
+                    super::parameter_control::row(app, ui, node, &descriptor, None, |_, _, _| {});
+                }
 
-                    // A literal value; a driven one is known only when the graph cooks, so it gives none
-                    let value = |id: &str| {
-                        (!driven(id))
-                            .then(|| node.params.get(id).or_else(|| definition.params.iter().find(|other| other.id == id).map(|other| &other.default)))
-                            .flatten()
-                    };
-
-                    // Inactive settings stay visible but disabled
-                    // Keep driven rows editable so the function or binding can be removed
-                    let connected = |port: &str| app.session.graph().ok().and_then(|graph| graph.input_of(node.id, port)).is_some();
-                    let active = match (node.def.as_str(), parameter.id) {
-                        ("sharpen", "keep_alpha") => app.session.graph().is_ok_and(|g| {
-                            g.input_of(node.id, "input")
-                                .is_none_or(|wire| materialcraft_engine::nodes::graph_interface::output_type(g, wire.from, &wire.from_port) != 2)
-                        }),
-                        _ => applies(&node.def, parameter.id, value, connected),
-                    };
-                    ui.add_enabled_ui(driven(parameter.id) || active, |ui| {
+                for (parameter, enabled) in &parameters {
+                    if parameter.id == "background"
+                        && matches!(node.def.as_str(), "fx_map" | "text" | "svg")
+                        && app.session.graph().is_ok_and(|graph| graph.input_of(node.id, "background").is_some())
+                    {
+                        Text::new(tr("A wire supplies the background. Disconnect it to use the stored color.")).role(TypeRole::Caption).show(ui);
+                    }
+                    super::enabled_fields(ui, *enabled, |ui| {
                         if parameter.id == "matrix" && matches!(node.def.as_str(), "transformation" | "text") && !driven(parameter.id) {
                             let current = node.params.get(parameter.id).unwrap_or(&parameter.default);
                             super::transform_action::show(app, ui, node.id, parameter.id, current);
@@ -168,12 +236,12 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft
                         .unwrap_or(false);
                     let channels = materialcraft_engine::nodes::atomic::CURVE_CHANNELS;
                     let choices: Vec<_> = if color {
-                        channels.iter().enumerate().map(|(i, (_, label))| craft_ui::contract::Entry::new(i, tr(label))).collect()
+                        channels.iter().enumerate().map(|(i, (_, label))| Entry::new(i, tr(label))).collect()
                     } else {
-                        vec![craft_ui::contract::Entry::new(0, tr("Luminance"))]
+                        vec![Entry::new(0, tr("Luminance"))]
                     };
                     let mut selected = if color { app.controls_for(node.id).curve_channel } else { 0 };
-                    let _ = craft_ui::pickers::Select::new(tr("Curve channel"), Bind::bound(&mut selected), &choices).show(ui);
+                    let _ = craft_ui::pickers::Select::new(tr("Curve channel"), Bind::bound(&mut selected), &choices).show_picker(ui);
                     if color {
                         app.controls_for(node.id).curve_channel = selected;
                     }
@@ -183,6 +251,11 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft
                 }
             },
         );
+        if let Some(id) = expose
+            && let Err(message) = super::parameter_control::expose(app, node.id, id)
+        {
+            app.toast(message, true);
+        }
         if auto {
             app.run("graph.node.fx_map.auto_level", json!({"id":node.id.0}));
         }
@@ -192,24 +265,24 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft
         }
     }
     crate::value_input_editor::show(app, ui, node);
+    identity(app, ui, materialcraft_engine::GraphTarget::active(&app.session), node);
 }
 
 /// Presentation order for composite inspectors. The catalog still owns the parameter types, ranges and editors.
 fn inspector_parameters(def: &materialcraft_engine::nodes::NodeDefinition) -> Vec<&materialcraft_engine::nodes::ParameterDefinition> {
     let order: &[&str] = match def.id {
-        "bitmap" => &["color_mode", "resource", "resize_mode", "resize_method", "alignment", "padding"],
-        "blend" => &["opacity", "mode", "color_blending", "crop"],
+        "bitmap" => &["resource", "resize_method", "colour_space", "color_mode", "resize_mode", "alignment", "padding"],
+        "blend" => &["opacity", "mode", "alpha", "color_blending", "crop_shape", "crop"],
         "curve" => &["expose", "repeat"],
         "distance" => &["color_mode", "distance", "combine", "metric"],
         "gradient_dynamic" => &["repeat", "orientation", "position"],
-        "gradient_map" => &["color_mode", "repeat", "gradient"],
+        "gradient_map" => &["color_mode", "repeat", "interpolation", "smoothness", "gradient"],
         "fx_map" => &["color_mode", "background", "render_region", "tiling_region", "cull_outside", "roughness", "opacity"],
         "pixel_processor" => &["color_mode", "function"],
-        "svg" => &["color_mode", "background", "resource"],
+        "svg" => &["resource", "color_mode", "background"],
         "text" => &["color_mode", "text", "fontdata", "fontsize", "alignment", "matrix", "position", "background", "font_color"],
         "transformation" => &["matrix", "offset", "mip_mode", "mip_level", "matte", "filtering"],
-        // The histogram editor already edits and saves the five levels
-        "levels" => &[],
+        "levels" => &["in_low", "in_mid", "in_high", "out_low", "out_high", "clamp_intermediate"],
         _ => return def.params.iter().collect(),
     };
 
@@ -224,14 +297,15 @@ pub(super) fn specific_row(
     parameter: &materialcraft_engine::nodes::ParameterDefinition,
     changed: bool,
 ) {
-    let current = node.params.get(parameter.id).cloned().unwrap_or_else(|| parameter.default.clone());
+    let current = node.params.get(parameter.id).unwrap_or(&parameter.default);
     if let Some(descriptor) = ParameterDescriptor::for_node(&app.session.pkg, node, parameter.id)
         && descriptor.supports_function
     {
         super::parameter_control::row(app, ui, node, &descriptor, None, |app, ui, actions| {
-            param_row(app, ui, node.id, &node.def, parameter, current.clone(), changed, actions)
+            param_row(app, ui, node.id, &node.def, parameter, current, changed, actions)
         });
     } else {
+        super::caption::function_parameter(ui);
         param_row(app, ui, node.id, &node.def, parameter, current, changed, &mut |_| {});
     }
 }
@@ -241,254 +315,182 @@ fn has_image_base(def: &str) -> bool {
     !matches!(def, "input_value" | "output" | "dot")
 }
 
-fn base_params(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft_engine::core::Node) {
+/// Pixel size can be edited independently on each axis even when output dimensions are linked.
+pub(super) fn pixel_size(ui: &mut Ui, size: [f32; 2]) -> EditEvents<Value> {
+    // The base parameter permits signed sizes outside the usual unit track
+    let limit = f64::from(materialcraft_engine::core::BaseParameters::MAX_PIXEL_SIZE);
+    crate::value_editor::component_sliders(ui, &Value::Float2(size), Some(&["Pixel width", "Pixel height"]), 0.0..=1.0, -limit..=limit)
+}
+
+/// The seed track covers nonnegative 15-bit values. Typing retains the full signed range for nodes.
+pub(super) fn seed_slider(ui: &mut Ui, seed: f64, minimum: i32) -> EditEvents<f64> {
+    let limits = f64::from(minimum)..=f64::from(i32::MAX);
+    let track = super::parameter::soft_track(ui, "seed", 0.0..=f64::from(i16::MAX), seed, &limits, false);
+    super::slider_events(ui, |ui| super::parameter::slider(tr("Random seed"), seed, track, 0).typed_range(limits).show(ui))
+}
+
+fn base_params(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft_engine::core::Node, image_input: Option<bool>) {
+    base_params_at(app, ui, materialcraft_engine::GraphTarget::active(&app.session), node, image_input);
+}
+
+pub(super) fn background_base(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialcraft_engine::GraphTarget, node: &materialcraft_engine::core::Node) {
+    base_params_at(app, ui, target, node, image_input_at(app, target, node));
+}
+
+fn base_params_at(
+    app: &mut MaterialCraftApp,
+    ui: &mut Ui,
+    target: materialcraft_engine::GraphTarget,
+    node: &materialcraft_engine::core::Node,
+    image_input: Option<bool>,
+) {
+    let active = target == materialcraft_engine::GraphTarget::active(&app.session);
     for parameter in BaseParameter::ALL {
         let descriptor = ParameterDescriptor::base(parameter);
-        let driven = super::parameter_control::row(app, ui, node, &descriptor, Some(parameter), |_, _, _| {});
-        let inheritance = parameter.inheritance(&node.base);
-        ui.push_id(parameter, |ui| {
-            if !driven && parameter == BaseParameter::OutputSize {
-                size_control(app, ui, node);
-            } else if !driven {
-                let mut value = parameter.value(&node.base);
-                let editable = inheritance == ParameterInheritance::Absolute || matches!(parameter, BaseParameter::PixelSize | BaseParameter::RandomSeed);
-                if !editable && let Some(result) = app.session.cooked.nodes.get(&node.id) {
-                    value = match parameter {
-                        BaseParameter::Format => {
-                            BaseParameter::Format.value(&materialcraft_engine::core::BaseParameters { format: result.base.format, ..Default::default() })
-                        }
-                        BaseParameter::PixelRatio => Value::Int(result.base.pixel_ratio),
-                        BaseParameter::Tiling => Value::Int(i32::from(result.base.tiling[0]) | (i32::from(result.base.tiling[1]) << 1)),
-                        _ => value,
-                    };
-                }
-
-                let value = if descriptor.options.is_empty() { value } else { Value::Enum(value.as_i32().unwrap_or(0).max(0) as u32) };
-                let input = ExposedParameter {
-                    user_data: String::new(),
-                    widget: None,
-                    visible_if: String::new(),
-                    option_values: Vec::new(),
-                    connectable: false,
-                    description: String::new(),
-                    editor: None,
-                    clamp: false,
-                    step: None,
-                    id: descriptor.id.clone(),
-                    label: tr(&descriptor.label).into(),
-                    group: String::new(),
-                    default: descriptor.default,
-                    min: descriptor.min,
-                    max: descriptor.max,
-                    options: descriptor.options,
-                };
-
-                // A stack lets the control fill the panel as in production
-                let _ = Stack::new().fill_width().enabled(editable).show(ui, |ui, _| {
-                    let events = super::input::input_control(app, ui, &input, &value, &input.label.clone().into(), false);
-                    let _ = edit_commit::send(app, &events, "graph.node.base", |value| json!({"id": node.id, "param": parameter.identifier(), "value": value}));
-                });
-            }
-        });
-    }
-}
-
-fn size_control(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft_engine::core::Node) {
-    let key = (materialcraft_engine::GraphTarget::active(&app.session), node.id);
-    let mut linked = app.node_controls.get(&key).and_then(|state| state.linked).unwrap_or(node.base.size[0] == node.base.size[1]);
-    craft_ui::layout_components::Grid::new(super::FIELD_AND_ACTION).fill_width().show(ui, |ui, _| {
-        Stack::new().fill_width().show(ui, |ui, _| size_axes(app, ui, node, linked));
-        let original = linked;
-        let _ = craft_ui::text::link_toggle(tr("Link width and height"), Bind::bound(&mut linked)).tooltip(tr("Link width and height")).show(ui);
-        if linked != original {
-            app.controls_for(node.id).linked = Some(linked);
-        }
-    });
-}
-
-fn size_axes(app: &mut MaterialCraftApp, ui: &mut Ui, node: &materialcraft_engine::core::Node, linked: bool) {
-    use materialcraft_engine::core::{MAX_SIZE_LOG2, MIN_SIZE_LOG2, SizeMode};
-    const MIN_OFFSET: i32 = -12;
-
-    let absolute = node.base.size_mode == SizeMode::Absolute;
-    let from_input = node.base.size_mode == SizeMode::RelativeToInput && inherits_image_size(app, node);
-    for (axis, label) in [(0, "Width"), (1, "Height")] {
-        let label = tr(label);
-        let readout = if absolute {
-            let pixels = 1u32 << node.base.size[axis].clamp(MIN_SIZE_LOG2 as i32, MAX_SIZE_LOG2 as i32);
-            crate::i18n::trf("{pixels} px", &[("pixels", &pixels)])
+        let driven = if active {
+            super::parameter_control::row(app, ui, node, &descriptor, Some((parameter, image_input.is_some())), |_, _, _| {})
         } else {
-            let factor = 2f32.powi(node.base.size[axis].clamp(MIN_OFFSET, MAX_SIZE_LOG2 as i32));
-            crate::i18n::trf(if from_input { "Input x {factor}" } else { "Parent x {factor}" }, &[("factor", &factor)])
-        };
-        super::caption::line(
-            ui,
-            |ui| super::caption::caption(ui, label, false),
-            |ui| {
-                let _ = Text::new(readout.clone()).shade(Shade::Muted).show(ui);
-            },
-        );
-        let minimum = if absolute { MIN_SIZE_LOG2 as i32 } else { MIN_OFFSET };
-        let range = f64::from(minimum)..=f64::from(MAX_SIZE_LOG2);
-        let events = super::parameter::slider(label, f64::from(node.base.size[axis]), range, 0).show(ui).edit.events;
-        let _ = edit_commit::send(app, &events, "graph.node.base", |exponent| {
-            let mut size = node.base.size;
-            size[axis] = exponent.round() as i32;
-            if linked {
-                size[1 - axis] = size[axis];
+            let label = tr(parameter.label());
+            let mut picked = None;
+            super::caption::variable_line(ui, label, |ui| {
+                picked = super::parameter_control::inheritance_menu(ui, label, parameter.inheritance(&node.base), image_input.is_some(), None).picked;
+            });
+            let driven = ui.push_id(parameter, |ui| super::parameter_control::background(app, ui, target, node, &descriptor, Some(parameter))).inner;
+            if let Some(mode) = picked {
+                let mut params = json!({"document":target.document,"graph":target.graph,"id":node.id,"param":parameter.identifier(),"inheritance":mode});
+                if parameter == BaseParameter::OutputSize && !driven {
+                    params["value"] = json!(super::output_size::initial(node.base.size_mode, node.base.size, mode));
+                }
+                edit_commit::run_alone(app, "graph.node.base", params);
             }
+            driven
+        };
+        if driven {
+            continue;
+        }
 
-            json!({"id": node.id, "param": "outputsize", "value": size})
+        ui.push_id(parameter, |ui| {
+            let events = match parameter {
+                BaseParameter::OutputSize => {
+                    size_control(app, ui, target, node, image_input == Some(true));
+                    return;
+                }
+                BaseParameter::PixelSize => pixel_size(ui, node.base.pixel_size),
+                BaseParameter::RandomSeed => seed_slider(ui, f64::from(node.base.seed), i32::MIN).map(|seed| Value::Int(seed.round() as i32)),
+                BaseParameter::Format | BaseParameter::PixelRatio | BaseParameter::Tiling => {
+                    let absolute = parameter.inheritance(&node.base) == ParameterInheritance::Absolute;
+                    let mut value = parameter.value(&node.base);
+                    if active
+                        && !absolute
+                        && let Some(result) = app.session.cooked.nodes.get(&node.id)
+                    {
+                        value = match parameter {
+                            BaseParameter::Format => {
+                                parameter.value(&materialcraft_engine::core::BaseParameters { format: result.base.format, ..Default::default() })
+                            }
+                            BaseParameter::PixelRatio => Value::Int(result.base.pixel_ratio),
+                            BaseParameter::Tiling => Value::Int(i32::from(result.base.tiling[0]) | (i32::from(result.base.tiling[1]) << 1)),
+                            _ => value,
+                        };
+                    }
+
+                    let entries: Vec<_> = descriptor.options.iter().enumerate().map(|(index, label)| Entry::new(index as i32, tr(label).to_owned())).collect();
+                    super::picker(ui, || Select::new(tr(parameter.label()), Bind::given(value.as_i32().unwrap_or_default()), &entries).enabled(absolute))
+                        .map(Value::Int)
+                }
+            };
+            let _ = edit_commit::send(
+                app,
+                &events,
+                "graph.node.base",
+                |value| json!({"document":target.document,"graph":target.graph,"id": node.id, "param": parameter.identifier(), "value": value}),
+            );
         });
     }
 }
 
-/// The image connection that supplies this node's output dimensions, if it has one.
-fn inherits_image_size(app: &MaterialCraftApp, node: &materialcraft_engine::core::Node) -> bool {
+fn size_control(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialcraft_engine::GraphTarget, node: &materialcraft_engine::core::Node, connected: bool) {
+    use materialcraft_engine::core::SizeMode;
+
+    let key = (target, node.id);
+    let linked = app.node_controls.get(&key).and_then(|state| state.linked).unwrap_or(node.base.size[0] == node.base.size[1]);
+    let mode = match node.base.size_mode {
+        SizeMode::RelativeToInput if !connected => SizeMode::RelativeToParent,
+        mode => mode,
+    };
+    let next = super::output_size::show(
+        app,
+        ui,
+        node.base.size,
+        mode,
+        linked,
+        "graph.node.base",
+        |size| json!({"document":target.document,"graph":target.graph,"id": node.id, "param": "outputsize", "value": size}),
+    );
+
+    if next != linked {
+        app.node_controls.entry(key).or_default().linked = Some(next);
+    }
+}
+
+/// None for sources. An image port enables input inheritance even before a wire supplies its dimensions.
+fn image_input(app: &MaterialCraftApp, node: &materialcraft_engine::core::Node) -> Option<bool> {
+    image_input_at(app, materialcraft_engine::GraphTarget::active(&app.session), node)
+}
+
+fn image_input_at(app: &MaterialCraftApp, target: materialcraft_engine::GraphTarget, node: &materialcraft_engine::core::Node) -> Option<bool> {
     let definition = materialcraft_engine::nodes::find(&node.def);
     if !node.disabled && definition.is_some_and(|def| def.generator) {
-        return false;
+        return None;
     }
 
-    let Ok(graph) = app.session.graph() else { return false };
-    let primary = definition.and_then(|def| if node.disabled { def.bypass_input } else { def.primary_input });
-    let (inputs, _) = materialcraft_engine::eval::ports(&app.session.pkg, graph, node);
-    inputs.iter().any(|port| {
-        port.kind != materialcraft_engine::nodes::PortKind::Value && primary.is_none_or(|id| id == port.id) && graph.input_of(node.id, &port.id).is_some()
-    })
+    let graph = target.get(&app.session).ok()?;
+    let package = target.package(&app.session).ok()?;
+    let primary = materialcraft_engine::eval::primary_image_input(package, node);
+    let (inputs, _) = materialcraft_engine::eval::ports(package, graph, node);
+    let mut eligible =
+        inputs.iter().filter(|port| port.kind != materialcraft_engine::nodes::PortKind::Value && primary.is_none_or(|id| id == port.id)).peekable();
+    eligible.peek()?;
+    Some(eligible.any(|port| graph.input_of(node.id, &port.id).is_some()))
 }
 
-/// An input's value as a visibility condition reads it: integers exactly, and a float as its shortest decimal, which is
-/// how the condition's own literals are read, so `input.amount == 0.1` holds for a stored 0.1.
-pub(crate) fn condition_number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Int(value) => Some(f64::from(*value)),
-        Value::Enum(value) => Some(f64::from(*value)),
-        other => other.as_f32()?.to_string().parse().ok(),
-    }
+fn instance_params(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node, saved: Option<&Node>) {
+    super::instance::show(app, ui, materialcraft_engine::GraphTarget::active(&app.session), node, saved);
 }
 
-fn instance_params(
-    app: &mut MaterialCraftApp,
-    ui: &mut Ui,
-    node: &materialcraft_engine::core::Node,
-    saved: Option<&std::collections::BTreeMap<String, Value>>,
-) {
-    let Some((_, subgraph)) = materialcraft_engine::eval::instance_graph(&app.session.pkg, node) else {
-        let _ = Text::new(tr("The instanced graph is missing")).tone(Tone::Bad).show(ui);
-        return;
-    };
-
-    // The shared graph snapshot keeps widget declarations alive while a row edits the instance
-    let subgraph = subgraph.clone();
-    let exposes_inputs = !subgraph.exposed.is_empty();
-
-    // Sparse conditions cost less to scan than to index on every redraw
-    const INDEX_AFTER_CONDITIONS: usize = 128;
-    let indexed = subgraph.exposed.iter().filter(|entry| !entry.visible_if.is_empty()).nth(INDEX_AFTER_CONDITIONS).map(|_| {
-        let mut inputs = std::collections::HashMap::with_capacity(subgraph.exposed.len());
-        for entry in &subgraph.exposed {
-            inputs.entry(entry.id.as_str()).or_insert(entry);
-        }
-
-        inputs
-    });
-
-    // An input whose visibility condition is false for the current values is not drawn
-    let value = |id: &str| {
-        let entry = match &indexed {
-            Some(inputs) => *inputs.get(id)?,
-            None => subgraph.exposed.iter().find(|entry| entry.id == id)?,
-        };
-
-        // A driven input needs a current cook because its literal can be stale
-        if node.functions.contains_key(id) || node.bindings.contains_key(id) {
-            return super::parameter_control::evaluated(app, node.id, id, None).as_ref().and_then(condition_number);
-        }
-
-        if let Some(current) = node.params.get(id) {
-            return condition_number(current);
-        }
-
-        // Instance arguments from wires live on the source output, not in the instance's parameter map
-        if let Some(connection) = app.session.graph().ok()?.input_of(node.id, id) {
-            if !crate::cook::preview_ready(app) || app.session.cooked.nodes.get(&node.id)?.error.is_some() {
-                return None;
-            }
-
-            let source = app.session.cooked.nodes.get(&connection.from)?;
-            if source.error.is_some() {
-                return None;
-            }
-
-            let port = app.session.output_ports(connection.from).iter().position(|port| *port == connection.from_port)?;
-            return source.outputs.get(port)?.as_value().and_then(condition_number);
-        }
-
-        condition_number(subgraph.inputs.get(id).unwrap_or(&entry.default))
-    };
-    let exposed: Vec<&ExposedParameter> =
-        subgraph.exposed.iter().filter(|entry| materialcraft_engine::core::visibility::visible(&entry.visible_if, value)).collect();
-    drop(indexed);
-
-    if Button::new(tr("Open graph")).icon(IconSpec::svg(IconId::new("open"))).show(ui).clicked() {
-        app.run("graph.select", json!({"ids": [node.id.0]}));
-        let ctx = ui.ctx().clone();
-        crate::menus::invoke(app, &ctx, "graph.node.edit");
-        return;
-    }
-
-    if !exposes_inputs {
-        let _ = Text::new(tr("This graph exposes no inputs")).shade(Shade::Muted).show(ui);
-    }
-
-    let mut groups = std::collections::BTreeMap::<&str, Vec<&ExposedParameter>>::new();
-    for entry in &exposed {
-        if !entry.group.is_empty() {
-            groups.entry(entry.group.as_str()).or_default().push(entry);
-        }
-    }
-
-    // Render each named section at its first input and leave ungrouped rows in place
-    for entry in &exposed {
-        let group = entry.group.as_str();
-        if group.is_empty() {
-            instance_param(app, ui, node, entry, saved);
-        } else if let Some(entries) = groups.remove(group) {
-            section(ui, &format!("instance-group-{group}"), group, |ui| {
-                for &entry in &entries {
-                    instance_param(app, ui, node, entry, saved);
-                }
-            });
-        }
-    }
+/// An inactive literal stays visible and disabled. A driven one always keeps its actions.
+fn active(app: &MaterialCraftApp, node: &materialcraft_engine::core::Node, definition: &materialcraft_engine::nodes::NodeDefinition, id: &str) -> bool {
+    active_at(app, materialcraft_engine::GraphTarget::active(&app.session), node, definition, id)
 }
 
-/// One exposed input of an instance, with its function actions when the input accepts a function.
-fn instance_param(
-    app: &mut MaterialCraftApp,
-    ui: &mut Ui,
-    node: &materialcraft_engine::core::Node,
-    entry: &ExposedParameter,
-    saved: Option<&std::collections::BTreeMap<String, Value>>,
-) {
-    let unsaved = saved.is_some_and(|saved| saved.get(&entry.id) != node.params.get(&entry.id));
-    let descriptor = ParameterDescriptor::for_node(&app.session.pkg, node, &entry.id);
-    let current = node.params.get(&entry.id).unwrap_or_else(|| descriptor.as_ref().map_or(&entry.default, |descriptor| &descriptor.default)).clone();
-    let literal = |app: &mut MaterialCraftApp, ui: &mut Ui, actions: super::parameter::Actions<'_>| {
-        ui.push_id(node.id, |ui| {
-            input_editor(app, ui, entry, &current, unsaved, actions, |app, events| {
-                let _ = edit_commit::send(app, events, "graph.node.param", |value| json!({"id": node.id.0, "param": entry.id, "value": value}));
-            })
+pub(super) fn active_at(
+    app: &MaterialCraftApp,
+    target: materialcraft_engine::GraphTarget,
+    node: &Node,
+    definition: &materialcraft_engine::nodes::NodeDefinition,
+    id: &str,
+) -> bool {
+    let graph = target.get(&app.session);
+    if node.def == "sharpen" && id == "keep_alpha" {
+        return graph.is_ok_and(|g| {
+            g.input_of(node.id, "input").is_none_or(|wire| materialcraft_engine::nodes::graph_interface::output_type(g, wire.from, &wire.from_port) != 2)
         });
-    };
-    if let Some(descriptor) = descriptor
-        && descriptor.supports_function
-    {
-        super::parameter_control::row(app, ui, node, &descriptor, None, literal);
-    } else {
-        literal(app, ui, &mut |_| {});
     }
+
+    let cooked = (target == materialcraft_engine::GraphTarget::active(&app.session) && crate::cook::preview_ready(app))
+        .then(|| app.session.cooked.nodes.get(&node.id))
+        .flatten()
+        .filter(|result| result.error.is_none());
+    if node.def == "transformation" && id == "matte" {
+        return cooked.is_none_or(|result| result.base.tiling != [true, true]);
+    }
+    let value = |id: &str| {
+        if node.functions.contains_key(id) || node.bindings.contains_key(id) {
+            return cooked.and_then(|result| result.parameters.get(id));
+        }
+        node.params.get(id).or_else(|| definition.param(id).map(|p| &p.default))
+    };
+    applies(&node.def, id, value, |port| graph.as_ref().is_ok_and(|g| g.input_of(node.id, port).is_some()))
 }
 
 /// Whether parameter `id` of a `def` node affects the result, given the node's other values. Rows that do not are
@@ -501,6 +503,9 @@ fn applies<'a>(def: &str, id: &str, value: impl Fn(&str) -> Option<&'a Value>, c
         // Combining needs a source image to combine with
         ("distance", "combine") => connected("source"),
         ("curve", "expose") => !connected("input"),
+        ("fx_map" | "svg" | "text", "background") => !connected("background"),
+        ("gradient_map", "smoothness") => value("interpolation").is_none_or(|mode| mode.as_i32() == Some(1)),
+        ("blend", "crop") => !matches!(value("crop_shape"),Some(Value::Text(shape)) if shape=="disabled"),
         // The matte level only fills transparent pixels when alpha is flattened
         // A driven controller (no literal value) keeps the row enabled
         ("grayscale_conversion", "matte") => value("flatten_alpha").is_none_or(|flatten| flatten.as_bool() == Some(true)),
@@ -557,7 +562,8 @@ mod tests {
             .build_ui_state(
                 move |ui, app: &mut MaterialCraftApp| {
                     let node = app.session.graph().unwrap().node(id).unwrap().clone();
-                    base_params(app, ui, &node);
+                    let input = image_input(app, &node);
+                    base_params(app, ui, &node, input);
                 },
                 app,
             );
@@ -591,7 +597,8 @@ mod tests {
             .build_ui_state(
                 move |ui, app: &mut MaterialCraftApp| {
                     let node = app.session.graph().unwrap().node(instance).unwrap().clone();
-                    base_params(app, ui, &node);
+                    let input = image_input(app, &node);
+                    base_params(app, ui, &node, input);
                     instance_params(app, ui, &node, None);
                 },
                 app,
@@ -658,6 +665,7 @@ mod tests {
         app.run("graph.exposed.add", json!({"id": "opacity", "label": "Opacity", "default": 0.5})).unwrap();
         app.run("graph.exposed.add", json!({"id": "height_contrast", "label": "Contrast", "group": "Height", "default": 0.25})).unwrap();
         app.run("graph.exposed.add", json!({"id": "diffuse_hue", "label": "Hue", "group": "Diffuse", "default": 0.5})).unwrap();
+        app.run("graph.exposed.add", json!({"id": "gain", "label": "", "default": 0.5})).unwrap();
 
         app.run("file.new", json!({"name": "Target", "template": "empty"})).unwrap();
         let instance = NodeId(app.run("graph.instance.add", json!({"document": 0, "graph": "Source"})).unwrap()["id"].as_u64().unwrap());
@@ -684,6 +692,9 @@ mod tests {
         assert!(fields.iter().any(|&y| y > diffuse && y < hue), "the first Contrast precedes Hue in Diffuse");
         assert!(hue < opacity && opacity < height, "Opacity stays between the complete Diffuse group and Height");
         assert!(fields.iter().any(|&y| y > height), "the other sits in Height");
+        assert!(top("gain").is_finite());
+        assert!(top("Parameter actions: gain").is_finite());
+        assert!(top("Parameter actions: Mix").is_finite());
     }
 
     /// Guards #453: an instance hides an input while its visibility condition is false and shows it once the
@@ -788,6 +799,8 @@ mod tests {
     /// Guards the review of #453: a condition reads an integer exactly and a float as the decimal it was typed as.
     #[test]
     fn visibility_conditions_compare_stored_numbers_exactly() {
+        use materialcraft_engine::graph_visibility::condition_number;
+
         let shown = |condition: &str, value: Value| materialcraft_engine::core::visibility::visible(condition, |_| condition_number(&value));
 
         assert!(shown("input.x == 16777217", Value::Int(16777217)));
@@ -916,6 +929,31 @@ mod tests {
     }
 
     #[test]
+    fn both_axes_fit_beside_one_link_when_the_dock_narrows() {
+        use egui::accesskit::Role;
+        let mut h = blur_harness();
+        for width in [270.0, 180.0] {
+            h.set_size(egui::vec2(width, 1200.0));
+            h.run();
+            let link = h.get_by_role_and_label(Role::Button, "Link width and height").rect();
+            let axes = ["Width", "Height"].map(|name| h.get_by_role_and_label(Role::Slider, name).rect());
+            assert!((link.width() - link.height()).abs() < 1.0);
+            assert!(link.center().y > axes[0].center().y && link.center().y < axes[1].center().y);
+            assert!(axes.iter().all(|track| track.width() > link.width() && track.right() <= link.left()));
+            assert_eq!(axes[0].x_range(), axes[1].x_range());
+            let scales = h.query_all_by_role_and_label(Role::Label, "Parent x 1").map(|node| node.rect()).collect::<Vec<_>>();
+            assert_eq!(scales.len(), axes.len());
+            assert!(scales.iter().all(|scale| scale.right() <= link.left() && scale.width() > link.width()));
+            let first = h.get_by_role_and_label(Role::Label, "Width").rect();
+            if width > 200.0 {
+                assert!(first.y_range().intersects(axes[0].y_range()));
+            } else {
+                assert!(first.bottom() <= axes[0].top());
+            }
+        }
+    }
+
+    #[test]
     fn size_captions_include_the_smallest_absolute_size() {
         let mut harness = blur_harness();
         let graph = harness.state_mut().session.graph_mut().unwrap();
@@ -949,6 +987,38 @@ mod tests {
         harness.run();
 
         assert!(harness.query_by_role_and_label(egui::accesskit::Role::Label, "Input x 8192").is_some());
+    }
+
+    #[test]
+    fn relinking_an_unequal_node_size_copies_width_once_and_keeps_height_read_only() {
+        use egui::accesskit::Role;
+
+        let mut harness = blur_harness();
+        let app = harness.state_mut();
+        app.session.graph_mut().unwrap().nodes[0].base.size = [-1, 0];
+        app.session.reset_history();
+        harness.run();
+        assert!(!harness.get_by_role_and_label(Role::Slider, "Height").accesskit_node().is_disabled());
+        harness.get_by_role_and_label(Role::Button, "Link width and height").click();
+        harness.run();
+
+        assert_eq!(harness.state().session.graph().unwrap().nodes[0].base.size, [-1, -1]);
+        assert!(harness.get_by_role_and_label(Role::Slider, "Height").accesskit_node().is_disabled());
+        harness.state_mut().run("edit.undo", json!({})).unwrap();
+        harness.run();
+        assert_eq!(harness.state().session.graph().unwrap().nodes[0].base.size, [-1, 0]);
+        assert!(harness.get_by_role_and_label(Role::Slider, "Height").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn a_filter_can_inherit_before_connection_while_a_source_cannot() {
+        let mut harness = blur_harness();
+        let app = harness.state_mut();
+        let source = NodeId(app.run("graph.node.add", json!({"def":"uniform"})).unwrap()["id"].as_u64().unwrap());
+        let graph = app.session.graph().unwrap();
+
+        assert_eq!(image_input(app, &graph.nodes[0]), Some(false));
+        assert_eq!(image_input(app, graph.node(source).unwrap()), None);
     }
 
     #[test]

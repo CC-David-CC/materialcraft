@@ -84,12 +84,14 @@ pub struct View3d {
     pub show_samples: bool,
 
     pub shader: Shader,
+    /// Use an assigned graph model on the default material until a shader is chosen by hand.
+    pub follow_graph_model: bool,
     pub technique: HeightTechnique,
     pub mesh_info: MeshInfo,
     pub uv_scale: [f32; 2],
     /// Size the material on the mesh by the graph's physical size
     pub physical_size: bool,
-    /// Material parameters that differ from their defaults, by id
+    /// Material overrides by id. An explicit default can override a graph value.
     pub material: BTreeMap<String, MaterialValue>,
     /// Ids of material parameters switched off: the shader reads them as absent
     pub disabled: BTreeSet<String>,
@@ -113,10 +115,12 @@ pub struct View3d {
     pub shadow_samples: u32,
     /// How much light a shadow takes away, 0 (none) to 1 (all)
     pub shadow_opacity: f32,
-    /// The material's scattering outputs drive its subsurface scattering
+    /// The renderer allows subsurface scattering on materials with Scatter enabled.
     pub sss: bool,
     /// A floor under the mesh that catches its shadow
     pub ground_plane: bool,
+    /// Whether the two point lights also illuminate the floor
+    pub ground_local_lights: bool,
     /// How far above the mesh's lowest point the floor lies, in scene units
     pub ground_height: f32,
     /// How dark the mesh's shadow on the floor is, 0 to 1
@@ -261,6 +265,15 @@ impl View3d {
         !self.disabled.contains(id) && MaterialParameter::of(id).is_some_and(|parameter| parameter.applies_to(self.shader))
     }
 
+    /// Renderer and material switches must both allow scattering for the slot.
+    pub fn scattering_enabled(&self, added: Option<&SceneMaterial>) -> bool {
+        let (material, disabled) = match added {
+            Some(slot) => (&slot.material, &slot.disabled),
+            None => (&self.material, &self.disabled),
+        };
+        self.sss && !disabled.contains("scatter") && !matches!(material.get("scatter"), Some(MaterialValue::Toggle(false)))
+    }
+
     /// This view with every number finite and in range and nothing unknown in its material: what
     /// a view read from a file becomes before it is used
     pub fn sanitized(mut self) -> View3d {
@@ -306,14 +319,14 @@ impl View3d {
         self.reflections_roughness = held(self.reflections_roughness, fresh.reflections_roughness, 0.0..=1.0);
         self.ambient_occlusion_opacity = held(self.ambient_occlusion_opacity, fresh.ambient_occlusion_opacity, 0.0..=1.0);
 
-        // A stored value stays only if its parameter exists, takes it and it is not the default
+        // Preserve an explicit default when it overrides a connected graph value.
         let held_values = |material: BTreeMap<String, MaterialValue>| {
             material
                 .into_iter()
                 .filter_map(|(id, value)| {
                     let parameter = MaterialParameter::of(&id)?;
                     let value = parameter.kind.accepted(value)?;
-                    (value != parameter.kind.default()).then_some((id, value))
+                    (value != parameter.kind.default() || !parameter.graph_scalar_usages().is_empty()).then_some((id, value))
                 })
                 .collect()
         };
@@ -400,6 +413,7 @@ impl View3d {
         view.normal_y_flip = fresh.normal_y_flip;
         if !common_only {
             view.shader = fresh.shader;
+            view.follow_graph_model = fresh.follow_graph_model;
             view.technique = fresh.technique;
             view.mesh_info = fresh.mesh_info;
             view.tessellation = fresh.tessellation;
@@ -456,6 +470,7 @@ impl Default for View3d {
             render_time: false,
             show_samples: false,
             shader: Shader::OpenPbr,
+            follow_graph_model: true,
             technique: HeightTechnique::Tessellation,
             mesh_info: MeshInfo::Normal,
             uv_scale: [1.0; 2],
@@ -473,6 +488,7 @@ impl Default for View3d {
             shadow_opacity: 0.75,
             sss: true,
             ground_plane: false,
+            ground_local_lights: true,
             ground_height: 0.0,
             ground_shadow_intensity: 1.0,
             path_tracer: false,

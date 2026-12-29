@@ -80,12 +80,16 @@ impl<'a> ImageSource<'a> {
             return [r, g, b, a].map(u32::from);
         }
 
-        let [r, g, b] = if self.premultiplied { [r, g, b].map(u32::from) } else { [r, g, b].map(|c| premultiply(c, a)) };
-        let alpha = u32::from(a);
-        match &self.backdrop {
-            Backdrop::Clear => [r, g, b, alpha],
-            Backdrop::Black => [r, g, b, 255],
-        }
+        self.color([r, g, b, a]).to_array().map(u32::from)
+    }
+
+    fn color(&self, [r, g, b, a]: [u8; 4]) -> Color32 {
+        let [r, g, b] = if self.premultiplied { [r, g, b] } else { [r, g, b].map(|channel| premultiply(channel, a) as u8) };
+        let alpha = match self.backdrop {
+            Backdrop::Clear => a,
+            Backdrop::Black => u8::MAX,
+        };
+        Color32::from_rgba_premultiplied(r, g, b, alpha)
     }
 
     /// The background image's premultiplied colour (over black) under the image pixel `(x, y)`: the background is
@@ -137,6 +141,18 @@ impl RasterSource for ImageSource<'_> {
             && region == region.intersect(&PixelRect::of_size(self.size()))
             && out.size == [region.width() as usize, region.height() as usize]
         {
+            // Read native rows directly so the inner loop can convert several pixels at once
+            let stride = self.width as usize;
+            if self.mixed.is_none() && self.source == [self.width, self.height] && stride > 0 && self.pixels.len() / 4 / stride == self.height as usize {
+                let input = self.pixels.as_chunks::<4>().0.chunks_exact(stride).skip(region.y0 as usize);
+                for (source, row) in input.zip(out.pixels.chunks_mut(columns)) {
+                    for (&pixel, destination) in source[region.x0 as usize..].iter().zip(row) {
+                        *destination = self.color(pixel);
+                    }
+                }
+                return;
+            }
+
             for (y, row) in out.pixels.chunks_mut(columns).enumerate() {
                 for (x, destination) in row.iter_mut().enumerate() {
                     let [r, g, b, a] = self.texel(region.x0 as u32 + x as u32, region.y0 as u32 + y as u32).map(|channel| channel as u8);
@@ -191,6 +207,21 @@ mod tests {
         assert_ne!(narrow.texel(2, 0), wide.texel(2, 0));
         assert_ne!(narrow.revision(), wide.revision());
         assert_eq!(source().revision(), source().resized([2, 1]).revision());
+    }
+
+    #[test]
+    fn native_tiles_preserve_premultiplied_colors_and_both_offsets() {
+        let pixels = [[0; 4], [0; 4], [0; 4], [5, 10, 15, 16], [0; 4], [20, 30, 40, 64]];
+        for black in [false, true] {
+            let backdrop = if black { Backdrop::Black } else { Backdrop::Clear };
+            let source = ImageSource::new([2, 3], pixels.as_flattened(), true, backdrop, Revision::new(1));
+            let mut tile = ColorImage::filled([1, 2], Color32::TRANSPARENT);
+
+            source.read(PixelRect::new(1, 1, 2, 3), 1, &mut tile);
+
+            let expected = [pixels[3], pixels[5]].map(|[r, g, b, a]| Color32::from_rgba_premultiplied(r, g, b, if black { u8::MAX } else { a }));
+            assert_eq!(tile.pixels, expected);
+        }
     }
 
     #[test]

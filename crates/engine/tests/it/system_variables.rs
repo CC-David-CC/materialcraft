@@ -315,6 +315,36 @@ fn nested_function_instances_use_the_processing_callers_variable_scope() {
 }
 
 #[test]
+fn graph_pixel_size_changes_the_filtered_image_and_round_trips_without_resizing() {
+    let mut package = materialcraft_engine::atomic_sample().unwrap();
+    let graph = &mut package.graphs[0];
+    graph.size = [6; 2];
+    graph.nodes.iter_mut().find(|node| node.def == "blur").unwrap().base.pixel_size_mode = ParameterInheritance::RelativeToParent;
+    let mut session = Session::new(package);
+    let filtered = |session: &mut Session| {
+        let id = session.graph().unwrap().nodes.iter().find(|node| node.def == "blur").unwrap().id;
+        let cooked = session.cook();
+        (cooked.nodes[&id].base.pixel_size, cooked.image(id, 0).unwrap().data().to_vec())
+    };
+    let parent_size = session.graph().unwrap().size_px();
+    let initial = filtered(&mut session);
+    let factor = [32.0, 0.5];
+    execute(&mut session, "graph.context", &json!({"pixelSize":factor,"pixelSizeMode":"relativeToParent"})).unwrap();
+
+    let altered = filtered(&mut session);
+    assert_eq!(altered.0, factor);
+    assert_ne!(altered.1, initial.1);
+    assert_eq!(session.graph().unwrap().size_px(), parent_size);
+
+    let bytes = write_sbs(&session.pkg).unwrap();
+    let mut reopened = Session::new(read_sbs(&bytes, "sampling.sbs", &|_| None).unwrap().pkg);
+    assert_eq!(reopened.graph().unwrap().pixel_size_mode, ParameterInheritance::RelativeToParent);
+    assert_eq!(filtered(&mut reopened), altered);
+    session.undo().unwrap();
+    assert_eq!(filtered(&mut session), initial);
+}
+
+#[test]
 fn environment_errors_are_atomic_and_graph_context_is_undoable() {
     let mut session = new_session();
     let original_environment = session.environment;
@@ -325,7 +355,14 @@ fn environment_errors_are_atomic_and_graph_context_is_undoable() {
         assert_eq!(session.environment, original_environment);
         assert_eq!(session.pkg, original_package);
     }
-    for parameters in [json!({"physicalSize": [1, 2]}), json!({"physicalSize": [-1, 2, 3]}), json!({"pixelRatio": 3}), json!({"tiling": [true]})] {
+    for parameters in [
+        json!({"physicalSize": [1, 2]}),
+        json!({"physicalSize": [-1, 2, 3]}),
+        json!({"pixelRatio": 3}),
+        json!({"pixelSize": [0.3, 1e100], "tiling": [true, false]}),
+        json!({"pixelSizeMode":"relativeToInput","pixelSize":[1,1]}),
+        json!({"tiling": [true]}),
+    ] {
         assert!(execute(&mut session, "graph.context", &parameters).is_err());
         assert_eq!(session.pkg, original_package);
     }

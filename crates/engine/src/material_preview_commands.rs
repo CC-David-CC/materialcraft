@@ -20,9 +20,27 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "View output in 3D view",
             [],
             None,
-            "{graph?: index or name, node?: selected node, port?: index or identifier, channel: baseColor|normal|roughness|metallic|height|ambientOcclusion|emissive|opacity|scattering|scatteringColor, reset?: bool}",
+            "{graph?: index or name, node?: selected node, port?: index or identifier, channel: baseColor|normal|roughness|metallic|height|ambientOcclusion|emissive|opacity|scattering|scatteringColor|specular|glossiness|specularLevel|specularWeight|specularEdgeColor|anisotropyLevel|anisotropyAngle|IOR|scatteringDistance|scatteringDistanceScale|transmissive|absorptionColor|absorptionDistance|coatOpacity|coatColor|coatRoughness|coatSpecularLevel|coatNormal|coatIOR|sheenOpacity|sheenColor|sheenRoughness|coatAnisotropy|specularColor|transmissionColor|diffuseRoughness|thinFilm|thinFilmThickness|thinFilmIOR|baseWeight|tangent|coatTangent|transmissionScatter|transmissionScatterAnisotropy|transmissionDispersionScale|transmissionDispersionAbbeNumber, reset?: bool}",
             has_graph,
             assign
+        ),
+        cmd!(
+            "view.3d.unassign",
+            "Remove a channel override",
+            [],
+            None,
+            "{channel: material usage} removes one explicit assignment and restores any automatic output",
+            always,
+            |session, params| {
+                let channel = params
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .and_then(MaterialChannel::from_id)
+                    .ok_or_else(|| bad("view.3d.unassign", "choose a supported material channel"))?;
+                session.material_preview.channels.remove(&channel).ok_or_else(|| bad("view.3d.unassign", "channel has no override"))?;
+                session.dirty = true;
+                Ok(json!(session.material_preview))
+            }
         ),
         cmd!("view.3d.clear", "Clear material assignments", [], None, "{} clears the material without resetting the scene or camera", always, |session, _| {
             session.material_preview = MaterialPreview::default();

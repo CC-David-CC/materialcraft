@@ -70,14 +70,14 @@ pub(crate) const GRAPH_DEFAULTS: &[GraphKey] = &[
 
 /// The modes of `graph.align`, as the graph toolbar offers them, with their icons.
 const ALIGN: &[(&str, &str, &str)] = &[
-    ("left", "Align left", "align_edge_left"),
-    ("hcenter", "Align center", "align_edge_hcenter"),
-    ("right", "Align right", "align_edge_right"),
-    ("top", "Align top", "align_edge_top"),
-    ("vcenter", "Align middle", "align_edge_vcenter"),
-    ("bottom", "Align bottom", "align_edge_bottom"),
-    ("hdistribute", "Distribute horizontally", "distribute_horizontal"),
-    ("vdistribute", "Distribute vertically", "distribute_vertical"),
+    ("left", "Align left", "mc-align-left"),
+    ("hcenter", "Align center", "mc-align-center"),
+    ("right", "Align right", "mc-align-right"),
+    ("top", "Align top", "mc-align-top"),
+    ("vcenter", "Align middle", "mc-align-middle"),
+    ("bottom", "Align bottom", "mc-align-bottom"),
+    ("hdistribute", "Distribute horizontally", "mc-distribute-horizontal"),
+    ("vdistribute", "Distribute vertically", "mc-distribute-vertical"),
 ];
 
 /// UI actions only menus show; graph-w8 routes them.
@@ -103,16 +103,20 @@ const EXPLORER_ONLY: &[(&str, &str)] = &[
     (menus::EXPLORER_EXPORT_OUTPUTS, "Export outputs..."),
     (menus::EXPLORER_EXPORT_MATERIAL, "Export material..."),
     (menus::EXPLORER_EXPORT_MATERIALX, "Export as MaterialX..."),
-    (menus::EXPLORER_UNAVAILABLE, "Not available yet"),
 ];
 
 /// Annotation commands the toolbar and menus run with the parameters of the moment, with their icons; the bare id
 /// answers every one.
 const ANNOTATIONS: &[(&str, &str, &str)] = &[
-    ("graph.frame.add", "Add frame around the selection", "rect_dashed"),
-    ("graph.comment.add", "Add comment", "note"),
-    ("graph.pin.add", "Add navigation pin", "map-pin"),
+    ("graph.frame.add", "Add frame around the selection", "mc-frame"),
+    ("graph.comment.add", "Add comment", "mc-comment"),
+    ("graph.pin.add", "Add navigation pin", "mc-pin"),
 ];
+
+/// An annotation command can be nested inside a function or pattern editor action.
+pub(crate) fn annotation_icon(id: &str) -> Option<craft_behavior::IconId> {
+    ANNOTATIONS.iter().find(|(command, ..)| *command == id).map(|(_, _, icon)| craft_behavior::IconId::new(icon))
+}
 
 /// The view keys: (scope, command id, label, chord).
 const VIEW_KEYS: &[(CommandScope, &str, &str, Option<&str>)] = &[
@@ -134,17 +138,20 @@ const VIEW_KEYS: &[(CommandScope, &str, &str, Option<&str>)] = &[
     (VIEW3D_SCOPE, "view3d.tool.light", "Light tool", None),
 ];
 
-/// The toolbar's commands and the icon each shows.
+/// The icons shared by command rows and toolbar buttons.
 const ICONS: &[(&str, &str)] = &[
-    ("ui.newGraph", "new_file"),
+    ("ui.newGraph", "mc-new"),
+    ("ui.newFunctionGraph", "mc-new-function"),
+    ("file.newPackage", "mc-new-package"),
+    ("file.saveAll", "mc-save"),
     // The catalogue's `open` is an external-link arrow; File > Open shows a folder.
-    ("file.open", "folder_open"),
-    ("file.save", "save"),
-    ("edit.undo", "undo"),
-    ("edit.redo", "redo"),
-    // No catalog meaning is an export glyph; the external-link box is the nearest.
-    ("ui.export", "open"),
-    ("ui.graph.snapToGrid", "grid_small"),
+    ("file.open", "mc-folder"),
+    ("file.save", "mc-save"),
+    ("edit.undo", "mc-undo"),
+    ("edit.redo", "mc-redo"),
+    // Export renders the current graph outputs.
+    ("ui.export", "mc-camera"),
+    ("ui.graph.snapToGrid", "mc-grid"),
 ];
 
 /// The scope a [`CommandScope`] names; its names are constants that [`Scope::new`] accepts.
@@ -163,9 +170,7 @@ fn def(command: CommandRef, label: &str, home: &Scope, chord: Option<&str>) -> C
 
 /// The kind of a menu bar row.
 fn kind(id: &str) -> CommandKind {
-    if matches!(id, "ui.maximizePanel" | "ui.view.graph" | "ui.graph.snapToGrid" | "ui.cook.suspend" | "ui.view.toolbar")
-        || crate::docking::view_panel(id).is_some()
-    {
+    if matches!(id, "ui.maximizePanel" | "ui.view.graph" | "ui.graph.snapToGrid" | "ui.cook.suspend") || crate::docking::view_panel(id).is_some() {
         CommandKind::Toggle
     } else {
         CommandKind::Command
@@ -173,19 +178,19 @@ fn kind(id: &str) -> CommandKind {
 }
 
 /// Each quick-add command registered for material, Function, and FX-Map editors.
-fn quick_nodes() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+fn quick_nodes() -> Vec<(&'static str, &'static str, &'static str)> {
     // Share definition ids with the toolbar
     let quick = crate::graph::toolbar::ATOMIC_QUICK.iter().flat_map(|group| group.iter().copied());
     let atomic = quick.chain(std::iter::once(crate::graph::toolbar::DOT)).map(|(def, icon): (&'static str, &'static str)| {
         let label: &'static str = materialcraft_engine::nodes::find(def).map_or(def, |definition| definition.label);
-        (def, label, Some(icon))
+        (def, label, icon)
     });
-    let function = crate::function::library::QUICK_COMMANDS.iter().map(|&(operation, icon)| {
+    let function = crate::function::library::QUICK_COMMANDS.iter().map(|&operation| {
         let label = materialcraft_engine::nodes::function::definition(operation).map_or(operation, |definition| definition.label);
-        (operation, label, icon)
+        (operation, label, crate::function::library::operation_icon(operation))
     });
     let pattern =
-        materialcraft_engine::core::PatternNodeKind::ALL.into_iter().map(|kind| (kind.native_id(), kind.label(), Some(crate::pattern::kind::icon_name(kind))));
+        materialcraft_engine::core::PatternNodeKind::ALL.into_iter().map(|kind| (kind.native_id(), kind.label(), crate::pattern::kind::icon_name(kind)));
     let mut seen = BTreeSet::new();
     atomic.chain(function).chain(pattern).filter(|(def, _, _)| seen.insert(*def)).collect()
 }
@@ -216,7 +221,7 @@ pub(crate) fn catalog(platform: Platform, entries: &[LibraryEntry], generation: 
         ("ui.explorer.openRow", "Open a graph", "Enter"),
         ("ui.explorer.renameRow", "Rename a graph or folder", "F2"),
         ("ui.explorer.removeRow", "Remove a graph or folder", "Delete"),
-        ("ui.explorer.close", "Close package", if platform == Platform::Mac { "Ctrl+W" } else { "Ctrl+F4" }),
+        ("ui.explorer.close", "Close graph tab or package", if platform == Platform::Mac { "Ctrl+W" } else { "Ctrl+F4" }),
         ("ui.explorer.reload", "Reload package", "Ctrl+R"),
     ] {
         defs.push(def(CommandRef::new(id), label, &explorer, Some(chord)));
@@ -229,10 +234,7 @@ pub(crate) fn catalog(platform: Platform, entries: &[LibraryEntry], generation: 
 
     for (node, label, icon) in quick_nodes() {
         let quick = def(CommandRef::with_params("ui.graph.quickAdd", json!({ "def": node })), label, &app, None);
-        defs.push(match icon {
-            Some(icon) => quick.with_icon(icon),
-            None => quick,
-        });
+        defs.push(quick.with_icon(icon));
     }
 
     for (id, label) in MENU_ONLY {
@@ -453,7 +455,6 @@ fn explorer_enabled(app: &MaterialCraftApp, now: &Now, target: &crate::explorer:
     let session = &app.session;
     let package = session.package(target.document()).ok();
     match id {
-        menus::EXPLORER_UNAVAILABLE => false,
         "explorer.paste" => package.is_some() && session.explorer_clipboard.is_some(),
         "file.reload" | menus::EXPLORER_SHOW_IN_FOLDER => {
             session.open_packages().into_iter().any(|(document, _, path, _)| document == target.document() && path.is_some())
@@ -476,7 +477,6 @@ fn checked(app: &MaterialCraftApp, id: &str) -> Option<bool> {
         "ui.view.graph" => Some(app.ui.dock.is_open(crate::docking::Panel::Graph)),
         "ui.graph.snapToGrid" => Some(app.ui.prefs.snap_to_grid),
         "ui.cook.suspend" => Some(app.cooker.suspended),
-        "ui.view.toolbar" => Some(app.ui.prefs.show_toolbar),
         id => crate::docking::view_panel(id).map(|panel| app.ui.dock.is_open(panel)),
     }
 }
@@ -646,7 +646,7 @@ pub(crate) fn menu_bar(app: &mut MaterialCraftApp, modality: Modality) {
         return;
     }
     app.menu_inputs = Some(MenuInputs { language, recent_paths: recent_paths.to_vec(), open_recent });
-    let rows: Vec<craft_menu::Row> = CATALOG.iter().map(crate::menu_item::Row::to_craft).collect();
+    let rows: Vec<craft_menu::Row> = menus::BAR.iter().map(crate::menu_item::Row::to_craft).collect();
     let tops: Vec<&str> = TOP.iter().map(|top| tr(top)).collect();
     let mut wanted = craft_menu::from_items(&tops, &rows);
     // The Exit row and its user binding both go through the framework's close request.

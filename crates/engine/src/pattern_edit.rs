@@ -32,6 +32,10 @@ pub enum PatternEdit {
     Root {
         id: u32,
     },
+    SelectImage {
+        id: u32,
+        index: u8,
+    },
     Value {
         id: u32,
         parameter: String,
@@ -94,6 +98,27 @@ impl PatternEdit {
 
                 graph.root = Some(*id);
             }
+            Self::SelectImage { id, index } => {
+                let node = graph.nodes.iter_mut().find(|node| node.id == *id).ok_or("missing FX-Map node")?;
+                if node.kind != PatternNodeKind::Quadrant || matches!(node.parameters.get("imageindex"), Some(Value::Function(_))) {
+                    return Err("select a quadrant with a literal image input".into());
+                }
+
+                // Zero means the embedded index on a packed type. Normalize the type when choosing slot zero explicitly
+                if *index == 0 && matches!(node.parameters.get("patterntype"), Some(Value::Function(_))) {
+                    return Err("A pattern type function can select its own image slot. Use a literal pattern type before selecting slot zero.".into());
+                }
+                if *index == 0
+                    && node
+                        .parameters
+                        .get("patterntype")
+                        .and_then(Value::as_i32)
+                        .is_some_and(|kind| kind != 1 && materialcraft_nodes::pattern::image_pattern(kind))
+                {
+                    node.parameters.insert("patterntype".into(), Value::Int(1));
+                }
+                node.parameters.insert("imageindex".into(), Value::Int(i32::from(*index)));
+            }
             Self::Value { id, parameter, value } => {
                 let node = graph.nodes.iter_mut().find(|node| node.id == *id).ok_or("missing FX-Map node")?;
                 let definition = materialcraft_nodes::pattern::definition(node.kind).ok_or("unknown FX-Map node")?;
@@ -102,6 +127,9 @@ impl PatternEdit {
                 }
 
                 if let Some(value) = value {
+                    if parameter == "imageindex" && !matches!(value, Value::Function(_) | Value::Int(0..=255)) {
+                        return Err("image index must be between 0 and 255".into());
+                    }
                     node.parameters.insert(parameter.clone(), value.clone());
                 } else {
                     node.parameters.remove(parameter);

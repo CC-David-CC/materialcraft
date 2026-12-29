@@ -46,9 +46,5 @@ winit = { version = "0.30.13", default-features = false }
 # Safe Win32 wrappers for the Nightly taskbar identity (no `unsafe` in this crate).
 winsafe = { version = "=0.0.29", default-features = false, features = ["user", "shell"] }
 
-# The macOS app menu whose Quit asks before unsaved work is lost.
-[target.'cfg(target_os = "macos")'.dependencies]
-craft-menu = { workspace = true }
-
 [build-dependencies]
 winresource = "0.1"

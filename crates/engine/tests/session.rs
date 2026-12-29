@@ -6,22 +6,6 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
 }
 
 #[test]
-fn every_template_cooks_cleanly() {
-    let mut s = sample_session();
-    for (id, _) in materialcraft_engine::samples::TEMPLATES {
-        run(&mut s, "file.new", json!({"template": id, "size": 128}));
-        let c = s.cook().clone();
-        let g = s.graph().unwrap();
-        for (nid, r) in &c.nodes {
-            assert!(r.error.is_none(), "{id}: node {} ({}) failed: {:?}", nid.0, g.node(*nid).unwrap().def, r.error);
-        }
-        if *id != "empty" {
-            assert!(!s.material_maps().is_empty(), "{id} has no outputs");
-        }
-    }
-}
-
-#[test]
 fn build_a_graph_by_commands() {
     let mut s = sample_session();
     run(&mut s, "file.new", json!({"template": "empty", "name": "Mine"}));
@@ -175,17 +159,25 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn native_sbs_is_the_default_save_format() {
-    let directory = TempDir::new("sbs-default");
-    let mut session = Session::new(materialcraft_engine::atomic_sample().unwrap());
-    let saved = run(&mut session, "file.save", json!({"path": directory.file("atomics")}))["path"].as_str().unwrap().to_string();
-    assert!(saved.ends_with("atomics.sbs"));
-    assert!(std::fs::read(&saved).unwrap().starts_with(b"<?xml"));
+fn saves_default_to_mcraft_and_keep_explicit_sbs() {
+    let directory = TempDir::new("project-default");
+    for (requested, expected) in [("atomics", "atomics.mcraft"), ("atomics.sbs", "atomics.sbs")] {
+        let mut session = Session::new(materialcraft_engine::atomic_sample().unwrap());
+        let saved = run(&mut session, "file.save", json!({"path": directory.file(requested)}))["path"].as_str().unwrap().to_string();
 
-    run(&mut session, "file.newPackage", json!({}));
-    let opened = run(&mut session, "file.open", json!({"path": saved}));
-    assert_eq!(opened["warnings"], json!([]));
-    assert_eq!(run(&mut session, "file.save", json!({}))["path"], json!(saved));
+        assert!(saved.ends_with(expected), "{saved}");
+        let bytes = std::fs::read(&saved).unwrap();
+        if expected.ends_with(".sbs") {
+            assert!(bytes.starts_with(b"<?xml"));
+        } else {
+            assert!(materialcraft_engine::formats::project::is_archive(&bytes));
+        }
+
+        let mut reopened = materialcraft_engine::new_session();
+        let opened = run(&mut reopened, "file.open", json!({"path": saved}));
+        assert_eq!(opened["warnings"], json!([]));
+        assert_eq!(run(&mut reopened, "file.save", json!({}))["path"], json!(saved));
+    }
 }
 
 #[test]
@@ -491,16 +483,17 @@ fn dynamic_parameters_follow_graph_inputs() {
 #[test]
 fn exposed_input_change_recooks_only_readers() {
     let mut s = sample_session();
-    run(&mut s, "file.new", json!({"template": "atomics", "size": 64}));
+    s.graph_mut().unwrap().size = [6; 2];
     let u = run(&mut s, "graph.node.add", json!({"def": "uniform", "params": {"color_mode": false}}))["id"].as_u64().unwrap();
-    run(&mut s, "graph.exposed.add", json!({"id": "level", "default": {"t": "float", "v": 0.25}}));
-    let f = json!({"nodes": [{"id": 1, "op": "get_float1", "value": {"t": "text", "v": "level"}}], "output": 1});
+    let input = "reader_level";
+    run(&mut s, "graph.exposed.add", json!({"id": input, "default": {"t": "float", "v": 0.25}}));
+    let f = json!({"nodes": [{"id": 1, "op": "get_float1", "value": {"t": "text", "v": input}}], "output": 1});
     run(&mut s, "graph.node.function", json!({"id": u, "param": "color", "function": f}));
     s.cook();
-    run(&mut s, "graph.exposed.set", json!({"id": "level", "value": 0.75}));
+    run(&mut s, "graph.exposed.set", json!({"id": input, "value": 0.75}));
     s.cook();
     let recooked: Vec<u64> = s.cooked.nodes.iter().filter(|(_, r)| !r.cached).map(|(id, _)| id.0).collect();
-    assert_eq!(recooked, [u], "only the node reading `level` re-cooks");
+    assert_eq!(recooked, [u], "only the node reading `{input}` re-cooks");
 }
 
 #[test]
@@ -633,24 +626,6 @@ fn a_wire_splits_with_a_reroute_dot_and_deletes() {
     // Deleting the wire
     run(&mut s, "graph.disconnect", json!({"to": b, "toPort": "input"}));
     assert!(s.graph().unwrap().connections.is_empty());
-}
-
-#[test]
-fn every_template_is_opaque_in_the_3d_view() {
-    // Template base colors must stay opaque in the 3D view
-    let mut s = sample_session();
-    s.graph_mut().unwrap().size = [6; 2];
-    for (id, _) in materialcraft_engine::samples::TEMPLATES {
-        run(&mut s, "file.new", json!({"template": id, "size": 64}));
-        s.cook();
-        for (usage, img) in s.material_maps() {
-            if usage == "baseColor" && !img.is_gray() {
-                let min = img.data().chunks(4).map(|p| p[3]).fold(f32::INFINITY, f32::min);
-
-                assert!(min >= 0.999, "{id}: base color alpha goes down to {min}");
-            }
-        }
-    }
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub(super) const FILTERS: &[FilterMap] = &[
             ("alphablending", "alpha"),
             ("colorblending", "color_blending"),
             ("maskrectangle", "crop"),
+            ("mccropshape", "crop_shape"),
         ],
     },
     FilterMap { sbs: "blur", def: "blur", inputs: &[("input1", "input")], params: &[("intensity", "intensity")] },
@@ -56,7 +57,7 @@ pub(super) const FILTERS: &[FilterMap] = &[
         sbs: "gradient",
         def: "gradient_map",
         inputs: &[("input1", "input")],
-        params: &[("colorswitch", "color_mode"), ("interpmode", "interpolation"), ("addressingrepeat", "repeat")],
+        params: &[("colorswitch", "color_mode"), ("interpmode", "interpolation"), ("mcsmoothness", "smoothness"), ("addressingrepeat", "repeat")],
     },
     FilterMap {
         sbs: "grayscaleconversion",

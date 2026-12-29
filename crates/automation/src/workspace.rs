@@ -104,8 +104,20 @@ impl AuthorizedWorkspace {
     }
 
     /// Engine identities are absolute. Actual dependency reads still go through the directory capability.
-    pub(crate) fn document_path(&self, path: &str) -> Result<PathBuf, AutomationError> {
-        Ok(self.read_path.as_ref().ok_or_else(|| denied("read"))?.join(relative_path(path)?))
+    pub fn document_path(&self, path: &str) -> Result<PathBuf, AutomationError> {
+        let root = self.read.as_ref().ok_or_else(|| denied("read"))?;
+        let resolved = root.canonicalize(relative_path(path)?).map_err(|error| file_error("resolve document", path, error))?;
+        Ok(self.read_path.as_ref().ok_or_else(|| denied("read"))?.join(resolved))
+    }
+
+    /// Recover a relative save name from an engine file identity. The configured root may have a
+    /// different spelling, for example a short Windows name. The writer still checks the destination.
+    pub fn relative_save_name(&self, document: &Path) -> Option<String> {
+        let relative = document.strip_prefix(self.write_path.as_deref()?).ok()?;
+        let parts = relative.components().map(|part| part.as_os_str().to_str()).collect::<Option<Vec<_>>>()?;
+        let name = parts.join("/");
+        relative_path(&name).ok()?;
+        Some(name)
     }
 
     /// Resolve a save once and keep its destination capability through serialization and writes.

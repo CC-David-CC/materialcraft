@@ -55,6 +55,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::resource_commands::specs());
         v.extend(crate::package_commands::specs());
         v.extend(crate::package_file_commands::specs());
+        v.extend(crate::package_property_commands::specs());
         v.extend(crate::folder_commands::specs());
         v.extend(crate::folder_property_commands::specs());
         v.extend(crate::explorer_clipboard_commands::specs());
@@ -92,6 +93,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::node_graph_commands::specs());
         v.extend(crate::pattern_graph_commands::specs());
         v.extend(crate::connection_commands::specs());
+        v.extend(crate::image_input_commands::specs());
         v.extend(crate::value_input_commands::specs());
         v.extend(crate::view_cmds::specs());
         v.extend(crate::display_cmds::specs());

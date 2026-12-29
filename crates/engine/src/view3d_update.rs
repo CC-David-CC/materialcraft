@@ -272,6 +272,7 @@ pub(crate) fn updated(session: &Session, parameters: &J) -> Result<View3d> {
         ("physicalSize", &mut view.physical_size),
         ("shadows", &mut view.shadows),
         ("groundPlane", &mut view.ground_plane),
+        ("groundLocalLights", &mut view.ground_local_lights),
         ("pathTracer", &mut view.path_tracer),
         ("groundReflections", &mut view.ground_reflections),
         ("sss", &mut view.sss),
@@ -282,7 +283,18 @@ pub(crate) fn updated(session: &Session, parameters: &J) -> Result<View3d> {
 
     view.projection = choice(parameters, "projection", Projection::from_id)?.unwrap_or(view.projection);
     view.background = choice(parameters, "background", Background::from_id)?.unwrap_or(view.background);
-    view.shader = choice(parameters, "shader", Shader::from_id)?.unwrap_or(view.shader);
+    if let Some(shader) = choice(parameters, "shader", Shader::from_id)? {
+        view.shader = shader;
+        if index == 0 {
+            view.follow_graph_model = false;
+        }
+    }
+    if let Some(given) = parameters.get("followGraphModel") {
+        if index != 0 {
+            return Err(rejected("Only the default material follows the graph model"));
+        }
+        view.follow_graph_model = given.as_bool().ok_or_else(|| rejected("followGraphModel must be a boolean"))?;
+    }
     view.technique = choice(parameters, "technique", HeightTechnique::from_id)?.unwrap_or(view.technique);
     view.mesh_info = choice(parameters, "meshInfo", MeshInfo::from_id)?.unwrap_or(view.mesh_info);
     view.diagnostic_mode = choice(parameters, "diagnosticMode", DiagnosticMode::from_id)?.unwrap_or(view.diagnostic_mode);
@@ -306,9 +318,9 @@ pub(crate) fn updated(session: &Session, parameters: &J) -> Result<View3d> {
             continue;
         }
 
-        // Only what differs from the default is kept
+        // An explicit default (including zero luminance) can override a graph value.
         let value = material_value(parameter, given)?;
-        if value == parameter.kind.default() {
+        if value == parameter.kind.default() && parameter.graph_scalar_usages().is_empty() {
             view.material.remove(id);
         } else {
             view.material.insert(id.clone(), value);

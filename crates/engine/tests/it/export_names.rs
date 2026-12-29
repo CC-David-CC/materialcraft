@@ -38,6 +38,50 @@ fn automatic_png_depth_uses_each_outputs_resolved_format_and_respects_an_overrid
 }
 
 #[test]
+fn dds_invalid_output_choices_fail_before_editing_or_writing() {
+    use materialcraft_engine::core::Value;
+    let (mut session, ids) = session();
+    for (name, value) in [("export_format", 14), ("mipmaps", 16)] {
+        let before = session.pkg.clone();
+        let add = json!({"def":"output", "params":{(name):value}});
+        let edit = json!({"id":ids[0], "param":name, "value":value});
+        for (command, params) in [("graph.node.add", add), ("graph.node.param", edit)] {
+            let error = execute(&mut session, command, &params).unwrap_err().to_string();
+            assert!(error.contains(name) && error.contains(&value.to_string()), "{error}");
+            assert_eq!(session.pkg, before);
+        }
+
+        // Direct model edits can bypass command validation
+        let node = NodeId(ids[0]);
+        session.graph_mut().unwrap().node_mut(node).unwrap().params.insert(name.into(), Value::Enum(value));
+        let request = ExportRequest::from_params(&session, &json!({"format":"dds"})).unwrap();
+        assert!(export_outputs(&session, &request).is_err());
+        session.graph_mut().unwrap().node_mut(node).unwrap().params.remove(name);
+    }
+}
+
+#[test]
+fn dds_default_preserves_half_float_radiance_and_skips_unwired_outputs() {
+    let (mut session, outputs) = session();
+    session.graph_mut().unwrap().connections.retain(|wire| wire.to != NodeId(outputs[1]));
+    let source = session.graph().unwrap().input_of(NodeId(outputs[0]), "input").unwrap().from;
+    execute(&mut session, "graph.node.base", &json!({"id":source, "format":"f16"})).unwrap();
+    execute(&mut session, "graph.node.param", &json!({"id":source, "param":"color", "value":[2.0,0.25,0.125,1.0]})).unwrap();
+    let mut request = ExportRequest::from_params(&session, &json!({"format":"dds"})).unwrap();
+
+    let files = export_outputs(&session, &request).unwrap();
+
+    assert_eq!(files.len(), 1);
+    let decoded = formats::decode(&files[0].bytes, true).unwrap();
+    assert_eq!(decoded.data()[0], 2.0);
+    request.depth = Some(formats::Depth::F32);
+    let full = export_outputs(&session, &request).unwrap();
+    assert!(files[0].bytes.len() < full[0].bytes.len());
+    session.graph_mut().unwrap().connections.clear();
+    assert!(export_outputs(&session, &request).is_err());
+}
+
+#[test]
 fn export_rejects_duplicate_final_names_from_patterns_identifiers_and_sanitization() {
     for (identifiers, pattern) in [
         (["first", "second"], "same"),

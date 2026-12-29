@@ -3,7 +3,7 @@
 
 use crate::view3d::property_colors::{self, Channels};
 use craft_behavior::value::EditEvents;
-use craft_ui::choice::{Checkbox, Segmented};
+use craft_ui::choice::{Segmented, SegmentedLook};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::form::{FieldDecimals, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Stack;
@@ -17,6 +17,70 @@ use std::ops::RangeInclusive;
 /// The captions of a vector's components, in index order.
 const AXES: [&str; 4] = ["X", "Y", "Z", "W"];
 
+/// Craft lays out segments with the height of an input. Button groups share the push button height.
+pub(crate) fn install_button_choices(looks: &mut craft_ui::contract::Looks) {
+    fn install<T: craft_behavior::Value>(looks: &mut craft_ui::contract::Looks) {
+        use craft_ui::{contract::Component as _, style::UiTokens};
+        looks.style::<Segmented<'_, T>>(|cx, key| {
+            if !crate::appearance::is_graphite_style(cx) {
+                return Segmented::style(cx, key);
+            }
+
+            let mut tokens = cx.tokens.tokens().as_ref().clone();
+            tokens.size.control.sm = tokens.size.button;
+            tokens.size.control.md = tokens.size.button;
+            let tokens = UiTokens::new(tokens.into(), cx.mode(), cx.contrast(), cx.density());
+            let mut sized = *cx;
+            sized.tokens = &tokens;
+            Segmented::style(&sized, key)
+        });
+    }
+    install::<bool>(looks);
+    install::<i32>(looks);
+    install::<super::graph::InputTab>(looks);
+}
+
+/// Give every choice a button face while keeping one keyboard stop for the group.
+pub(super) fn button_choices<'a, T: craft_behavior::Value>(
+    ui: &mut Ui,
+    label: impl Into<Label>,
+    mut value: Bind<'a, T>,
+    entries: &'a [Entry<T>],
+) -> EditEvents<T> {
+    let label = label.into();
+    let mut show = |ui: &mut Ui| Segmented::new(label.clone(), value.reborrowed(), entries).look(SegmentedLook::Buttons).sizing(Sizing::FillWidth).show(ui);
+    let env = craft_ui::runtime::env::Env::of(ui);
+    if !crate::appearance::is_graphite(&env) {
+        return show(ui).events;
+    }
+    // Animated faces gate the held shade themselves and still need it during release.
+    // Static faces keep the pointer gate so a quick click never shows the held shade.
+    let pressed = crate::appearance::motion::enabled(&env) || crate::toolbar::ButtonHeld::visible(&env);
+    let theme = super::section::themes(ui).map(|themes| if pressed { themes.choices_pressed } else { themes.choices }).unwrap_or_default();
+    Stack::new()
+        .fill_width()
+        .theme(theme)
+        .show(ui, |ui, _| {
+            // Keep a continuous plate across the gaps, with one native keyboard stop for the row.
+            let plate = ui.painter().add(egui::Shape::Noop);
+            let shown = show(ui);
+
+            // The faces and radio states come from the selection before this pass's edit.
+            // Let the caller apply the edit, then show the updated selection in the same frame.
+            if shown.events.landed().is_some() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "Properties choice changed");
+            }
+            if shown.response.rect.height() <= env.tokens.size.button {
+                let radius = craft_ui::style::UiTokens::corner(env.tokens.shape.radius.button);
+                let fill = craft_ui::style::rgba_color(env.tokens.color.surface.control);
+                ui.painter().set(plate, egui::Shape::rect_filled(shown.response.rect, radius, fill));
+            }
+            shown.events
+        })
+        .inner
+        .unwrap_or_default()
+}
+
 /// One control per exposed input value under its caption, italic with a trailing " *" while `unsaved`, with `actions`
 /// at the caption line's end; its edits, as whole values, go to `send` once when there are any. The description is the
 /// tooltip of the whole editor.
@@ -29,7 +93,7 @@ pub(super) fn input_editor(
     actions: super::parameter::Actions<'_>,
     send: impl FnOnce(&mut crate::MaterialCraftApp, &EditEvents<Value>),
 ) {
-    let label = Label::from(if exposed.label.is_empty() { exposed.id.clone() } else { exposed.label.clone() });
+    let label = Label::from(materialcraft_engine::core::exposed_label(exposed).to_owned());
     let stack = Stack::new().id_salt(exposed.id.as_str()).fill_width();
     let stack = if exposed.description.is_empty() { stack } else { stack.tooltip(exposed.description.clone()) };
     let events = stack
@@ -38,7 +102,7 @@ pub(super) fn input_editor(
             if let Value::Bool(value) = current
                 && exposed.widget.as_ref().is_none_or(|w| w.name != "enumbuttons")
             {
-                let line = super::caption::line(ui, |ui| Checkbox::new(Bind::given(*value)).label(label.clone()).show(ui).events, &mut *actions);
+                let line = super::caption::line(ui, |ui| super::caption::checkbox_control(ui, label.clone(), *value, true), &mut *actions);
                 return line.unwrap_or_default().map(Value::Bool);
             }
 
@@ -76,7 +140,7 @@ pub(super) fn input_control(
                 widget.options.iter().find(|(k, _)| k == key).map(|(_, s)| s.clone()).unwrap_or_else(|| crate::i18n::tr(fallback).to_owned())
             };
             let entries = [Entry::new(false, text("label0", "False")), Entry::new(true, text("label1", "True"))];
-            return Segmented::new(label.clone(), Bind::given(*on), &entries).sizing(Sizing::FillWidth).show(ui).events.map(Value::Bool);
+            return button_choices(ui, label.clone(), Bind::given(*on), &entries).map(Value::Bool);
         }
 
         if let Value::Int(n) = current {
@@ -84,7 +148,7 @@ pub(super) fn input_control(
             if !exposed.option_values.contains(n) {
                 entries.push(Entry::new(*n, n.to_string()));
             }
-            return Segmented::new(label.clone(), Bind::given(*n), &entries).sizing(Sizing::FillWidth).show(ui).events.map(Value::Int);
+            return button_choices(ui, label.clone(), Bind::given(*n), &entries).map(Value::Int);
         }
     }
     if let Value::Float(v) = current {
@@ -124,31 +188,32 @@ pub(super) fn input_control(
         if !listed {
             entries.push(Entry::new(*selected, selected.to_string()));
         }
-        return Select::new(label.clone(), Bind::given(*selected), &entries).sizing(Sizing::FillWidth).show(ui).events.map(Value::Int);
+        return super::picker(ui, || Select::new(label.clone(), Bind::given(*selected), &entries)).map(Value::Int);
     }
 
     match current {
-        Value::Float(value) => slider(ui, exposed, label.as_str(), f64::from(*value), false, wire_default)
-            .layout(SliderFieldLayout::Inline)
-            .show(ui)
-            .edit
-            .events
-            .map(|shown| Value::Float(shown as f32)),
-        Value::Int(value) => slider(ui, exposed, label.as_str(), f64::from(*value), true, false)
-            .layout(SliderFieldLayout::Inline)
-            .show(ui)
-            .edit
-            .events
-            .map(|shown| Value::Int(shown.round() as i32)),
-        Value::Bool(value) => Checkbox::new(Bind::given(*value)).label(label.clone()).show(ui).events.map(Value::Bool),
-        Value::Text(text) => TextField::new(label.clone(), Bind::given(text.clone())).sizing(Sizing::FillWidth).show(ui).events.map(Value::Text),
+        Value::Float(value) => {
+            let field = slider(ui, exposed, label.as_str(), f64::from(*value), false, wire_default).layout(SliderFieldLayout::Inline);
+            super::slider_events(ui, |ui| field.show(ui)).map(|shown| Value::Float(shown as f32))
+        }
+        Value::Int(value) => {
+            let field = slider(ui, exposed, label.as_str(), f64::from(*value), true, false).layout(SliderFieldLayout::Inline);
+            super::slider_events(ui, |ui| field.show(ui)).map(|shown| Value::Int(shown.round() as i32))
+        }
+        Value::Bool(value) => super::caption::checkbox_control(ui, label.clone(), *value, true).map(Value::Bool),
+        Value::Text(text) => {
+            let field = TextField::new(label.clone(), Bind::given(text.clone())).sizing(Sizing::FillWidth);
+            let multiline = exposed.widget.as_ref().is_some_and(|widget| widget.options.iter().any(|(name, value)| name == "multiline" && value == "1"));
+            let field = if multiline { field.lines(4) } else { field };
+            field.show(ui).events.map(Value::Text)
+        }
         Value::Enum(selected) => {
             // The options are the input author's words, shown as they are
             let mut entries: Vec<Entry<u32>> = exposed.options.iter().enumerate().map(|(index, option)| Entry::new(index as u32, option.clone())).collect();
             if *selected as usize >= entries.len() {
                 entries.push(Entry::new(*selected, selected.to_string()));
             }
-            Select::new(label.clone(), Bind::given(*selected), &entries).sizing(Sizing::FillWidth).show(ui).events.map(Value::Enum)
+            super::picker(ui, || Select::new(label.clone(), Bind::given(*selected), &entries)).map(Value::Enum)
         }
         Value::Color(color) => property_colors::graph_input(app, ui, &exposed.id, label.as_str(), *color, Channels::Rgba).map(Value::Color),
         other => numeric_fields(ui, exposed, other, label, wire_default),
@@ -246,7 +311,8 @@ fn numeric_fields(ui: &mut Ui, exposed: &ExposedParameter, value: &Value, label:
 /// spans the row as every other slider of the panel does, named by its axis.
 fn number_field(ui: &mut Ui, exposed: &ExposedParameter, name: &str, number: f64, integer: bool, wire_default: bool) -> EditEvents<f64> {
     if exposed.editor() == ParameterEditor::Slider {
-        return slider(ui, exposed, name, number, integer, wire_default && !integer).layout(SliderFieldLayout::Inline).show(ui).edit.events;
+        let field = slider(ui, exposed, name, number, integer, wire_default && !integer).layout(SliderFieldLayout::Inline);
+        return super::slider_events(ui, |ui| field.show(ui));
     }
 
     let (track, _) = ranges(exposed);
@@ -266,7 +332,7 @@ fn number_field(ui: &mut Ui, exposed: &ExposedParameter, name: &str, number: f64
     } else {
         field
     };
-    field.show(ui).edit.events.map(|typed| typed.unwrap_or(number))
+    super::number_events(field.show(ui), ui).map(|typed| typed.unwrap_or(number))
 }
 
 /// Pins number formatting to `en-US` for `build_ui_state` harnesses, which keep this input across passes.

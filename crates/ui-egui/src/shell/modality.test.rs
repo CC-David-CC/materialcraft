@@ -25,7 +25,7 @@ fn prompt(app: &mut MaterialCraftApp) {
 
 /// A native file dialog asked for and waiting.
 fn file_dialog(app: &mut MaterialCraftApp) {
-    crate::native_dialogs::ask(app, crate::windows::package_dialog(true, false), crate::native_dialogs::Then::OpenPackage);
+    crate::native_dialogs::ask(app, crate::windows::package_dialog(true), crate::native_dialogs::Then::OpenPackage);
 }
 
 /// A modal alert open on the main window's dialog host of `ctx`.

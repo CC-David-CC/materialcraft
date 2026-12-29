@@ -12,6 +12,30 @@ fn template_frame(ctx: &egui::Context, draw: impl FnMut(&mut egui::Ui)) {
 }
 
 #[test]
+fn bundled_cards_are_ready_during_foreground_cooks() {
+    let context = egui::Context::default();
+    let mut thumbs = Thumbs::default();
+    let _ = thumbs.frame(&context, true);
+    let request = ThumbRequest::exact(70.0, 1.0);
+    let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(70.0));
+    let source = thumbs.template_source();
+    template_frame(&context, |ui| {
+        for card in crate::template_card::cards() {
+            let key = ThumbKey::Template(card.id.to_owned());
+            assert!(
+                matches!(thumbs.bundled_templates(ui.ctx()).state(ui.ctx(), &source, &key, &request, Priority::VISIBLE), TextureState::Ready(_)),
+                "{} missing on Home",
+                card.id
+            );
+            assert!(thumbs.paint_template(ui, picture, card.id), "{} deferred its first paint", card.id);
+        }
+    });
+    assert!(source.studio.get().is_none(), "using the bundled cards must not cook a graph");
+    thumbs.configure_cache(&context, Default::default(), 1);
+    assert_eq!(thumbs.bundled_templates(&context).cache().statistics(&context).entries, 0);
+}
+
+#[test]
 fn clearing_previews_discards_finished_and_queued_template_pictures() {
     let context = egui::Context::default();
     let jobs = Arc::new(craft_host::ManualJobs::new());
@@ -90,11 +114,11 @@ fn suspended_graph_edits_do_not_hold_template_previews() {
 fn unchanged_template_skips_the_cook_after_reopening_and_changed_graph_renders_again() {
     let dir = tempfile::tempdir().unwrap();
     let open = || Some(PreviewDiskCache::open(dir.path().to_owned(), PreviewCacheSettings::new(Default::default())));
-    let template = || materialcraft_engine::samples::template("atomics", "t", TEMPLATE_COOK_LOG2_SIDE).unwrap();
+    let template = || materialcraft_engine::samples::template_package("atomics", "t", TEMPLATE_COOK_LOG2_SIDE).unwrap();
     let source = TemplatePreview::default();
     let cancel = Cancel::new();
 
-    let first = template_pixels(open(), template(), 8, &cancel, |graph| source.render_template(graph, 8, &cancel)).unwrap();
+    let first = template_pixels(open(), template(), 8, &cancel, |package| source.render_template(package, 8, &cancel)).unwrap();
 
     let warm = template_pixels(open(), template(), 8, &cancel, |_| panic!("unexpected warm render")).unwrap();
     assert_eq!(warm, first);
@@ -108,12 +132,16 @@ fn unchanged_template_skips_the_cook_after_reopening_and_changed_graph_renders_a
     assert_eq!(standalone, ColorImage::from_rgba_unmultiplied([8, 8], &warm));
 
     let mut changed = template();
-    changed.seed += 1;
+    changed.graphs[0].seed += 1;
     let replacement: Vec<u8> = first.iter().map(|byte| !byte).collect();
 
     let updated = template_pixels(open(), changed, 8, &cancel, |_| Some(replacement.clone())).unwrap();
 
     assert_eq!(updated, replacement);
+    let mut changed_helper = template();
+    Arc::make_mut(changed_helper.dependencies.values_mut().next().unwrap()).graphs[0].seed += 1;
+    let updated = template_pixels(open(), changed_helper, 8, &cancel, |_| Some(replacement.clone())).unwrap();
+    assert_eq!(updated, replacement, "a helper edit invalidates the preview even if the root did not change");
     assert_eq!(template_pixels(open(), template(), 8, &cancel, |_| panic!("unchanged entry lost")), Some(first));
 }
 
@@ -123,17 +151,17 @@ fn studio_thumbnail_ignores_entries_cached_before_the_lighting_update() {
 
     let dir = tempfile::tempdir().unwrap();
     let open = || PreviewDiskCache::open(dir.path().to_owned(), PreviewCacheSettings::new(Default::default()));
-    let graph = materialcraft_engine::samples::template("atomics", "t", TEMPLATE_COOK_LOG2_SIDE).unwrap();
+    let package = materialcraft_engine::samples::template_package("atomics", "t", TEMPLATE_COOK_LOG2_SIDE).unwrap();
     let cancel = Cancel::new();
     let side = 8;
     let old_pixels = vec![127; (side * side * 4) as usize];
     let current_pixels = vec![64; old_pixels.len()];
     let mut old_key = Sha256::new();
     old_key.update(b"materialcraft-template-studio-sphere-v1");
-    materialcraft_engine::eval::write_graph_cook_content(&graph, &mut old_key).unwrap();
+    materialcraft_engine::eval::write_graph_cook_content(&package.graphs[0], &mut old_key).unwrap();
     open().get_or_render(old_key.finalize().into(), side, &cancel, || Some(old_pixels.clone())).unwrap();
 
-    let result = template_pixels(Some(open()), graph, side, &cancel, |_| Some(current_pixels.clone()));
+    let result = template_pixels(Some(open()), package, side, &cancel, |_| Some(current_pixels.clone()));
 
     assert_eq!(result, Some(current_pixels));
 }

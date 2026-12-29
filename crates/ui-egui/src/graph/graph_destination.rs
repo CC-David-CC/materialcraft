@@ -1,11 +1,12 @@
 use crate::{MaterialCraftApp, function::FunctionTarget, i18n::tr};
-use materialcraft_engine::core::{Graph, NodeId, Package, Value};
+use materialcraft_engine::core::{BaseParameter, Graph, NodeId, Package, Value};
 use serde_json::json;
 
 /// One editor reachable from a graph header segment.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum GraphDestination {
     Root,
+    GraphBase(BaseParameter),
     Function { owner: NodeId, target: FunctionTarget },
     Pattern(NodeId),
     Reference(NodeId),
@@ -14,10 +15,10 @@ pub(super) enum GraphDestination {
 impl GraphDestination {
     pub(super) fn icon(&self, graph: &Graph) -> &'static str {
         match self {
-            Self::Pattern(_) => "squares-four-fill",
-            Self::Function { .. } => "function",
-            _ if graph.function.is_some() => "function",
-            _ => "tree-structure",
+            Self::Pattern(_) => "mc-node-fx-map",
+            Self::GraphBase(_) | Self::Function { .. } => "mc-function",
+            _ if graph.function.is_some() => "mc-function-graph",
+            _ => "mc-graph",
         }
     }
 
@@ -36,6 +37,7 @@ impl GraphDestination {
     pub(super) fn label(&self, package: &Package, graph: &Graph) -> String {
         match self {
             Self::Root => graph.display_name().to_owned(),
+            Self::GraphBase(parameter) => tr(parameter.label()).to_owned(),
             Self::Pattern(owner) | Self::Reference(owner) => graph.node(*owner).map_or_else(|_| owner.0.to_string(), super::node_label),
             Self::Function { owner, target } => {
                 let Ok(node) = graph.node(*owner) else { return target.parameter().to_owned() };
@@ -66,6 +68,7 @@ impl GraphDestination {
     fn function<'a>(&self, graph: &'a Graph) -> Option<&'a materialcraft_engine::core::FunctionGraph> {
         match self {
             Self::Root => graph.function.as_ref(),
+            Self::GraphBase(parameter) => materialcraft_engine::FunctionGraphTarget::GraphBase { parameter: *parameter }.in_graph(graph).ok(),
             Self::Function { owner, target } => target.command_target(Some(*owner)).and_then(|target| target.in_graph(graph).ok()),
             _ => None,
         }
@@ -76,7 +79,7 @@ impl GraphDestination {
             Self::Pattern(id) => {
                 graph.node(*id).is_ok_and(|node| node.def == "fx_map" && node.params.get("pattern").is_none_or(|value| matches!(value, Value::PatternGraph(_))))
             }
-            Self::Function { .. } => self.function(graph).is_some(),
+            Self::GraphBase(_) | Self::Function { .. } => self.function(graph).is_some(),
             Self::Root => true,
             Self::Reference(_) => false,
         }
@@ -86,10 +89,12 @@ impl GraphDestination {
         use crate::properties::OwnerProperties;
         match self {
             Self::Root => None,
+            Self::GraphBase(parameter) => Some(OwnerProperties::GraphBase(*parameter)),
             Self::Function { owner, target: FunctionTarget::Pattern { node, .. } } => Some(OwnerProperties::Pattern { owner: *owner, node: *node }),
             Self::Reference(id) if parent.function(graph).is_some() => {
                 let target = match parent {
                     Self::Root => materialcraft_engine::FunctionGraphTarget::Graph,
+                    Self::GraphBase(parameter) => materialcraft_engine::FunctionGraphTarget::GraphBase { parameter: *parameter },
                     Self::Function { owner, target } => target.command_target(Some(*owner))?,
                     _ => return None,
                 };
@@ -103,6 +108,7 @@ impl GraphDestination {
     pub(super) fn owner_type<'a>(&self, parent: &Self, graph: &'a Graph) -> Option<super::NodeType<'a>> {
         use crate::properties::OwnerProperties;
         match self.owner(parent, graph)? {
+            OwnerProperties::GraphBase(_) => None,
             OwnerProperties::Material(id) => Some(super::NodeType::Material(&graph.node(id).ok()?.def)),
             OwnerProperties::Pattern { owner, node } => {
                 let Value::PatternGraph(pattern) = graph.node(owner).ok()?.params.get("pattern")? else { return None };
@@ -118,6 +124,7 @@ impl GraphDestination {
     pub(super) fn open(&self, app: &mut MaterialCraftApp, ctx: &egui::Context) {
         match self {
             Self::Root => {}
+            Self::GraphBase(parameter) => super::subgraph_navigation::open_graph_base(app, materialcraft_engine::GraphTarget::active(&app.session), *parameter),
             Self::Pattern(owner) => {
                 app.run("graph.select", json!({"ids":[owner]}));
                 super::actions::invoke(app, ctx, "graph.node.edit", &json!({}));

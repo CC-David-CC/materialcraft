@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/core",
     "crates/geom",
     "crates/nodes",
     "crates/eval",
@@ -17,6 +18,7 @@ members = [
 exclude = ["vendor"]
 # The web app only builds for wasm32 (trunk); everything else is the default.
 default-members = [
+    "crates/core",
     "crates/geom",
     "crates/nodes",
     "crates/eval",
@@ -36,8 +38,6 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# Standard Base64 output; strict SBS decoding remains app-local
-craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "3042ad57885215dfc11953de97a355b6fe771598", version = "0.1.0" }
 # Read 3D meshes through craft-mesh; keep mesh processing app-local
 craft-mesh = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "3042ad57885215dfc11953de97a355b6fe771598", default-features = false, features = ["obj", "gltf"] }
 # Shared XML escaping and bounded XML parsing; SBS model and serialization policy stay app-local
@@ -52,9 +52,10 @@ craft-svg = { version = "0.1.0", git = "https://github.com/storytold/craft-libs"
 craft-image-codecs = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "3042ad57885215dfc11953de97a355b6fe771598" }
 # Layered PSD writing for the graph toolbar's layered PSD export
 craft-psd = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "3042ad57885215dfc11953de97a355b6fe771598" }
-# The document model: packages, graphs, nodes and typed parameters. The code imports it as `materialcraft_core`
-materialcraft-core = { package = "craft-material-document", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "3042ad57885215dfc11953de97a355b6fe771598" }
+# Shared document types used by the app-specific model in crates/core
+craft-material-document = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "3042ad57885215dfc11953de97a355b6fe771598" }
 # internal
+materialcraft-core = { path = "crates/core" }
 materialcraft-geom = { path = "crates/geom" }
 materialcraft-nodes = { path = "crates/nodes" }
 materialcraft-eval = { path = "crates/eval" }

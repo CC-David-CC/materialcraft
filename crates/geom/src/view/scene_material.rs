@@ -14,7 +14,7 @@ pub struct SceneMaterial {
     /// material paints the rest
     pub parts: Vec<String>,
     pub shader: Shader,
-    /// Parameters that differ from their defaults, by id
+    /// Material overrides by id, including explicit defaults for graph values.
     pub material: BTreeMap<String, MaterialValue>,
     /// Ids of parameters switched off
     pub disabled: BTreeSet<String>,
