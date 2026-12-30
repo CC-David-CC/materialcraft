@@ -43,6 +43,7 @@ const SHARD_4_PACKAGES: &[&str] = &["materialcraft-render", "materialcraft-nodes
 
 /// Shard 5: the remaining members other than the ui crate, with the CLI, web app and xtask.
 const SHARD_5_PACKAGES: &[&str] = &[
+    "materialcraft-core",
     "materialcraft-geom",
     "materialcraft-eval",
     "materialcraft-formats",
