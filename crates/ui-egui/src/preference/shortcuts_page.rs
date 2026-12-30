@@ -156,6 +156,7 @@ fn application_action(def: &CommandDef) -> bool {
     }
 
     !def.defaults.is_empty()
+        || id == "view2d.sampler"
         || id.starts_with("view2d.channel.")
         || id.starts_with("view3d.tool.")
         || matches!(id, "window.quit" | "edit.pasteWithoutLinks" | "edit.selectNone" | "graph.selectUpstream" | "graph.selectDownstream")
@@ -628,4 +629,24 @@ pub(super) fn checked_overrides(draft: &super::preferences_state::Draft, committ
     }
 
     Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_keymap::{Keymap, Scopes};
+
+    #[test]
+    fn application_shortcuts_can_bind_the_color_sampler() {
+        let platform = Platform::current();
+        let catalog = crate::commands::catalog(platform, &[], 0);
+        let mut keymap = Keymap::new(catalog.defs().to_vec(), Scopes::new(), platform);
+        let sampler = CommandRef::new("view2d.sampler");
+        let binding = Binding::parse("Ctrl+Shift+K").unwrap();
+
+        assert!(keymap.bindable(&sampler).is_some_and(application_action));
+        keymap.assign(&sampler, binding.clone(), Policy::Refuse).unwrap();
+
+        assert_eq!(keymap.bindings(&sampler), [binding]);
+    }
 }

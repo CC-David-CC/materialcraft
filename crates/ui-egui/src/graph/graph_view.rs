@@ -77,7 +77,7 @@ pub struct GraphView {
     pub(crate) branch: bool,
     pub(crate) frame_only: bool,
     pub(crate) subtract: bool,
-    primary_origin: Option<Pos2>,
+    pub(crate) primary_origin: Option<Pos2>,
     /// The backdrop gesture that belongs to a routing Dot above it.
     dot_drag: Option<GestureId>,
     marquee_seed: Option<(Vec<NodeId>, Selection<u64>)>,
@@ -179,6 +179,10 @@ impl GraphView {
             let point = view.to_doc(pos);
             let at = egui::pos2(point.x as f32, point.y as f32);
             rects.iter().zip(kinds).enumerate().rev().find_map(|(index, (rect, kind))| {
+                if !rect.contains(at) {
+                    return None;
+                }
+
                 let dot = kind.shape() == NodeShape::Dot;
                 body_contains(*rect, dot, at).then_some((Row::new(index as u32), dot))
             })
@@ -245,6 +249,7 @@ impl GraphView {
             if !pointer.primary_down() {
                 return None;
             }
+
             Some(pointer.interact_pos()? - self.primary_origin?)
         }) {
             let delta = view.unmap_vec(delta);
@@ -255,7 +260,7 @@ impl GraphView {
 
     fn remember_primary(&mut self, ctx: &egui::Context) {
         // The runtime routes Escape before egui receives the remaining input
-        let escaped = self.primary_origin.is_some() && !craft_ui::runtime::keys::escape_places(ctx).is_empty();
+        let escaped = !craft_ui::runtime::keys::escape_places(ctx).is_empty();
         ctx.input(|input| {
             if escaped
                 || !input.focused
@@ -272,7 +277,7 @@ impl GraphView {
                 return;
             }
 
-            for event in &input.events {
+            for event in &input.raw.events {
                 if let egui::Event::PointerButton { button: egui::PointerButton::Primary, pos, pressed: true, .. } = event {
                     self.marquee_cancelled = false;
                     self.primary_origin = Some(*pos);
@@ -304,8 +309,8 @@ impl GraphView {
         let (pressed, released, dragging, current) =
             ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.is_decidedly_dragging(), i.pointer.interact_pos()));
         let primary_origin = if released { self.primary_origin.take() } else { self.primary_origin };
-        let sweep_origin = self.frame_sweep_origin();
-        let body = sweep_origin.is_some();
+        let sweep = self.frame_sweep();
+        let body = sweep.is_some();
         if !body && self.frame_drag.is_some() {
             self.marquee_seed = None;
             return None;
@@ -321,7 +326,7 @@ impl GraphView {
             return Some((nodes.collect(), wires.clone()));
         }
 
-        let Some(origin) = sweep_origin.or(primary_origin).filter(|_| custom) else {
+        let Some(origin) = sweep.map(|(origin, _)| origin).or(primary_origin).filter(|_| custom) else {
             self.marquee_seed = None;
             return None;
         };
@@ -343,17 +348,21 @@ impl GraphView {
                     && !self.wires.iter().any(|(_, curve)| crosses(*curve, Rect::from_center_size(origin, Vec2::splat(WIRE_EXCLUSION_POINTS))));
             self.marquee_seed = blank.then(|| if keep { (nodes.collect(), wires.clone()) } else { Default::default() });
         }
-        if !dragging {
+        let rect = match sweep {
+            Some((_, rect)) => rect,
+            None => current.filter(|_| dragging).map(|end| Rect::from_two_pos(origin, end)),
+        };
+        let Some(rect) = rect else {
             if released {
                 self.marquee_seed = None;
             }
+
             return None;
-        }
+        };
 
         // A completed sweep can consume its seed because no later pass will reuse it
         let seed = if released { self.marquee_seed.take() } else { self.marquee_seed.clone() };
         let (mut selected, mut edges) = seed?;
-        let rect = Rect::from_two_pos(origin, current?);
         if subtract {
             let removed: std::collections::HashSet<_> = self.rects.iter().filter(|(_, bounds)| rect.intersects(*bounds)).map(|(id, _)| *id).collect();
             selected.retain(|id| !removed.contains(id));

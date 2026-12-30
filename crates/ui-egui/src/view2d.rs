@@ -211,13 +211,17 @@ fn panel_image(app: &mut MaterialCraftApp, ctx: &egui::Context) -> Option<Shown>
 /// Remember the first available image before canvas input can redirect the selection.
 pub(crate) fn remember_initial_image(app: &mut MaterialCraftApp) {
     // Running a command would commit text that the user can still cancel
-    if app.pending_text.is_some() || app.view2d.pinned.is_some() || app.session.view2d.node.is_some() {
+    if app.pending_text.is_some() || app.view2d.pinned.is_some() {
         return;
     }
 
-    if let Some((node, port)) = app.session.view2d_target()
-        && Shown::current(app).is_some()
-    {
+    let Ok(graph) = app.session.graph() else { return };
+    if app.session.view2d.node.is_some_and(|id| graph.node(id).is_ok()) {
+        return;
+    }
+
+    let Some((node, _)) = app.session.view2d_target() else { return };
+    if let Some(port) = Shown::first_available_port(app, node) {
         app.run("view.2d", json!({"node": node, "port": port}));
     }
 }
@@ -367,6 +371,49 @@ pub(crate) fn save_image(app: &mut MaterialCraftApp) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn initial_preview_recovers_after_extraction_and_history() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        app.session.graph_mut().unwrap().size = [4; 2];
+        let source = app.run("graph.node.add", json!({"def":"uniform"})).unwrap()["id"].clone();
+        let output = app.run("graph.node.add", json!({"def":"output"})).unwrap()["id"].clone();
+        app.run("graph.connect", json!({"from":source,"to":output})).unwrap();
+        app.run("view.2d", json!({"node":source})).unwrap();
+        app.run("graph.select", json!({"ids":[source]})).unwrap();
+        let instance = app.run("graph.createFromSelection", json!({"ids":[source]})).unwrap()["instance"].clone();
+
+        for (command, expected) in [(None, &instance), (Some("edit.undo"), &source), (Some("edit.redo"), &instance)] {
+            if let Some(command) = command {
+                app.run(command, json!({})).unwrap();
+            }
+
+            app.session.cook();
+            remember_initial_image(&mut app);
+            app.run("graph.select", json!({"ids":[output]})).unwrap();
+
+            assert_eq!(json!(app.session.view2d.node), *expected);
+            assert_eq!(json!(app.session.view2d_target().unwrap().0), *expected);
+            app.run("graph.select", json!({"ids":[expected]})).unwrap();
+        }
+    }
+
+    #[test]
+    fn closing_information_through_control_resets_pause_and_keeps_the_sample() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let ctx = egui::Context::default();
+        app.run("view.2d", json!({"information":true,"sampler":[0.25,0.75]})).unwrap();
+        fired(&mut app, "view2d.sampler");
+        assert!(app.view2d.sampler_paused);
+
+        for enabled in [false, true] {
+            crate::control::handle(&mut app, &ctx, "command.run", &json!({"id":"view.2d","params":{"information":enabled}}));
+            assert_eq!(app.session.view2d.information, enabled);
+        }
+
+        assert!(!app.view2d.sampler_paused);
+        assert_eq!(app.session.view2d.sampler, Some([0.25, 0.75]));
+    }
 
     #[test]
     fn initial_preview_keeps_a_description_draft_cancellable() {

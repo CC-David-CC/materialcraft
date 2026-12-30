@@ -695,6 +695,20 @@ mod tests {
     use super::*;
     use materialcraft_engine::NodeLibrary;
 
+    #[test]
+    fn sampler_shortcut_toggles_once_per_press() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let ctx = egui::Context::default();
+        let fire = |phase| Fired::new(CommandRef::new("view2d.sampler"), FireSource::Key, phase, 0.0);
+
+        for paused in [false, true, false] {
+            run_fired(&mut app, &ctx, &[fire(FirePhase::Press), fire(FirePhase::Repeat), fire(FirePhase::Release)]);
+
+            assert!(app.session.view2d.information);
+            assert_eq!(app.view2d.sampler_paused, paused);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn recent_menu_tracks_order_replacement_and_modality() {

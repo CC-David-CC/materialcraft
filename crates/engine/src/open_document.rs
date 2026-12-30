@@ -4,6 +4,7 @@ use materialcraft_core::{NodeId, Package};
 /// Editing state retained while another SBS package is active
 pub struct OpenDocument {
     pub id: u64,
+    pub(crate) document_generation: u64,
     pub pkg: Package,
     pub path: Option<String>,
     pub(crate) resolved_path: Option<String>,
@@ -108,6 +109,7 @@ impl OpenDocument {
     pub(crate) fn new(id: u64, pkg: Package, path: Option<String>, view3d: View3d, show_outputs: bool) -> Self {
         Self {
             id,
+            document_generation: 0,
             material_preview: if show_outputs { MaterialPreview::for_graph(&pkg, 0) } else { MaterialPreview::default() },
             pkg,
             path,
@@ -136,6 +138,7 @@ impl OpenDocument {
             ($($field:ident),+ $(,)?) => { $(std::mem::swap(&mut self.$field, &mut session.$field);)+ };
         }
         exchange!(
+            document_generation,
             pkg,
             path,
             resolved_path,
@@ -159,6 +162,7 @@ impl OpenDocument {
         session.clear_preview_results();
         session.clear_decoded();
         session.dirty = true;
+
         // The library entries resolve against the active package's dependencies
         session.library_installed();
         session.document_switched();

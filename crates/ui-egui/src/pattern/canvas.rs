@@ -242,7 +242,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui, p
 
                         crate::graph::canvas::grid(ui, body.rect, &space, step, false);
                         let origin = response.collection.response.rect.min.to_vec2();
-                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected());
+                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected(), app.graph.primary_origin);
                         app.graph.route_node_input(&mut response, &space.view, snap_grid, &rects, &kind_refs, &given);
                         app.graph.apply_wire_press(wire_selection, pending_wires);
                         layers.style_frames(app, ui, origin);
@@ -301,7 +301,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui, p
                 }
                 _ => {}
             },
-            CollectionEvent::Dropped { at: DropAt::Spot { at, .. }, payload, .. } => dropped(app, editor, payload, *at, app.ui.prefs.snap_to_grid),
+            CollectionEvent::Dropped { at: DropAt::Spot { at, .. }, payload, .. } => dropped(app, editor, payload, *at, snap),
             CollectionEvent::EmptyContextMenu { at, .. } => editor.open_menu(to_graph(&view, *at)),
             CollectionEvent::ContextMenu(request) => editor.open_menu(to_graph(&view, request.at)),
             _ => {}

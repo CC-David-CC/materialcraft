@@ -40,6 +40,49 @@ fn port_labels_share_the_graphs_free_names_across_creation_commands() {
 }
 
 #[test]
+fn extraction_reserves_copied_and_generated_port_labels() {
+    let mut session = materialcraft_engine::new_session();
+    let input = add(&mut session, "input_value");
+    let output = add(&mut session, "output");
+    let add_node = |session: &mut Session, def| execute(session, "graph.node.add", &json!({"def":def})).unwrap()["id"].clone();
+    let mut selected = vec![json!(input), json!(output)];
+    for _ in 0..2 {
+        let upstream = add_node(&mut session, "uniform");
+        let middle = add_node(&mut session, "blur");
+        execute(&mut session, "graph.connect", &json!({"from":upstream,"to":middle})).unwrap();
+        for _ in 0..2 {
+            let downstream = add_node(&mut session, "blur");
+            execute(&mut session, "graph.connect", &json!({"from":middle,"to":downstream})).unwrap();
+        }
+        selected.push(middle);
+    }
+
+    let result = execute(&mut session, "graph.createFromSelection", &json!({"name":"Extracted","ids":selected})).unwrap();
+    let instance = NodeId(result["instance"].as_u64().unwrap());
+
+    let parent = session.graph().unwrap();
+    for port in ["output_1", "output_2"] {
+        assert_eq!(parent.connections.iter().filter(|wire| wire.from == instance && wire.from_port == port).count(), 2);
+    }
+
+    execute(&mut session, "graph.open", &json!({"graph":"Extracted"})).unwrap();
+    let next_input = add(&mut session, "input_grayscale");
+    let next_output = add(&mut session, "output");
+
+    let graph = session.graph().unwrap();
+    for (definition, prefix) in [("input_color", "Input"), ("output", "Output")] {
+        let generated = graph.nodes.iter().filter(|node| node.def == definition && node.id != output && node.id != next_output);
+        for (index, node) in generated.enumerate() {
+            assert_eq!(node.label, format!("{prefix} {}", index + 1));
+            assert_eq!(identifier(node), format!("{}_{}", prefix.to_lowercase(), index + 1));
+            assert_eq!(node.automatic_output_label, definition == "output");
+        }
+    }
+    assert_eq!(graph.node(next_input).unwrap().label, "Input 3");
+    assert_eq!(graph.node(next_output).unwrap().label, "Output 3");
+}
+
+#[test]
 fn changing_a_declaration_cannot_break_a_shared_socket_or_is_defined_lookup() {
     let mut graph = Graph::new("Shared");
     graph.exposed.push(ExposedParameter::new("Amount", Value::Float(0.5)));

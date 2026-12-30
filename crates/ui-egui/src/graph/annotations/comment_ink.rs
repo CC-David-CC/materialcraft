@@ -7,7 +7,14 @@ use egui::{Shape, Stroke, Ui, Vec2};
 
 /// Craft uses the text colour as the sole selection cue for a note. Move that cue to an underline
 /// and choose the ink against the canvas, including a theme's override of the graph ground.
-pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: &[Note<'_>], selected: Option<AnnotationKey>) -> Option<u64> {
+pub(crate) fn style_text(
+    ui: &Ui,
+    origin: Vec2,
+    frames: &[Backdrop<'_>],
+    notes: &[Note<'_>],
+    selected: Option<AnnotationKey>,
+    press: Option<egui::Pos2>,
+) -> Option<u64> {
     if notes.is_empty() && frames.is_empty() {
         return None;
     }
@@ -64,7 +71,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
     });
 
     // Lay out at display scale for sharp glyphs. Keep the frame's one-line ellipsis and paragraph direction
-    let pointer = ui.input(|input| input.pointer.interact_pos());
+    let pointer = ui.input(|input| if input.pointer.primary_pressed() { press } else { input.pointer.interact_pos() });
     let mut pointed = None;
     for (id, layer, index, rect, job) in headings {
         let transform = ui.ctx().layer_transform_to_global(layer).unwrap_or_default();

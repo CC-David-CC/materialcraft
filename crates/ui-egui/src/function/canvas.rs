@@ -14,7 +14,7 @@ use crate::graph::canvas::{CardPaint, PortDrop, PortHover, card_edge_fade};
 use crate::graph::editor_target::EditorTarget;
 use crate::graph::node_search::SearchWire;
 use crate::graph::search::{self, SearchEditor};
-use crate::graph::{GraphView, NODE_W, PortHit, WireRef, wire_id};
+use crate::graph::{GraphView, PortHit, WireRef, wire_id};
 use craft_behavior::canvas::CanvasView;
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::value::EditEvent;
@@ -291,7 +291,7 @@ pub(super) fn canvas(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui
 
                         crate::graph::canvas::grid(ui, body.rect, &space, step, false);
                         let origin = response.collection.response.rect.min.to_vec2();
-                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected());
+                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected(), app.graph.primary_origin);
                         app.graph.route_node_input(&mut response, &space.view, snap_grid, &rects, &kinds, &given);
                         app.graph.apply_wire_press(wire_selection, pending_wires);
                         layers.style_frames(app, ui, origin);
@@ -380,7 +380,7 @@ pub(super) fn canvas(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui
                 }
                 _ => {}
             },
-            CollectionEvent::Dropped { at: DropAt::Spot { at, .. }, payload, .. } => dropped(app, editor, payload, *at, app.ui.prefs.snap_to_grid),
+            CollectionEvent::Dropped { at: DropAt::Spot { at, .. }, payload, .. } => dropped(app, editor, payload, *at, snap),
             CollectionEvent::EmptyActivated { at, .. } => {
                 editor.menu_at = to_graph(&view, *at);
                 search::open(app, EditorTarget::Function, editor.menu_at, None);
@@ -473,7 +473,7 @@ fn disconnect(app: &mut MaterialCraftApp, editor: &FunctionEditor, wires: &[Wire
 /// A drop from outside the canvas at graph point `at`: a library function or operation, a graph from the Explorer as
 /// an instance, or a library entry. The new node is selected.
 fn dropped(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, payload: &DropPayload, at: Pos2, snap: bool) {
-    let corner = [at.x - NODE_W * 0.5, at.y - 20.0];
+    let corner = crate::graph::canvas::drop_corner(at);
     let new_id = |result: &serde_json::Value| result.get("id").and_then(serde_json::Value::as_u64).and_then(|id| u32::try_from(id).ok());
     if let Some(entry) = payload.get::<FunctionLibraryDrag>() {
         super::library::insert(app, editor, entry, corner);
@@ -488,7 +488,7 @@ fn dropped(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, payload: &Dr
     } else if let Some(entry) = payload.get::<crate::graph::LibraryDrag>()
         && let Some(result) = app.run("library.add", json!({"entry": entry.0, "at": [at.x, at.y], "snapToGrid": snap}))
     {
-        // A pin or a comment from the library is selected as an annotation, which holds the selection alone.
+        // An annotation owns the selection alone
         editor.selection = if app.session.annotation_selection.is_some() { Vec::new() } else { result.get("result").and_then(new_id).into_iter().collect() };
         editor.selected_wires = Selection::default();
     }

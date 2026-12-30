@@ -1015,11 +1015,21 @@ mod tests {
             assert!(app.session.view2d.information && app.ui.dock.is_visible(Panel::Information));
             assert!(!app.session.view2d.histogram && !app.ui.dock.is_open(Panel::Histogram));
 
-            // Deleting the last graph leaves the open image tools available to close.
+            app.run("view.2d", serde_json::json!({"sampler":[0.25,0.75]})).unwrap();
+            crate::view2d::fired(&mut app, "view2d.sampler");
+            assert!(app.view2d.sampler_paused);
+
+            // Deleting the last graph leaves the open image tools available to close
             app.run("graph.delete", serde_json::json!({"graph": 0})).unwrap();
             assert!(invoke(&mut app, PanelTitleTarget::Panel(Panel::Information), PanelTitleAction::Close));
             sync_image_panels(&mut app);
             assert!(!app.session.view2d.information && !app.ui.dock.is_open(Panel::Information));
+
+            app.run("view.2d", serde_json::json!({"information":true})).unwrap();
+            sync_image_panels(&mut app);
+
+            assert!(!app.view2d.sampler_paused);
+            assert_eq!(app.session.view2d.sampler, Some([0.25, 0.75]));
         }
     }
 

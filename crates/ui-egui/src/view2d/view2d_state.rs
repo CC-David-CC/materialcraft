@@ -57,7 +57,7 @@ pub struct View2dState {
     /// The pixel the pointer was last over, from the top-left corner
     pub(super) hover: Option<[u32; 2]>,
     /// A user can pan with the primary button without closing Information or losing its sample.
-    pub(super) sampler_paused: bool,
+    pub(crate) sampler_paused: bool,
     /// The UV edges of the 3D view's mesh, keyed by the mesh
     pub(super) uv_edges: Option<(String, Arc<Vec<[Pos2; 2]>>)>,
     /// The canvas tool a primary drag pans with while the Information panel is closed; it keeps its drag and glide

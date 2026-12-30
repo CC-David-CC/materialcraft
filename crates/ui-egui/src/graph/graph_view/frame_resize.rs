@@ -59,8 +59,21 @@ impl GraphView {
         let hit = env.tokens.size.hit;
 
         if self.frame_drag.is_none() {
-            let Some(at) = pos.filter(|&at| canvas.contains_pointer() && view.rect.contains(at) && (!down || pressed)) else { return };
+            // A batched move may already have left the canvas
+            let origin = if pressed { self.primary_origin } else { pos.filter(|_| !down) };
+            let Some(at) = origin.filter(|&at| view.rect.contains(at)) else { return };
+
+            // A floating control can cover the press even when the pointer has since left it
+            let covered =
+                if pos == Some(at) { !canvas.contains_pointer() } else { ctx.layer_id_at(at).is_some_and(|layer| layer.order > canvas.layer_id.order) };
+            if !canvas.enabled() || covered {
+                return;
+            }
+
             let Some(drag) = FrameDrag::hit(&response.annotation_rects, self.pointed_title, at, hit.target) else { return };
+            if drag.sweeps() && !pressed {
+                return;
+            }
 
             let pointer = Rect::from_center_size(at, Vec2::splat(hit.target));
             if over_node(at)
@@ -71,16 +84,15 @@ impl GraphView {
                 return;
             }
 
-            if !drag.sweeps() {
-                self.hovered_frame = Some(drag.id);
-            }
-            if let Action::Resize(handle) = drag.action {
-                cursor::request(ctx, handle.cursor().into(), CursorPriority::Part);
-            }
-            if menu && matches!(drag.action, Action::Move) {
-                response.annotations.push(AnnotationEvent::Selected(Some(AnnotationKey::Backdrop(drag.id))));
-            }
             if !pressed {
+                self.hovered_frame = Some(drag.id);
+                if let Action::Resize(handle) = drag.action {
+                    cursor::request(ctx, handle.cursor().into(), CursorPriority::Part);
+                }
+                if menu && matches!(drag.action, Action::Move) {
+                    response.annotations.push(AnnotationEvent::Selected(Some(AnnotationKey::Backdrop(drag.id))));
+                }
+
                 return;
             }
 
@@ -117,8 +129,11 @@ impl GraphView {
                 }
             }
 
-            if let Some(at) = pos.filter(|_| ctx.input(|i| i.pointer.is_decidedly_dragging())) {
+            // Egui defers drag recognition on the press pass, even for a complete gesture
+            let dragging = ctx.input(|i| i.pointer.is_decidedly_dragging());
+            if let Some(at) = pos.filter(|at| dragging || pressed && at.distance(drag.origin) > hit.slop) {
                 let rect = Rect::from_two_pos(drag.origin, view.rect.clamp(at));
+                drag.sweep = Some(rect);
                 let path = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
                 let stroke = egui::Stroke::new(env.tokens.stroke.thin, craft_ui::style::rgba_color(env.tokens.color.accent.fill));
                 let dash = env.tokens.stroke.dash.max(1.0);
@@ -148,9 +163,9 @@ impl GraphView {
         }
     }
 
-    /// A frame sweep starts at the point that claimed the backdrop.
-    pub(super) fn frame_sweep_origin(&self) -> Option<Pos2> {
-        self.frame_drag.as_ref().filter(|drag| drag.sweeps()).map(|drag| drag.origin)
+    /// Use the same rectangle for drawing and hit testing, including the release pass.
+    pub(super) fn frame_sweep(&self) -> Option<(Pos2, Option<Rect>)> {
+        self.frame_drag.as_ref().filter(|drag| drag.sweeps()).map(|drag| (drag.origin, drag.sweep))
     }
 
     pub(in crate::graph) fn finish_frame_drag(&mut self) -> bool {

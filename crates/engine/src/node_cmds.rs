@@ -107,14 +107,13 @@ pub(crate) fn default_port_label(graph: &materialcraft_core::Graph, definition: 
         "output" => "Output",
         _ => return String::new(),
     };
-    let used: std::collections::HashSet<_> = graph.nodes.iter().filter(|node| node.is_graph_port()).map(|node| node.label.as_str()).collect();
-    let mut label = base.to_owned();
-    let mut index = 1_usize;
-    while used.contains(label.as_str()) {
-        label = format!("{base} {index}");
-        index += 1;
-    }
-    label
+    let used = graph.nodes.iter().filter(|node| node.is_graph_port()).map(|node| node.label.as_str()).collect();
+    free_port_labels(&used, base).next().unwrap_or_default()
+}
+
+/// Each candidate occurs once, so a batch can reserve labels by advancing its iterator.
+pub(crate) fn free_port_labels<'a>(used: &'a std::collections::HashSet<&str>, base: &'static str) -> impl Iterator<Item = String> + 'a {
+    std::iter::once(base.to_owned()).chain((1_usize..).map(move |index| format!("{base} {index}"))).filter(|label| !used.contains(label.as_str()))
 }
 
 fn add(session: &mut Session, parameters: &J) -> Result<J> {

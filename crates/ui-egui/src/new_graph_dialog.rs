@@ -52,7 +52,7 @@ impl NewGraph {
             category: ui.new_graph_category.clone(),
             source: ui.new_graph_source,
             list: ui.new_graph_list,
-            grouping: ui.new_graph_grouping,
+            grouping: ui.new_graph_grouping.and_then(TemplateGrouping::from_key),
         }
     }
 
@@ -67,7 +67,7 @@ impl NewGraph {
         ui.new_graph_category = self.category;
         ui.new_graph_source = self.source;
         ui.new_graph_list = self.list;
-        ui.new_graph_grouping = self.grouping;
+        ui.new_graph_grouping = self.grouping.map(TemplateGrouping::key);
     }
 
     fn visible(&self, card: &CatalogEntry) -> bool {

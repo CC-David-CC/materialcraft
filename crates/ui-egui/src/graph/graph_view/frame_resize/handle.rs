@@ -36,6 +36,10 @@ impl Handle {
         let step = grid.map(|size| size as f32);
 
         for axis in 0..2 {
+            if delta[axis] == 0.0 {
+                continue;
+            }
+
             // Rounding an off-grid edge can turn a small inward drag into growth
             let shrinking = match self.0[axis] {
                 Align::Min => delta[axis] >= 0.0,
@@ -91,6 +95,23 @@ fn resize_preserves_the_opposite_side_and_clamps_inward_drags() {
 
             assert_eq!(edge[axis] % 16.0, 0.0);
             assert_eq!(opposite[axis], if side == Align::Min { rect.max[axis] } else { rect.min[axis] });
+        }
+    }
+}
+
+#[test]
+fn corner_resize_keeps_each_stationary_edge_off_grid() {
+    let rect = Rect::from_min_max(egui::pos2(-413.0, -271.0), egui::pos2(-13.0, -11.0));
+    for side in [Align::Min, Align::Max] {
+        let handle = Handle([side; 2]);
+        for grid in [32, graph_grid::MAX_GRID_SIZE] {
+            let stationary = handle.resize(rect, Vec2::ZERO, 30.0, Some(grid));
+            let horizontal = handle.resize(rect, egui::vec2(67.0, 0.0), 30.0, Some(grid));
+            let vertical = handle.resize(rect, egui::vec2(0.0, -67.0), 30.0, Some(grid));
+
+            assert_eq!(stationary, rect);
+            assert_eq!(horizontal.y_range(), rect.y_range());
+            assert_eq!(vertical.x_range(), rect.x_range());
         }
     }
 }

@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use super::{GraphCamera, ImageCamera, Prefs, TemplateGrouping, Windows};
 use crate::docking::Dock;
 
+// The deserializer returns static keys without borrowing the settings input
+type GroupingKey = Option<&'static str>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
@@ -65,8 +68,8 @@ pub struct UiState {
     pub new_graph_source: Option<&'static str>,
     /// New Graph keeps its view across openings. A plain list uses the templates' own sections.
     pub new_graph_list: bool,
-    #[serde(deserialize_with = "read_grouping")]
-    pub new_graph_grouping: Option<TemplateGrouping>,
+    #[serde(with = "grouping")]
+    pub new_graph_grouping: GroupingKey,
     #[serde(skip)]
     pub new_graph_initial_focus: bool,
     /// Visible template pictures still cooking or waiting for upload.
@@ -98,9 +101,17 @@ pub struct UiState {
     pub export_closed: std::collections::BTreeSet<String>,
 }
 
-fn read_grouping<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<TemplateGrouping>, D::Error> {
-    let value = serde_json::Value::deserialize(input)?;
-    Ok(serde_json::from_value(value).ok())
+mod grouping {
+    use super::{Deserialize, Serialize, TemplateGrouping};
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<&'static str>, D::Error> {
+        let value = serde_json::Value::deserialize(input)?;
+        Ok(serde_json::from_value::<TemplateGrouping>(value).ok().map(TemplateGrouping::key))
+    }
+
+    pub fn serialize<S: serde::Serializer>(key: &Option<&'static str>, output: S) -> Result<S::Ok, S::Error> {
+        key.and_then(TemplateGrouping::from_key).serialize(output)
+    }
 }
 
 impl Default for UiState {

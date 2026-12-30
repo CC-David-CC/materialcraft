@@ -24,7 +24,7 @@ use super::{NodePalette, NodeType};
 use crate::{
     MaterialCraftApp,
     graph::node_colors::NodeColors,
-    thumbs::{NodeFace, NodeThumb},
+    thumbs::{CardPicture, CardThumb},
 };
 
 /// The width and minimum height of a node card.
@@ -530,7 +530,14 @@ impl<'a> MaterialKind<'a> {
     }
 
     /// Request a node picture only when the graph builds its visible row.
-    pub(crate) fn prepare_thumbnail(&self, app: &MaterialCraftApp, ctx: &egui::Context, graph: egui::Id, id: NodeId, store: &Thumbnails<NodeThumb>) {
+    pub(crate) fn prepare_thumbnail(
+        &self,
+        app: &MaterialCraftApp,
+        ctx: &egui::Context,
+        graph: &crate::native_dialogs::GraphRef,
+        id: NodeId,
+        store: &Thumbnails<CardThumb>,
+    ) {
         if self.card.dot || self.failed() {
             return;
         }
@@ -551,9 +558,9 @@ impl<'a> MaterialKind<'a> {
             }
 
             output.image_info()?;
-            let node = graph.with((id, &self.card.def));
-            let key = NodeThumb { node, port: rendered.port };
-            let state = app.thumbs.node_face(ctx, store, &key, NodeFace { image: output, cook: rendered.cook });
+            let node = app.thumbs.card_key(graph, id).with(&self.card.def);
+            let key = CardThumb { node, port: rendered.port };
+            let state = app.thumbs.node_face(ctx, store, &key, CardPicture { image: output, cook: rendered.cook });
             state.shown().map(|texture| (texture.id, texture.uv()))
         });
     }
@@ -608,6 +615,12 @@ mod tests {
 
         assert_eq!(app.session.output_ports(instance)[slot], "base");
         assert_eq!(crate::graph::visible_node_outputs(&app, instance).collect::<Vec<_>>(), [(slot, "base".to_owned())]);
+
+        app.session.view2d.node = Some(NodeId(u64::MAX));
+        app.session.selection = vec![instance];
+        crate::view2d::remember_initial_image(&mut app);
+
+        assert_eq!(app.session.view2d_target(), Some((instance, slot)));
 
         app.run("graph.node.param", json!({"id":instance,"param":"mode","value":1})).unwrap();
         let shown = topology(&app);
@@ -664,19 +677,43 @@ mod tests {
         let name = graph.name.clone();
         let id = graph.add_node("uniform", [0.0; 2]);
         let ctx = egui::Context::default();
-        let store = app.thumbs.nodes(&ctx);
-        let draw = |app: &mut MaterialCraftApp| {
+        let store = app.thumbs.cards(&ctx);
+        let draw_node = |app: &mut MaterialCraftApp, id| {
             app.session.cook();
             let topology = crate::graph::canvas_topology::CanvasTopology::new(app, app.session.graph().unwrap());
             let kind = MaterialKind::new(app, id, &topology.cards[topology.rows[&id]], true);
-            let mut frame = ctx.run_ui(Default::default(), |ui| kind.prepare_thumbnail(app, ui.ctx(), topology.thumbnail_graph, id, &store));
+            let mut frame = ctx.run_ui(Default::default(), |ui| kind.prepare_thumbnail(app, ui.ctx(), &topology.thumbnail_graph, id, &store));
 
             // The headless frame has no renderer to apply texture updates
             frame.textures_delta.clear();
             kind.texture.get().copied().flatten()
         };
 
+        let draw = |app: &mut MaterialCraftApp| draw_node(app, id);
+        let initial = draw(&mut app).unwrap();
+        app.run("graph.node.param", json!({"id":id,"param":"color","value":[0.0,1.0,0.0,1.0]})).unwrap();
+        store.hold(true);
+        assert_eq!(draw(&mut app), Some(initial));
+        app.run("graph.comment.add", json!({"at":[12, 24]})).unwrap();
+
+        for command in ["edit.undo", "edit.redo"] {
+            app.run(command, json!({})).unwrap();
+
+            assert_eq!(draw(&mut app), Some(initial), "{command}");
+        }
+
+        store.hold(false);
+        app.run("graph.node.add", json!({"def":"uniform"})).unwrap();
+        let reused = app.session.selection[0];
+        assert!(draw_node(&mut app, reused).is_some());
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("graph.node.add", json!({"def":"uniform","params":{"color":[0.0,0.0,1.0,1.0]}})).unwrap();
+        assert_eq!(app.session.selection, [reused]);
+        store.hold(true);
+
         assert!(draw(&mut app).is_some());
+        assert!(draw_node(&mut app, reused).is_none());
+        store.hold(false);
         app.run("graph.duplicate", json!({})).unwrap();
         app.run("graph.node.param", json!({"id":id,"param":"color","value":[1.0,0.0,0.0,1.0]})).unwrap();
         app.run("graph.delete", json!({"graph":0})).unwrap();

@@ -8,6 +8,7 @@ pub(in crate::graph::graph_view) struct FrameDrag {
     pub(super) original: Rect,
     pub(super) origin: Pos2,
     pub(super) released: bool,
+    pub(super) sweep: Option<Rect>,
 }
 
 impl FrameDrag {
@@ -39,7 +40,7 @@ impl FrameDrag {
                 Action::Sweep
             };
 
-            let drag = Self { id, action, original: part.graph, origin: at, released: false };
+            let drag = Self { id, action, original: part.graph, origin: at, released: false, sweep: None };
             if !drag.sweeps() {
                 return Some(drag);
             }

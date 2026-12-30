@@ -39,6 +39,15 @@ material file formats are being finalized. This lets the app change how these ty
 links, editing and publication without changing the shared API on each revision. Once
 the formats are stable, a separate change can move reusable definitions into `craft-libs`.
 
+### Rust source compatibility
+
+Two public structs carry new data. Code that builds them with struct literals needs to supply the new fields.
+
+- For a manually named node, set `Node::automatic_output_label` to `false`. Use `Node::new(id, def, pos)` for the default. Set the flag to `true` only for a generated output label that may display its channel name. Older saved nodes default to `false`.
+- When constructing `Cooked`, set `graph_base_error` to `None` for a successful graph or `Some((parameter, message))` for a failing graph driver. `Cooked::default()` starts without a driver error.
+
+The public thumbnail types still accept `NodeThumb { cook, port }` and `NodeFace { image }`. Card previews use a separate internal store to keep the previous picture while a replacement renders. `UiState::new_graph_grouping` accepts `Some("package")`, `Some("folder")` or `None`. Settings serialize the folder choice as `"directory"`.
+
 ## Cooking
 
 A node's cook is a pure function `fn(&CookContext) -> Result<Vec<Image>, String>`: `CookContext` carries the output

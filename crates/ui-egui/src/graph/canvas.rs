@@ -34,6 +34,13 @@ use egui_phosphor::regular as icon;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// Place a dropped card under the pointer near its top edge in graph units.
+pub(crate) fn drop_corner(at: Pos2) -> [f32; 2] {
+    const DROP_INSET: f32 = 20.0;
+
+    [at.x - super::NODE_W * 0.5, at.y - DROP_INSET]
+}
+
 /// The graph panel: active path, toolbar rows and canvas
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     if ui.rect_contains_pointer(ui.available_rect_before_wrap()) && ui.input(|input| input.pointer.primary_pressed() || input.pointer.secondary_pressed()) {
@@ -319,7 +326,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             .takes_drop(DropKind::new(DropPlace::Spot, |target: &ExplorerTarget, _| matches!(target, ExplorerTarget::Resource { .. })))
                             .takes_drop(DropKind::new(DropPlace::Spot, |_: &LibraryDrag, _| true));
                         graph = graph.zoom(crate::state::graph_transform(&space.view));
-                        let thumbnails = app.thumbs.nodes(&ctx);
+                        let thumbnails = app.thumbs.cards(&ctx);
                         let mut paint = CardPaint::new(graphite);
                         let fade = card_edge_fade(app, &label_ctx, &env);
                         let mut response: NodeGraphResponse<()> = graph.show_items(ui, &source, &mut |id, item| {
@@ -335,7 +342,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             let edge = fade(list.topology.ids[at].0, over, item.row.selected);
                             kind.face.prepare(over, item.row.selected, failed, title_size, edge);
                             kind.dragging.set(dragging);
-                            kind.prepare_thumbnail(app, &ctx, list.topology.thumbnail_graph, list.topology.ids[at], &thumbnails);
+                            kind.prepare_thumbnail(app, &ctx, &list.topology.thumbnail_graph, list.topology.ids[at], &thumbnails);
                             let node = Node::new(*id, kinds[at]);
                             node.failed(failed).bypassed(bypassed)
                         });
@@ -358,7 +365,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                         }
 
                         let origin = response.collection.response.rect.min.to_vec2();
-                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected());
+                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected(), app.graph.primary_origin);
                         app.graph.route_node_input(&mut response, &space.view, snap_grid, &list.positions, &kinds, &selection);
                         app.graph.apply_wire_press(&mut wire_selection, pending_wires);
                         layers.style_frames(app, ui, origin);

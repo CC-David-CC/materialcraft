@@ -111,7 +111,7 @@ impl Then {
 }
 
 /// The active graph when a dialog was requested. Its index can pass to another graph when one is deleted, so its folder-qualified path is part of the identity
-#[derive(Clone, Debug, PartialEq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GraphRef {
     document: u64,
     generation: u64,
@@ -132,6 +132,24 @@ impl GraphRef {
 
     pub(crate) fn document(&self) -> u64 {
         self.document
+    }
+
+    pub(crate) fn for_cards(app: &MaterialCraftApp) -> Self {
+        let mut graph = Self::active(app);
+        graph.generation = app.session.document_generation(graph.document).unwrap_or_default();
+
+        graph
+    }
+
+    pub(crate) fn current_graph<'a>(&self, session: &'a materialcraft_engine::Session) -> Option<&'a materialcraft_engine::core::Graph> {
+        if session.document_generation(self.document)? != self.generation {
+            return None;
+        }
+
+        let target = materialcraft_engine::GraphTarget { document: self.document, graph: self.graph };
+        let graph = target.get(session).ok()?;
+
+        (graph.sbs_path() == self.path).then_some(graph)
     }
 
     pub(crate) fn active(app: &MaterialCraftApp) -> GraphRef {

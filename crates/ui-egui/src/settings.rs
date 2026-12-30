@@ -135,7 +135,7 @@ mod tests {
             ui.library_expanded.insert("Filters".into());
             ui.library_favorites.push("blur".into());
             ui.new_graph_list = true;
-            ui.new_graph_grouping = Some(crate::state::TemplateGrouping::Directory);
+            ui.new_graph_grouping = Some("folder");
             ui.preferences_page = "library".into();
             ui.dock.toggle(crate::docking::Panel::Explorer);
         });
@@ -149,8 +149,20 @@ mod tests {
         assert!(files.text(legacy).is_some(), "the old file is never removed");
     }
 
-    /// Guards the browser build's settings (review on #347): a browser resolves `Location::Auto` to memory, which saves
-    /// nothing, so the web app names a localStorage key prefix, imports eframe's `"ui"` item once and keeps what it saves.
+    #[test]
+    fn grouping_preserves_public_keys_and_saved_names() {
+        for (key, saved) in [("folder", "directory"), ("package", "package")] {
+            let mut state = UiState::default();
+            state.new_graph_grouping = Some(key);
+
+            let value = serde_json::to_value(state).unwrap();
+            let restored: UiState = serde_json::from_value(value.clone()).unwrap();
+
+            assert_eq!(value["newGraphGrouping"], saved);
+            assert_eq!(restored.new_graph_grouping, Some(key));
+        }
+    }
+
     #[test]
     fn unknown_template_grouping_preserves_the_other_preferences() {
         let saved = r#"{"newGraphGrouping":"somethingNew","newGraphList":true}"#;
@@ -160,6 +172,8 @@ mod tests {
         assert_eq!(state.new_graph_grouping, None);
     }
 
+    /// Guards the browser build's settings (review on #347): a browser resolves `Location::Auto` to memory, which saves
+    /// nothing, so the web app names a localStorage key prefix, imports eframe's `"ui"` item once and keeps what it saves.
     #[test]
     fn the_browser_options_keep_settings_and_import_the_old_ui_item() {
         let options = crate::StartOptions::browser();

@@ -722,6 +722,33 @@ impl MaterialCraftApp {
             }
         }
 
+        if command == "view.2d" && !self.session.view2d.information {
+            self.view2d.sampler_paused = false;
+        }
+
+        if matches!(
+            command,
+            "graph.delete"
+                | "folder.remove"
+                | "edit.undo"
+                | "edit.redo"
+                | "edit.delete"
+                | "edit.deleteRelink"
+                | "edit.cut"
+                | "graph.createFromSelection"
+                | "graph.removeUnused"
+                | "graph.port.remove"
+                | "graph.rename"
+                | "folder.rename"
+                | "file.reload"
+                | "file.newAtomicSample"
+                | "package.close"
+                | "package.closeAll"
+        ) {
+            let document = params["document"].as_u64().or(previous_document).unwrap_or(self.session.document_id);
+            self.thumbs.retire_missing_cards(&self.session, document);
+        }
+
         self.sync_after_command(command, params, previous_document);
         if matches!(command, "file.open" | "file.reload") {
             crate::windows::after_open(self);
@@ -772,11 +799,6 @@ impl MaterialCraftApp {
     }
 
     fn refresh_node_controls(&mut self, command: &str) {
-        // Deletion and history can reuse both a graph path and its local node IDs
-        if matches!(command, "graph.delete" | "folder.remove" | "edit.undo" | "edit.redo") {
-            self.thumbs.node_epoch = self.thumbs.node_epoch.wrapping_add(1);
-        }
-
         if matches!(
             command,
             "file.reload"

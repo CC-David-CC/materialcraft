@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use super::editor_target::EditorTarget;
 use super::node_search::SearchWire;
-use super::{LibraryDrag, NODE_W, WireRef, wire_id};
+use super::{LibraryDrag, WireRef, wire_id};
 use crate::MaterialCraftApp;
 use crate::explorer::ExplorerTarget;
 use crate::graph_drag_payload::GraphDragPayload;
@@ -256,7 +256,7 @@ fn insert_dot(app: &mut MaterialCraftApp, wire: WireRef, at: Pos2) {
 /// A drop from the Explorer or the library at the graph point `at`: the dropped item's card lands with its top
 /// centre near the point.
 fn dropped(app: &mut MaterialCraftApp, at: Pos2, payload: &DropPayload) {
-    let corner = [at.x - NODE_W * 0.5, at.y - 20.0];
+    let corner = crate::graph::canvas::drop_corner(at);
     if let Some(graph) = payload.get::<GraphDragPayload>() {
         app.run("graph.instance.add", json!({"document": graph.document, "graph": graph.name, "at": corner}));
     } else if let Some(ExplorerTarget::Resource { document, name }) = payload.get::<ExplorerTarget>() {
@@ -264,7 +264,7 @@ fn dropped(app: &mut MaterialCraftApp, at: Pos2, payload: &DropPayload) {
             app.clear_inspection();
         }
     } else if let Some(entry) = payload.get::<LibraryDrag>() {
-        app.run("library.add", json!({"entry": entry.0, "at": corner, "snapToGrid": app.ui.prefs.snap_to_grid}));
+        app.run("library.add", json!({"entry": entry.0, "at": corner, "snapToGrid": app.ui.prefs.snap_to_grid && !app.graph.free_move}));
     }
 }
 

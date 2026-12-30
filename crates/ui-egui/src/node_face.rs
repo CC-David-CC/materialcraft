@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use craft_ui::primitives::{LoadedPicture, Priority, Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource, Thumbnails};
+use craft_ui::primitives::{LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use egui::ColorImage;
 use materialcraft_engine::eval::{NODE_FACE_SIDE, NodeOutput};
 use materialcraft_engine::image::Image;
@@ -11,22 +11,11 @@ use super::{NodeThumb, node_thumbnail};
 pub struct NodeFace<'a, T = Image> {
     /// The cooked output.
     pub image: &'a T,
-    /// The cook hash changes when this output's pixels change.
-    pub cook: u64,
-}
-
-impl<T> NodeFace<'_, T>
-where
-    Self: ThumbSource<NodeThumb>,
-{
-    pub(crate) fn state(&self, ctx: &egui::Context, store: &Thumbnails<NodeThumb>, key: &NodeThumb) -> TextureState {
-        store.state(ctx, self, key, &ThumbRequest::for_cell(NODE_FACE_SIDE as f32, 1.0), Priority::VISIBLE)
-    }
 }
 
 impl ThumbSource<NodeThumb> for NodeFace<'_> {
     fn revision(&self, _key: &NodeThumb, _request: &ThumbRequest) -> Revision {
-        Revision::new(self.cook)
+        Revision::new(0)
     }
 
     fn render(&self, _key: &NodeThumb, request: &ThumbRequest) -> ThumbRender {
@@ -45,12 +34,12 @@ impl ThumbSource<NodeThumb> for NodeFace<'_> {
 
 impl ThumbSource<NodeThumb> for NodeFace<'_, NodeOutput> {
     fn revision(&self, _key: &NodeThumb, _request: &ThumbRequest) -> Revision {
-        Revision::new(self.cook)
+        Revision::new(0)
     }
 
     fn render(&self, key: &NodeThumb, request: &ThumbRequest) -> ThumbRender {
         let NodeOutput::Device(output) = self.image else {
-            return self.image.ready_image().map_or(ThumbRender::Blank, |image| NodeFace { image, cook: self.cook }.render(key, request));
+            return self.image.ready_image().map_or(ThumbRender::Blank, |image| NodeFace { image }.render(key, request));
         };
 
         let output = Arc::clone(output);
