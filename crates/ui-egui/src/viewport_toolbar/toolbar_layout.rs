@@ -12,7 +12,7 @@ pub(crate) struct ToolbarLayout {
 
 impl Default for ToolbarLayout {
     fn default() -> Self {
-        Self { tools: Place::Left, display: Place::Bottom, image: Place::Bottom }
+        Self { tools: Place::Top, display: Place::Bottom, image: Place::Bottom }
     }
 }
 

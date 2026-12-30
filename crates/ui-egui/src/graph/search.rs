@@ -5,12 +5,13 @@ use super::{
 };
 use crate::{
     MaterialCraftApp,
+    appearance::dialog,
     function::{FunctionEditor, library::FunctionLibraryDrag},
     i18n::tr,
 };
 use craft_behavior::kurbo::Point;
 use craft_ui::{
-    contract::{ActivateOn, Bind, CollectionEvent, LeadOnOpen, Props as _, Show as _, ShowCollection as _, ShowContainer as _},
+    contract::{ActivateOn, Bind, CollectionEvent, LeadOnOpen, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
     list::{List, ListRow},
     popover::Popover,
     runtime::focus::Initial,
@@ -20,7 +21,9 @@ use egui::{Pos2, Ui};
 use materialcraft_engine::{
     FunctionEdit, LibraryItem,
     core::{Graph, NodeId, Package, ValueType},
-    eval, nodes,
+    eval,
+    graph_visibility::GraphVisibility,
+    nodes,
 };
 use serde_json::{Value, json};
 use std::{
@@ -150,11 +153,18 @@ fn graph_candidates(app: &MaterialCraftApp, wire: &SearchWire) -> Vec<(String, S
             return;
         }
 
-        let ports = match wire {
-            SearchWire::From(_) => inputs,
-            SearchWire::To(_) => outputs,
+        // A newly added instance inherits the source's current input values.
+        let output = matches!(wire, SearchWire::To(_));
+        let ports = if output { outputs } else { inputs };
+        let declarations = graph.nodes.iter().filter(|node| node.is_graph_port() && (node.def == "output") == output);
+        let visibility = GraphVisibility::new(graph);
+        let Some((port, _)) = ports
+            .into_iter()
+            .zip(declarations)
+            .find(|(port, node)| (accepts_any || ValueType::from_code(port.type_code) == value_type) && visibility.port_visible(node))
+        else {
+            return;
         };
-        let Some(port) = ports.into_iter().find(|port| accepts_any || ValueType::from_code(port.type_code) == value_type) else { return };
 
         let path = package.or(app.session.path.as_deref());
         if !app.session.graph_instance_would_cycle(source, path, graph).is_ok_and(|cycle| !cycle) {
@@ -253,49 +263,55 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, mut editor: SearchEd
         SearchEditor::Function(editor) => Some(&**editor),
     };
 
-    let result = Popover::new("Node search", Bind::bound(&mut open)).at_point(at).initial_focus(Initial::FirstField).show(ui, |ui, _| {
-        TextField::search("Search nodes...", Bind::bound(&mut text)).drives(egui::Id::unique("materialcraft-node-search-list")).show(ui);
-        let rows = candidates(app, function, &text);
-        let list_id = egui::Id::unique("materialcraft-node-search-list");
+    let popup = Popover::new(tr("Node Search"), Bind::bound(&mut open)).at_point(at).initial_focus(Initial::FirstField);
+    let result = dialog::popover(ui, popup).show(ui, |ui, _| {
+        dialog::fields().show(ui, |ui, _| {
+            TextField::search(tr("Search nodes..."), Bind::bound(&mut text))
+                .sizing(Sizing::FillWidth)
+                .drives(egui::Id::unique("materialcraft-node-search-list"))
+                .show(ui);
+            let rows = candidates(app, function, &text);
+            let list_id = egui::Id::unique("materialcraft-node-search-list");
 
-        // Show which row Enter will add while the field keeps focus
-        let lead = craft_ui::contract::lead_position(ui.ctx(), list_id).unwrap_or(0).min(rows.len().saturating_sub(1));
-        let shown = if rows.is_empty() { craft_behavior::Selection::default() } else { craft_behavior::Selection::single(lead) };
-        let list = List::new("Search results")
-            .id(list_id)
-            .select(craft_ui::contract::SelectMode::Single)
-            .selection(Bind::given(shown))
-            .activate(ActivateOn::Click)
-            .lead_on_open(LeadOnOpen::First)
-            .empty("No matching node")
-            .max_rows(MAX_VISIBLE_ROWS)
-            .rows_stamp(stamp);
-        let env = craft_ui::runtime::env::Env::of(ui);
-        let cx = craft_ui::style::StyleCx::of_env(ui.ctx(), &env);
-        let palette = NodePalette::from_style(&cx);
-        let badges: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                let kind = match &row.pick {
-                    SearchPick::Definition(def) => NodeType::Material(def),
-                    SearchPick::Graph { .. } => NodeType::Material("graph_instance"),
-                    SearchPick::Function(FunctionLibraryDrag::Operation(op)) => NodeType::Function(op),
-                    SearchPick::Function(FunctionLibraryDrag::Instance { .. }) => NodeType::Function("instance"),
-                };
-                NodeBadge::new(kind, &palette, &cx)
-            })
-            .collect();
-        let mut item = |index: &usize, _cx: &mut craft_ui::contract::ItemCx<'_, '_, usize>| {
-            let row = &rows[*index];
-            ListRow::new(row.label.clone()).icon(badges[*index].icon()).trailing(row.group.clone())
-        };
+            // Show which row Enter will add while the field keeps focus
+            let lead = craft_ui::contract::lead_position(ui.ctx(), list_id).unwrap_or(0).min(rows.len().saturating_sub(1));
+            let shown = if rows.is_empty() { craft_behavior::Selection::default() } else { craft_behavior::Selection::single(lead) };
+            let list = List::new(tr("Search results"))
+                .id(list_id)
+                .select(craft_ui::contract::SelectMode::Single)
+                .selection(Bind::given(shown))
+                .activate(ActivateOn::Click)
+                .lead_on_open(LeadOnOpen::First)
+                .empty(tr("No matching node"))
+                .max_rows(MAX_VISIBLE_ROWS)
+                .rows_stamp(stamp);
+            let env = craft_ui::runtime::env::Env::of(ui);
+            let cx = craft_ui::style::StyleCx::of_env(ui.ctx(), &env);
+            let palette = NodePalette::from_style(&cx);
+            let badges: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let kind = match &row.pick {
+                        SearchPick::Definition(def) => NodeType::Material(def),
+                        SearchPick::Graph { .. } => NodeType::Material("graph_instance"),
+                        SearchPick::Function(FunctionLibraryDrag::Operation(op)) => NodeType::Function(op),
+                        SearchPick::Function(FunctionLibraryDrag::Instance { .. }) => NodeType::Function("instance"),
+                    };
+                    NodeBadge::new(kind, &palette, &cx)
+                })
+                .collect();
+            let mut item = |index: &usize, _cx: &mut craft_ui::contract::ItemCx<'_, '_, usize>| {
+                let row = &rows[*index];
+                ListRow::new(row.label.clone()).icon(badges[*index].icon()).trailing(row.group.clone())
+            };
 
-        let response = list.show_items(ui, &SearchRows(&rows), &mut item);
-        for event in response.events {
-            if let CollectionEvent::Activate(index) = event {
-                picked = rows.get(index).map(|candidate| candidate.pick.clone());
+            let response = list.show_items(ui, &SearchRows(&rows), &mut item);
+            for event in response.events {
+                if let CollectionEvent::Activate(index) = event {
+                    picked = rows.get(index).map(|candidate| candidate.pick.clone());
+                }
             }
-        }
+        });
     });
     if let Some(search) = app.graph.search.as_mut() {
         search.text = text;

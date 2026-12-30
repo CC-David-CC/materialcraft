@@ -47,20 +47,24 @@ impl AnnotationTarget {
 
     /// Copy the annotations owned by this canvas.
     pub fn items(&self, session: &Session) -> Result<CanvasAnnotations> {
+        self.items_in(session.graph()?)
+    }
+
+    fn items_in(&self, graph: &Graph) -> Result<CanvasAnnotations> {
         Ok(match self {
-            Self::Graph => {
-                let graph = session.graph()?;
-                CanvasAnnotations { frames: graph.frames.clone(), comments: graph.comments.clone(), pins: graph.pins.clone() }
-            }
-            Self::Function { target } => target.current(session)?.annotations.clone(),
-            Self::Pattern { owner } => SelectionTarget::pattern(session, *owner)?.annotations.clone(),
+            Self::Graph => CanvasAnnotations { frames: graph.frames.clone(), comments: graph.comments.clone(), pins: graph.pins.clone() },
+            Self::Function { target } => target.in_graph(graph)?.annotations.clone(),
+            Self::Pattern { owner } => SelectionTarget::pattern_in(graph, *owner)?.annotations.clone(),
         })
     }
 
     pub(crate) fn replace(&self, session: &mut Session, items: CanvasAnnotations) -> Result<()> {
+        self.replace_in(session.graph_mut()?, items)
+    }
+
+    fn replace_in(&self, graph: &mut Graph, items: CanvasAnnotations) -> Result<()> {
         match self {
             Self::Graph => {
-                let graph = session.graph_mut()?;
                 // Only an added annotation uses an id
                 if items.frames.len() > graph.frames.len() || items.comments.len() > graph.comments.len() || items.pins.len() > graph.pins.len() {
                     graph.next_id = id_counter(graph, &items);
@@ -71,17 +75,38 @@ impl AnnotationTarget {
                 graph.pins = items.pins;
             }
             Self::Function { target } => {
-                let mut function = target.current(session)?.clone();
+                let mut function = target.in_graph(graph)?.clone();
                 function.annotations = items;
-                target.replace(session, function)?;
+                target.replace_in(graph, function)?;
             }
             Self::Pattern { owner } => {
-                let mut graph = SelectionTarget::pattern(session, *owner)?.clone();
-                graph.annotations = items;
-                session.graph_mut()?.node_mut(*owner)?.params.insert("pattern".into(), Value::PatternGraph(Box::new(graph)));
+                let mut pattern = SelectionTarget::pattern_in(graph, *owner)?.clone();
+                pattern.annotations = items;
+                graph.node_mut(*owner)?.params.insert("pattern".into(), Value::PatternGraph(Box::new(pattern)));
             }
         }
         Ok(())
+    }
+
+    /// A locked inspector supplies its original canvas and graph. Canvas gestures still
+    /// use selection resolution and reject a changed active graph.
+    pub(crate) fn edit(session: &mut Session, params: &Json, id: u64, label: &str, change: impl FnOnce(&mut CanvasAnnotations) -> Result<()>) -> Result<Json> {
+        let owner = crate::GraphTarget::resolve(session, params)?;
+        let canvas = match params.get("canvas") {
+            Some(value) if params.get("document").is_some_and(Json::is_u64) && params.get("graph").is_some_and(Json::is_u64) => {
+                let target: Self = serde_json::from_value(value.clone()).map_err(|_| bad("graph annotation", "invalid canvas"))?;
+                if matches!(target, Self::Function { target: FunctionGraphTarget::Graph }) { Self::Graph } else { target }
+            }
+            Some(_) => return Err(bad("graph annotation", "a canvas needs a document and graph index")),
+            None if owner == crate::GraphTarget::active(session) => Self::resolve(session, params)?,
+            None => return Err(bad("graph annotation", "a background edit requires the owning canvas")),
+        };
+        let mut items = canvas.items_in(owner.get(session)?)?;
+        change(&mut items)?;
+        owner.edit_merged(session, &format!("{label}:{}:{canvas:?}:{id}", owner.graph), label, |package| {
+            canvas.replace_in(package.graph_mut(owner.graph)?, items)?;
+            Ok(Json::Null)
+        })
     }
 
     pub(crate) fn next_id(&self, session: &Session, items: &CanvasAnnotations) -> Result<u64> {

@@ -57,3 +57,4 @@ mod preview_binding;
 
 mod resource;
 mod resource_replacement;
+pub(crate) use resource_replacement::is_font;

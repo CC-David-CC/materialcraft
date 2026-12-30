@@ -216,9 +216,10 @@ fn batch(args: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
 
 fn new(a: &NewArgs, out: &mut dyn Write) -> Result<(), CliError> {
     let mut h = open(Path::new("sample"), false)?;
-    h.command_run("file.newPackage", json!({"name": a.name.as_deref().unwrap_or("Untitled package")}))?;
-    h.command_run("file.new", json!({"template": a.template, "size": a.size.unwrap_or(1024), "name": a.name}))?;
-    h.command_run("graph.delete", json!({"graph": 0}))?;
+    h.command_run("file.newPackage", json!({"name": a.name.as_deref().unwrap_or("Untitled package"),"empty":true}))?;
+    if a.template != "package" {
+        h.command_run("file.new", json!({"template": a.template, "size": a.size.unwrap_or(1024), "name": a.name}))?;
+    }
     print(out, &h.save(Some(unicode(&a.output)?))?)?;
     Ok(())
 }

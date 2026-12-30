@@ -39,13 +39,18 @@ fn add_node(session: &mut Session, parameters: &Value) -> Result<Value> {
         None | Some(Value::Null) => session.document_id,
         Some(value) => value.as_u64().ok_or_else(|| bad(command, "document must be an open document id"))?,
     };
-    let mut resource = session
+    let resource = session
         .open_packages()
         .into_iter()
         .find(|entry| entry.0 == document)
         .and_then(|entry| entry.1.resource(name))
         .cloned()
         .ok_or_else(|| bad(command, "The source resource is no longer available"))?;
+    place(session, resource, document != session.document_id, point(parameters, "at").unwrap_or([0.0; 2]))
+}
+
+pub(crate) fn place(session: &mut Session, mut resource: materialcraft_core::Resource, copy: bool, at: [f32; 2]) -> Result<Value> {
+    let command = "graph.resource.add";
     if resource.bytes.is_empty() {
         return Err(bad(command, "The source resource is missing"));
     }
@@ -54,8 +59,11 @@ fn add_node(session: &mut Session, parameters: &Value) -> Result<Value> {
         return Err(bad(command, "A 3D resource cannot be added to a graph; show it in the 3D view instead"));
     }
 
-    let definition = if resource.file.to_ascii_lowercase().ends_with(".svg") { "svg" } else { "bitmap" };
-    let copy = document != session.document_id;
+    let definition = match materialcraft_formats::resource_kind(&resource.file) {
+        materialcraft_formats::ResourceKind::Bitmap => "bitmap",
+        materialcraft_formats::ResourceKind::Svg => "svg",
+        _ => return Err(bad(command, "Only bitmap or vector images can be added to the graph")),
+    };
     if copy {
         if session.pkg.resources.len() >= 4096 || resource.bytes.len() > 64 << 20 {
             return Err(bad(command, "Resources are limited to 64 MiB per file and 4096 files per package"));
@@ -65,7 +73,6 @@ fn add_node(session: &mut Session, parameters: &Value) -> Result<Value> {
         resource.source.clear();
         resource.name = crate::file_cmds::resource_name(&session.pkg, "Resources", &resource.name);
     }
-    let at = point(parameters, "at").unwrap_or([0.0; 2]);
     session.edit("Add resource to graph", |session| {
         let name = resource.name.clone();
         if copy {

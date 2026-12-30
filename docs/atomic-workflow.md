@@ -6,7 +6,7 @@ implementations have been removed.
 
 ## Try it
 
-Choose **File → New → Atomic sample**, or open [`examples/atomic_sample.sbs`](../examples/atomic_sample.sbs).
+Choose **File → Open** and select [`examples/atomic_sample.sbs`](../examples/atomic_sample.sbs).
 The sample connects a value input to a multiplication function, feeds that value into a pixel
 function, combines its gradient with an iterated pattern, and blurs the result. It has an image
 output and a value output.
@@ -71,9 +71,10 @@ The [catalog status](node-catalog-parity.md) records the current 25 primitives p
 input/output entries.
 
 Image primitives have individual files in `crates/nodes/src/atomic/`. Function evaluation and
-pattern traversal have separate modules. Document types come from
-[`craft-material-document`](https://github.com/storytold/craft-libs/tree/main/crates/material-document),
-which the code imports as `materialcraft_core`. SBS parsing and writing live under `crates/formats/src/sbs/`.
+pattern traversal have separate modules. [`materialcraft-core`](../crates/core/) extends
+[`craft-material-document`](https://github.com/storytold/craft-libs/tree/main/crates/material-document)
+with MaterialCraft's package, graph, node and resource containers, graph template settings,
+output usages and preview channels. SBS parsing and writing live under `crates/formats/src/sbs/`.
 
 ## Files and execution
 
@@ -105,9 +106,9 @@ checks, undo, embedded SVG, function control flow, cycle rejection and execution
 
 ## Graph editing
 
-Node placement and dragging snap to the 32-unit grid by default. The graph toolbar and Tools
-menu toggle snapping. Function nodes use the same setting. Opening an SBS preserves its saved
-positions; snapping takes effect when nodes are placed or moved.
+Node placement and dragging snap to the 32-unit grid by default. Toggle **Snap to grid**
+in **Preferences → Graph**. Function nodes use the same setting. Opening an SBS preserves
+its saved positions. Snapping takes effect when nodes are placed or moved.
 
 A new Value Processor has a Float input named `value1` and a function that returns it. Its
 separate `Image 0` input is for image sampling. Drag an Input Value output to the orange value

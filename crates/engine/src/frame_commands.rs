@@ -1,4 +1,4 @@
-use crate::commands::{CommandSpec, bad, boolp, has_graph, point, strp, u64p};
+use crate::commands::{CommandSpec, always, bad, boolp, has_graph, point, strp, u64p};
 use crate::graph_cmds::nodes_rect;
 use crate::{AnnotationSelection, Result, Session, cmd};
 use materialcraft_core::Frame;
@@ -15,7 +15,15 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             has_graph,
             frame_add
         ),
-        cmd!("graph.frame.edit", "Edit frame", [], None, "{id, title?, titleVisible?, description?, rect?, color?}", has_graph, frame_edit),
+        cmd!(
+            "graph.frame.edit",
+            "Edit frame",
+            [],
+            None,
+            "{id, title?, titleVisible?, description?, rect?, color?, document?, graph?, canvas?}",
+            always,
+            frame_edit
+        ),
         cmd!("graph.frame.delete", "Delete frame", [], None, "{id}", has_graph, frame_delete),
         cmd!("graph.frame.move", "Move frame and contents", [], None, "{id, by: [dx, dy], snapToGrid?}", has_graph, frame_move),
     ]
@@ -88,12 +96,10 @@ fn frame_add(session: &mut Session, parameters: &J) -> Result<J> {
 }
 
 fn frame_edit(session: &mut Session, parameters: &J) -> Result<J> {
-    let target = crate::AnnotationTarget::resolve(session, parameters)?;
     let id = u64p(parameters, "id").ok_or_else(|| bad("graph.frame.edit", "`id` is required"))?;
     let color = color_of("graph.frame.edit", parameters)?;
 
-    session.edit_merged(&format!("frame:{target:?}:{id}"), "Edit frame", |session| {
-        let mut items = target.items(session)?;
+    crate::AnnotationTarget::edit(session, parameters, id, "Edit frame", |items| {
         let frame = items.frames.iter_mut().find(|frame| frame.id == id).ok_or_else(|| bad("graph.frame.edit", format!("no frame {id}")))?;
         if let Some(text) = strp(parameters, "title") {
             frame.title = text.into();
@@ -110,9 +116,7 @@ fn frame_edit(session: &mut Session, parameters: &J) -> Result<J> {
         if let Some(color) = color {
             frame.color = color;
         }
-
-        target.replace(session, items)?;
-        Ok(J::Null)
+        Ok(())
     })
 }
 

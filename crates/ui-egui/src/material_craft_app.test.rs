@@ -348,6 +348,9 @@ mod unsaved_state_tests {
         assert!(a.unsaved.is_none());
         assert!(a.session.pkg.graphs.is_empty());
         assert!(a.session.open_packages().is_empty());
+        for (panel, action) in [("properties", "pin"), ("view2d", "pin"), ("graph", "undock")] {
+            assert!(crate::docking::title_actions::request(&mut a, &serde_json::json!({"panel": panel, "action": action})).is_err());
+        }
     }
 }
 

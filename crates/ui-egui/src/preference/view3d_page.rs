@@ -1,8 +1,8 @@
 //! Preferences ▸ 3D View: what a new 3D view shows and how its camera moves
 
-use craft_ui::contract::Entry;
 use craft_ui::patterns::preferences::{GroupSpec, PageSpec, PrefValue, RowKind, RowSpec};
 use egui::Ui;
+use materialcraft_engine::View3d;
 use materialcraft_engine::geom::view::Background;
 
 use super::preferences_page::{VIEW3D, VIEW3D_TITLE};
@@ -15,23 +15,17 @@ const SAMPLES: &str = "view3d.samples";
 const PAN_LIMIT: &str = "view3d.panLimit";
 const PAN_SPEED: &str = "view3d.panSpeed";
 
-/// The renderer's rays per pixel side, with the option ids and names the sample count list shows
-const SAMPLE_COUNTS: [(u32, &str, &str); 4] = [(1, "1", "Low (1 spp)"), (2, "2", "Medium (4 spp)"), (3, "3", "9 spp"), (4, "4", "High (16 spp)")];
 /// The furthest the 3D camera's target may move from the mesh, in mesh radii
 const MAX_PAN_LIMIT: f64 = 20.0;
 
-pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
-    let view = prefs.initial_view3d();
-    let samples = SAMPLE_COUNTS.iter().find(|(count, ..)| *count == view.samples).map_or("", |(_, id, _)| *id);
-    let options = SAMPLE_COUNTS.iter().map(|(_, id, label)| Entry::new(*id, tr(label))).collect();
-
+pub(super) fn page() -> PageSpec<'static> {
     let mut page = PageSpec::new(VIEW3D, tr(VIEW3D_TITLE), Vec::new());
     page.groups = vec![
         GroupSpec::new(
-            Some(tr("Misc")),
+            Some(tr("Display")),
             vec![
-                RowSpec::new(BACKGROUND, tr("Environment shown behind the mesh by default"), RowKind::Bool(view.background == Background::Environment)),
-                RowSpec::new(SAMPLES, tr("Sample count"), RowKind::choice(samples, options)),
+                RowSpec::new(BACKGROUND, tr("Background"), RowKind::Custom).keywords(tr("Environment shown behind the mesh by default")),
+                RowSpec::new(SAMPLES, tr("Sample count"), RowKind::Custom),
             ],
         ),
         GroupSpec::new(
@@ -43,20 +37,30 @@ pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
 }
 
 pub(super) fn set(prefs: &mut Prefs, key: &str, value: PrefValue) {
-    match (key, value) {
-        (BACKGROUND, PrefValue::Bool(shown)) => {
-            edit_view(prefs, |view| view.background = if shown { Background::Environment } else { materialcraft_engine::View3d::default().background });
-        }
-        (SAMPLES, PrefValue::Choice(id)) => {
-            if let Some((count, ..)) = SAMPLE_COUNTS.iter().find(|(_, known, _)| *known == id) {
-                edit_view(prefs, |view| view.samples = *count);
-            }
-        }
-        _ => {}
+    if let (BACKGROUND, PrefValue::Bool(shown)) = (key, value) {
+        edit_view(prefs, |view| view.background = if shown { Background::Environment } else { View3d::default().background });
     }
 }
 
 pub(super) fn custom_row(prefs: &mut Prefs, ui: &mut Ui, key: &str) -> bool {
+    if key == BACKGROUND {
+        let mut shown = prefs.initial_view3d().background == Background::Environment;
+        let changed = super::check(ui, tr("Environment shown behind the mesh by default"), &mut shown);
+        if changed {
+            set(prefs, key, PrefValue::Bool(shown));
+        }
+        return changed;
+    }
+
+    if key == SAMPLES {
+        let mut samples = f64::from(prefs.initial_view3d().samples);
+        let changed = slider(ui, tr("Sample count"), &mut samples, 1.0..=f64::from(View3d::MAX_SAMPLES), 1.0, 0);
+        if changed {
+            edit_view(prefs, |view| view.samples = samples.round() as u32);
+        }
+        return changed;
+    }
+
     let (label, value, range, step, decimals) = match key {
         PAN_LIMIT => (tr("3D pan limit (mesh radii)"), &mut prefs.camera.pan_limit, 0.0..=MAX_PAN_LIMIT, 0.1, 1),
         PAN_SPEED => (tr("3D pan speed"), &mut prefs.camera.pan_speed, 0.1..=4.0, 0.01, 2),
@@ -73,7 +77,7 @@ pub(super) fn custom_row(prefs: &mut Prefs, ui: &mut Ui, key: &str) -> bool {
 pub(super) fn reset(prefs: &mut Prefs, defaults: &Prefs) {
     prefs.camera = defaults.camera;
     if let Some(view) = &mut prefs.default_view3d {
-        let built_in = materialcraft_engine::View3d::default();
+        let built_in = View3d::default();
         view.background = built_in.background;
         view.samples = built_in.samples;
     }

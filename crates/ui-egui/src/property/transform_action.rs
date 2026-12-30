@@ -1,7 +1,6 @@
 //! Rotate, mirror and scale the displayed output of a node with a 2×2 transform matrix.
 
 use crate::{MaterialCraftApp, i18n::tr};
-use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Row;
 use egui::Ui;
@@ -57,7 +56,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: NodeId, parame
     let mut draft = app.controls_for(node).transforms.get(&key).copied().unwrap_or([0.0, 100.0, 100.0]);
     for (i, (caption, action)) in [("Angle (degrees)", "Apply angle"), ("Width (%)", "Apply width"), ("Height (%)", "Apply height")].into_iter().enumerate() {
         ui.push_id(action, |ui| {
-            super::caption::caption(ui, tr(caption), false);
+            super::caption::variable(ui, tr(caption), false);
             craft_ui::layout_components::Grid::new(super::FIELD_AND_ACTION).fill_width().show(ui, |ui, _| {
                 let mut number = Some(draft[i]);
                 let _ = craft_ui::text::NumberField::new(tr(caption), Bind::bound(&mut number))
@@ -69,7 +68,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: NodeId, parame
                 if let Some(value) = number {
                     draft[i] = value;
                 }
-                if Button::new(tr(action)).show(ui).clicked() {
+                if super::action_button(ui, tr(action)).show(ui).clicked() {
                     let value = draft[i] as f32;
                     picked = Some(match i {
                         0 => TransformAction::Rotate(value),
@@ -84,7 +83,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: NodeId, parame
     let mut buttons = |ui: &mut Ui, actions: &[(&'static str, TransformAction)]| {
         let _ = Row::new().show(ui, |ui, _| {
             for (label, action) in actions {
-                if Button::new(tr(label)).show(ui).clicked() {
+                if super::action_button(ui, tr(label)).show(ui).clicked() {
                     picked = Some(*action);
                 }
             }

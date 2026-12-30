@@ -2,7 +2,6 @@
 //! remove, as the reference's library does.
 
 use craft_behavior::IconId;
-use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
@@ -34,16 +33,12 @@ pub(super) fn can_add_filter(app: &MaterialCraftApp, key: &str) -> bool {
 
 /// The toolbar over the tree: Add folder, Add a new filter (under the selected top category or folder) and Edit item
 /// (opens the editor strip for the selected row).
-pub(super) fn toolbar(app: &mut MaterialCraftApp, ui: &mut Ui) {
+pub(super) fn toolbar_buttons(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let selected = app.ui.library_category.clone();
     let filter_parent = can_add_filter(app, &selected);
-    let (mut folder, mut filter, mut edit) = (false, false, false);
-
-    Bar::new(tr("Library folder tools"), BarKind::Tool).compact().show(ui, |ui, _| {
-        folder = button(ui, "new_folder", "Add folder", true).clicked();
-        filter = button(ui, "square_plus", "Add a new filter", filter_parent).clicked();
-        edit = button(ui, "pencil", "Edit item", !selected.is_empty()).clicked();
-    });
+    let folder = button(ui, "new_folder", "Add folder", true).clicked();
+    let filter = button(ui, "square_plus", "Add a new filter", filter_parent).clicked();
+    let edit = button(ui, "pencil", "Edit item", !selected.is_empty()).clicked();
 
     if folder {
         add_folder(app);

@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 pub struct PreviewTargets<'a> {
     pub graph: usize,
     pub materials: &'a BTreeSet<usize>,
+    /// Active and pinned assignments. Without an explicit view use each graph's automatic channels.
+    pub previews: &'a [crate::MaterialPreview],
     pub image: Option<(usize, NodeId)>,
 }
 
@@ -28,7 +30,8 @@ impl PreviewTargets<'_> {
         let graph = self.graph;
         let image = self.image.filter(|(source, _)| *source != graph && !self.materials.contains(source));
         let empty = PreviewSampling::default();
-        let cook = async |index| {
+        let mut remaining = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).material_budget();
+        let mut cook = async |index| {
             let mut options = options.clone();
             if index != graph {
                 options.disable_editor_preview();
@@ -45,6 +48,9 @@ impl PreviewTargets<'_> {
 
             options.previous_sampling = Some(previous.get(&index).map_or(&empty, Arc::as_ref));
             let mut cooked = materialcraft_eval::cook_with_slices(package, index, &options, cache, slice_ms).await;
+            if self.materials.contains(&index) {
+                crate::material_preview::prepare_planes(package, index, &mut cooked, self.previews, &mut remaining, options.cancel);
+            }
             if cooked.nodes.values().any(|node| node.error.is_some()) {
                 cooked.preview_sampling = previous.get(&index).cloned();
             }

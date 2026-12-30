@@ -23,7 +23,6 @@ fn open_from_the_graph_menu(harness: &mut Harness<'static, MaterialCraftApp>, it
     harness.get(By::new().role(Role::TreeItem).label(graph.as_str())).click_secondary();
     harness.run_steps(3);
 
-    // The menu's command row, not the identically named toolbar button
     harness.get(By::new().role(Role::MenuItem).label(item)).click();
     harness.run_steps(3);
 }

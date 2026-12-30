@@ -26,6 +26,10 @@ pub fn session(session: &Session, requested_graph: Option<usize>) -> J {
     let mut means = session.inspection_means.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous = std::mem::take(&mut *means);
     let graph_index = requested_graph.unwrap_or(session.graph);
+    let rendered = session.rendered_view3d();
+    let material_models = std::iter::once((rendered.shader, &rendered.disabled, rendered.scattering_enabled(None)))
+        .chain(rendered.materials.iter().map(|slot| (slot.shader, &slot.disabled, rendered.scattering_enabled(Some(slot)))))
+        .collect::<Vec<_>>();
     let graph = session.pkg.graphs.get(graph_index);
     let cooked = (graph_index == session.graph).then_some(&session.cooked);
     if let Some(cooked) = cooked {
@@ -47,6 +51,9 @@ pub fn session(session: &Session, requested_graph: Option<usize>) -> J {
             "seed": graph.seed,
             "seedMode": graph.seed_mode,
             "attributes": graph.attributes,
+            "materialModel": graph.material_model,
+            "icon": graph.icon,
+            "template": graph.template,
             "exposed": graph.exposed,
             "presets": graph.presets,
             "inputs": graph.inputs,
@@ -75,6 +82,7 @@ pub fn session(session: &Session, requested_graph: Option<usize>) -> J {
                     "bindings": node.bindings,
                     "functions": node.functions,
                     "inputValues": node.input_values,
+                    "imageInputs": node.image_inputs,
                     "base": node.base,
                     "disabled": node.disabled,
                     "inputs": inputs.iter().map(|port| &port.id).collect::<Vec<_>>(),
@@ -105,6 +113,8 @@ pub fn session(session: &Session, requested_graph: Option<usize>) -> J {
         if let Some(function) = &graph.seed_function {
             result["seedFunction"] = json!(function);
         }
+        result["pixelSize"] = json!(graph.pixel_size);
+        result["pixelSizeMode"] = json!(graph.pixel_size_mode);
         result["pixelRatio"] = json!(graph.pixel_ratio);
         result["pixelRatioMode"] = json!(graph.pixel_ratio_mode);
         result["tiling"] = json!(graph.tiling);
@@ -129,7 +139,7 @@ pub fn session(session: &Session, requested_graph: Option<usize>) -> J {
             "cachePlanes": session.cooked.preview_cache.len()},
         "documents": session.inspect_documents(),
         "graphTabs": session.inspect_graph_tabs(),
-        "package": session.has_package().then(|| json!({"name": session.pkg.name, "path": session.path, "modified": session.modified, "folders": session.pkg.folder_paths(), "folderDescriptions": session.pkg.folder_descriptions, "warnings": session.load_warnings, "resources": session.pkg.resources.iter().map(|entry| json!({"name": entry.name, "folder": entry.folder, "file": entry.file, "missing": entry.bytes.is_empty(), "bytes": entry.bytes.len()})).collect::<Vec<_>>()})),
+        "package": crate::package_property_commands::inspect(session, session.document_id).ok(),
         "graphs": session.pkg.graphs.iter().enumerate().map(|(index, graph)| json!({"index": index, "name": graph.name, "path": graph.sbs_path(), "nodes": graph.nodes.len(), "kind": graph.kind()})).collect::<Vec<_>>(),
         "openGraph": graph.map(|_| session.graph),
         "graph": graph_json,
@@ -138,11 +148,25 @@ pub fn session(session: &Session, requested_graph: Option<usize>) -> J {
         "selection": session.selection.iter().map(|index| index.0).collect::<Vec<_>>(),
         "view2d": session.view2d,
         "view3d": session.view3d,
+        "effectiveShader": rendered.shader.id(),
         "material3d": {
             "assignments": session.material_preview,
+            "graphValues": session.material_graph_values(),
+            "storedOnly": materialcraft_geom::view::PARAMETERS.iter().filter(|parameter| !parameter.rendered).map(|parameter| parameter.id).collect::<Vec<_>>(),
             "channels": session.material_preview.sources(&session.pkg).into_iter().map(|(channel, source)| {
-                let image = session.material_image(&source);
-                json!({"channel": channel, "source": source, "size": image.map(|image| [image.width(), image.height()]), "mean": image.map(&mut mean)})
+                let image = session.channel_output(channel, &source).and_then(materialcraft_eval::NodeOutput::as_image);
+                let usage = source.usage(&session.pkg, channel);
+                let automatic = !session.material_preview.channels.contains_key(&channel);
+                let parameter = materialcraft_geom::view::PARAMETERS.iter().find(|parameter| parameter.usage == Some(channel.switch().id()));
+                let enabled = material_models.iter().enumerate().filter_map(|(index, &(shader, disabled, scatter))| {
+                    let parameter = parameter?;
+                    let scattering = parameter.group == "Subsurface";
+                    (parameter.applies_to(shader) && !disabled.contains(parameter.id) && (!scattering || scatter)).then_some(index)
+                }).collect::<Vec<_>>();
+                json!({"channel": channel, "source": source, "automatic": automatic, "usage": usage,
+                    "parameter": parameter.map(|p| p.id), "enabledSlots": enabled, "scalar": channel.is_scalar(),
+                    "size": image.map(|image| [image.width(), image.height()]), "mean": image.map(&mut mean),
+                    "error": session.channel_error(channel, &source)})
             }).collect::<Vec<_>>(),
         },
         "camera": session.camera,

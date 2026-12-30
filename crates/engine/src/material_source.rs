@@ -10,6 +10,25 @@ pub struct MaterialSource {
 }
 
 impl MaterialSource {
+    /// First supported assignment of this output to the requested material channel.
+    pub fn usage(&self, package: &Package, channel: materialcraft_core::MaterialChannel) -> Option<materialcraft_core::UsageBinding> {
+        let node = package.graphs.get(self.graph)?.node(self.node).ok()?;
+        if node.def != "output" {
+            return None;
+        }
+        node.usage_bindings()
+            .into_iter()
+            .find(|usage| materialcraft_core::MaterialChannel::from_usage(&usage.name) == Some(channel) && Self::component_mask(usage).is_some())
+    }
+
+    pub fn component_mask(usage: &materialcraft_core::UsageBinding) -> Option<&'static str> {
+        let raw = usage.components.as_deref().unwrap_or_default().trim();
+        if raw.is_empty() {
+            return Some("RGBA");
+        }
+        ["RGBA", "RGB", "RG", "R", "G", "B", "A"].into_iter().find(|mask| mask.eq_ignore_ascii_case(raw))
+    }
+
     pub fn is_image(&self, package: &Package) -> bool {
         let mut graph_index = self.graph;
         let mut node_id = self.node;

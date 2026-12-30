@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-fn references(package: &Package) -> impl Iterator<Item = &str> {
+pub(crate) fn references(package: &Package) -> impl Iterator<Item = &str> {
     package
         .graphs
         .iter()
@@ -172,9 +172,14 @@ impl Session {
         loop {
             for (_, package, path, _) in self.open_packages() {
                 let Some(path) = path else { continue };
-                let same = sources
-                    .get(path)
-                    .is_some_and(|source| source.graphs == package.graphs && source.resources == package.resources && source.name == package.name);
+                let same = sources.get(path).is_some_and(|source| {
+                    source.graphs == package.graphs
+                        && source.resources == package.resources
+                        && source.name == package.name
+                        && source.description == package.description
+                        && source.metadata == package.metadata
+                        && source.folder_descriptions == package.folder_descriptions
+                });
                 if !same {
                     let mut source = package.clone();
                     source.dependencies.clear();

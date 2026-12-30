@@ -6,6 +6,8 @@ use super::View3d;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RenderResolution {
+    // Older partial resolution objects omitted the fixed mode
+    #[serde(default)]
     pub viewport: bool,
     pub size: [u32; 2],
     pub scale: u32,
@@ -13,16 +15,11 @@ pub struct RenderResolution {
 
 impl Default for RenderResolution {
     fn default() -> Self {
-        Self { viewport: false, size: [1920, 1080], scale: 100 }
+        Self { viewport: true, size: [1920, 1080], scale: 100 }
     }
 }
 
 impl RenderResolution {
-    /// Before the renderer had its own settings, a camera without an override filled the viewport.
-    pub(super) fn legacy() -> Self {
-        Self { viewport: true, ..Self::default() }
-    }
-
     pub(super) fn sanitized(mut self) -> Self {
         self.size = self.size.map(|side| side.clamp(View3d::MIN_RENDER_SIDE, View3d::MAX_RENDER_SIDE));
         if !View3d::RENDER_SCALES.contains(&self.scale) {

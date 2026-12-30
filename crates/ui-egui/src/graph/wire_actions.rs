@@ -7,6 +7,22 @@ use craft_ui::{contract::ShowContainer as _, menu::Menu};
 use egui::Pos2;
 use serde_json::{Value, json};
 
+/// Resolve live Function or FX-Map links in pick order. Index only the selection,
+/// so looking up a few wires does not allocate an entry for every graph edge.
+pub(crate) fn selected_links(ids: &[u64], mut wires: impl Iterator<Item = WireRef>) -> Vec<WireRef> {
+    if let [id] = ids {
+        return wires.find(|wire| super::wire_id(wire) == *id).into_iter().collect();
+    }
+
+    let mut picked: std::collections::HashMap<_, _> = ids.iter().map(|id| (*id, None)).collect();
+    for wire in wires {
+        if let Some(hit) = picked.get_mut(&super::wire_id(&wire)) {
+            *hit = Some(wire);
+        }
+    }
+    ids.iter().filter_map(|id| picked.remove(id).flatten()).collect()
+}
+
 /// Runs an edit against the selected links and clears their selection after deletion.
 pub(crate) fn edit(
     app: &mut MaterialCraftApp,

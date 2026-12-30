@@ -8,7 +8,7 @@ pub struct ExportFormat {
 }
 
 /// Formats listed before MaterialCraft can write them, so their exporter can be connected later
-const PLANNED: &[(&str, &str)] = &[("dds", "DirectDraw Surface"), ("psd", "PSD"), ("surface", "Raw surface"), ("tif", "TIFF")];
+const PLANNED: &[(&str, &str)] = &[("psd", "PSD"), ("surface", "Raw surface"), ("tif", "TIFF")];
 
 impl ExportFormat {
     /// The engine's export formats, then the planned ones

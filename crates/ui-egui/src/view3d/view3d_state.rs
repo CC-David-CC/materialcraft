@@ -57,6 +57,8 @@ pub struct View3dState {
     pub(super) job: Option<FrameJob>,
     pub render_ms: f32,
     pub(super) map_error: bool,
+    /// The current frame needs more material inputs than the viewport can bind.
+    pub(crate) material_map_limit: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) gpu: Option<super::gpu_view::GpuView>,
     pub gpu_renders: u64,
@@ -71,13 +73,15 @@ pub struct View3dState {
     pub tool: Tool,
     /// A primary click picks the mesh while dragging still operates the camera or light
     pub selection_tool: bool,
+    /// Optional canvas color for the studio preview. The document keeps its export background.
+    pub(super) studio_background: Option<craft_theme::Rgba>,
     /// The backdrop to restore when the environment button is switched off
     pub(super) previous_background: materialcraft_engine::geom::view::Background,
     /// What the Properties panel shows of the 3D view, with what else was inspected when it was
     /// chosen: picking a node or a graph afterwards takes the panel back
     pub(super) inspected: Option<(Subject, u64)>,
     /// The material the Material page edits: 0 the default, 1 onward the added ones
-    pub(super) material_index: usize,
+    pub(crate) material_index: usize,
     /// The GPU path tracer's frame so far: its view's key, the rays per pixel summed and the time all its passes took
     pub(super) path_progress: Option<(u64, u32, f32)>,
     /// Materials ▸ Add's name dialog, while it is open
@@ -105,10 +109,17 @@ impl View3dState {
         self.selected = selected;
     }
 
-    /// Discard a selection before its slot can be reused by a different material.
-    pub(crate) fn reconcile_material(&mut self, command: &str, params: &serde_json::Value, remaining: usize, document_changed: bool) {
-        let removed_or_shifted = command == "view.3d.material.remove"
-            && params.get("materialIndex").and_then(serde_json::Value::as_u64).is_some_and(|index| index <= self.material_index as u64);
+    /// Keep the inspected material and light tool on valid scene objects.
+    pub(crate) fn reconcile_scene(
+        &mut self,
+        command: &str,
+        params: &serde_json::Value,
+        view: &materialcraft_engine::View3d,
+        document_changed: bool,
+        pin: &mut Option<crate::properties::PinnedProperties>,
+    ) {
+        let remaining = view.materials.len();
+        let removed = if command == "view.3d.material.remove" { params["materialIndex"].as_u64().and_then(|index| usize::try_from(index).ok()) } else { None };
         let replaced = document_changed
             || matches!(
                 command,
@@ -123,11 +134,37 @@ impl View3dState {
             )
             || command.starts_with("file.new");
 
-        if removed_or_shifted || replaced || self.material_index > remaining {
+        if let Some(crate::properties::PinnedProperties::View3d { subject, material_index }) = pin
+            && matches!(subject, Subject::Material | Subject::MaterialInput(_))
+        {
+            // Removing an earlier material shifts the pinned slot down by one
+            if removed.is_some_and(|index| index < *material_index) {
+                *material_index -= 1;
+            } else if replaced || removed == Some(*material_index) || *material_index > remaining || !subject.valid_input(view, *material_index) {
+                *pin = None;
+            }
+        }
+
+        if removed.is_some_and(|index| index <= self.material_index) || replaced || self.material_index > remaining {
             self.material_index = 0;
+            if let Some((Subject::MaterialInput(_), _)) = self.inspected {
+                self.inspected = None;
+            }
+        }
+        if let Some((subject, context)) = self.inspected
+            && !subject.valid_input(view, self.material_index)
+        {
+            self.inspected = Some((Subject::Material, context));
+            self.browser.selected = Some(super::scene_item::SceneItem::Material(self.material_index));
         }
         if command == "view.3d.material.remove" || replaced {
             self.browser = super::scene_browser::SceneBrowser::default();
+        } else if let Some(super::scene_item::SceneItem::Light(index)) = self.browser.selected
+            && command == "view.3d"
+            && params[if index == 1 { "light2" } else { "light1" }]["enabled"] == false
+            && !view.lights.get(index).is_some_and(|light| light.enabled)
+        {
+            self.browser.selected = None;
         }
     }
 

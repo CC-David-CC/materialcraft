@@ -349,6 +349,13 @@ fn select_output_switches_between_the_graph_outputs() {
 
     assert_eq!(harness.state().session.view2d.node.map(|node| node.0), Some(outputs[1]));
     assert_eq!(view2d::title(harness.state()), "Roughness - 2D VIEW");
+
+    harness.state_mut().run("graph.node.port_settings", json!({"id": outputs[0], "visibleIf": "false"})).unwrap();
+    harness.state_mut().session.cook();
+    harness.run();
+    click(&mut harness, "Select output");
+    assert!(harness.query_by_label("Basecolor (basecolor)").is_none());
+    assert!(harness.query_by_label("Roughness (roughness)").is_some());
 }
 
 #[test]
@@ -530,4 +537,30 @@ fn a_2d_screenshot_includes_the_loaded_background() {
     let bytes = base64::engine::general_purpose::STANDARD.decode(screenshot["result"]["base64"].as_str().unwrap()).unwrap();
     let pixels = image::load_from_memory(&bytes).unwrap().to_rgba8();
     assert!(pixels.pixels().all(|pixel| pixel.0 == [255, 0, 0, 255]));
+}
+
+#[test]
+fn numbered_output_labels_survive_renaming_and_reopening() {
+    use materialcraft_engine::formats::sbs::{read_sbs, write_sbs};
+
+    let mut app = app(false);
+    let graph = app.session.graph().unwrap();
+    let output = graph.nodes.iter().rfind(|node| node.def == "output").unwrap().id;
+
+    app.run("graph.node.rename", json!({"id":output,"label":"Output 42"})).unwrap();
+    let bytes = write_sbs(&app.session.pkg).unwrap();
+    let reopened = read_sbs(&bytes, "Outputs", &|_| None).unwrap().pkg;
+    let mut session = materialcraft_engine::Session::new(reopened);
+    session.graph = app.session.graph;
+    let mut app = MaterialCraftApp::headless(session, UiState::default());
+    let outputs: Vec<_> = app.session.graph().unwrap().nodes.iter().filter(|node| node.def == "output").map(|node| node.id).collect();
+
+    app.run("view.2d", json!({"node": outputs[1]})).unwrap();
+    app.session.cook();
+    let mut harness = harness(app);
+    click(&mut harness, "Select output");
+
+    assert_eq!(view2d::title(harness.state()), "Output 42 - 2D VIEW");
+    assert!(harness.query_by_label("Output 42 (roughness)").is_some());
+    assert!(harness.query_by_label("Basecolor (basecolor)").is_some());
 }

@@ -182,19 +182,39 @@ fn a_requested_check_shows_its_progress() {
 }
 
 #[test]
+fn escape_dismisses_a_running_check_without_reopening_its_dialog() {
+    let (app, release) = app_with_a_running_check();
+    let mut harness = window(app);
+    assert!(harness.query_by_label_contains("Checking for updates").is_some());
+
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+
+    assert!(harness.query_by_label_contains("Checking for updates").is_none());
+    assert_eq!(harness.state().updates_rt.updater.as_ref().unwrap().status(), &Status::Idle);
+    assert_eq!(crate::shell::modality::Modality::capture(harness.state(), &harness.ctx), crate::shell::modality::Modality::Free);
+    drop(release);
+}
+
+#[test]
 fn the_prompt_and_the_modal_results_hold_the_keyboard() {
     use crate::shell::modality::{Blocker, Modality};
 
     let idle = window(app());
+
     assert_eq!(Modality::capture(idle.state(), &idle.ctx), Modality::Free, "an idle updater holds nothing");
 
     let mut prompted = app();
     offer(prompted.updates_rt.updater.as_mut().unwrap());
     let prompted = window(prompted);
+
+    assert!(prompted.query_by_role_and_label(egui::Role::Dialog, "Update Available").is_some());
     assert_eq!(Modality::capture(prompted.state(), &prompted.ctx), Modality::Blocked(Blocker::Update));
 
     let (app, release) = app_with_a_running_check();
     let checking = window(app);
+
+    assert!(checking.query_by_role_and_label(egui::Role::Dialog, "Check For Updates").is_some());
     let host = craft_ui::shell::WindowDialogs::of(&checking.ctx, &craft_ui::runtime::env::WindowKey::main());
     host.with(|host| assert!(host.get::<UpdateCheckDialog>().is_some(), "the result dialog is open"));
     assert_eq!(Modality::capture(checking.state(), &checking.ctx), Modality::Blocked(Blocker::Dialog), "the result dialog is modal");

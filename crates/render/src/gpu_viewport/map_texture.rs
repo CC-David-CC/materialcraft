@@ -4,21 +4,17 @@ use craft_texture::{Image, Kind};
 use materialcraft_nodes::atomic::MaterialInput;
 use wgpu::util::DeviceExt;
 
-use super::{RenderError, WORKGROUP_SIDE, missing_map::MissingMap, source::Source};
+use super::{RenderError, WORKGROUP_SIDE, map_kind::MapKind, missing_map::MissingMap, source::Source};
 use crate::compute::material_device::resident_plane;
 
 pub(super) const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-// Roughness, metallic, occlusion, opacity, height and scattering keep one half per texel
-const SCALAR_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
-pub(super) const COLOR_TEXEL_BYTES: u64 = size_of::<[u16; 4]>() as u64;
-pub(super) const SCALAR_TEXEL_BYTES: u64 = size_of::<u16>() as u64;
 // Must match LUMINANCE in convert.wgsl
 const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
-// Color channels become RGBA16Float and scalar channels R16Float
+// Hard cutouts add a full-precision mask, with four channels only for color opacity.
 // Queue writes and the scalar unpack keep their staging data until the frame is submitted
 pub(super) fn fits(missing: impl Iterator<Item = MissingMap>, available: impl FnOnce() -> u64) -> bool {
-    const STANDARD_MAP_BYTES: u64 = 4096 * 4096 * COLOR_TEXEL_BYTES;
+    const STANDARD_MAP_BYTES: u64 = 4096 * 4096 * MapKind::Color.texel_bytes();
 
     // One standard map uploaded from the host: its texture plus a staging copy with 256-byte-aligned rows
     const STANDARD_UPLOAD_BYTES: u64 = 2 * STANDARD_MAP_BYTES;
@@ -26,7 +22,7 @@ pub(super) fn fits(missing: impl Iterator<Item = MissingMap>, available: impl Fn
     let mut working = 0_u64;
     for map in missing {
         let [width, height] = map.size;
-        let row = u64::from(width) * map.texel_bytes();
+        let row = u64::from(width) * map.kind.texel_bytes();
         let bytes = row.saturating_mul(u64::from(height));
         if map.allocate {
             largest = largest.max(bytes);
@@ -81,9 +77,9 @@ impl MapTexture {
             }
     }
 
-    /// The texture a replacement of the same size can refill
-    pub fn reusable_for(self, input: MaterialInput<'_>) -> Option<wgpu::Texture> {
-        (self.size == input.size()).then_some(self.texture)
+    /// Decide before memory admission, including when a mask changes between gray and color.
+    pub fn reusable_for(self, index: usize, input: MaterialInput<'_>) -> Option<wgpu::Texture> {
+        (self.size == input.size() && self.texture.format() == MapKind::for_slot(index, input.kind()).format()).then_some(self.texture)
     }
 
     /// Encode device conversions here. The caller uploads host maps once all channels are ready.
@@ -92,7 +88,7 @@ impl MapTexture {
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::ComputePipeline,
         input: MaterialInput<'_>,
-        scalar: bool,
+        slot: MapKind,
         reuse: Option<wgpu::Texture>,
     ) -> Option<Self> {
         let size = input.size();
@@ -103,19 +99,19 @@ impl MapTexture {
         }
 
         // A refilled texture is already initialized, so wgpu does not clear it before the unpack writes it again
-        let reuse = reuse.filter(|texture| [texture.width(), texture.height()] == size && (texture.format() == SCALAR_MAP_FORMAT) == scalar);
-        let texture = reuse.unwrap_or_else(|| map_texture(device, size, scalar));
+        let texture = reuse.unwrap_or_else(|| map_texture(device, size, slot));
         let view = texture.create_view(&Default::default());
         let source = match input {
-            MaterialInput::Device(image) => {
-                let (pixels, layout) = resident_plane(image, device)?;
-                unpack(device, encoder, pipeline, pixels, layout, &texture, &view)?;
-                Source::Device(Arc::downgrade(&image.plane))
-            }
+            MaterialInput::Device(image) => Source::Device(Arc::downgrade(&image.plane)),
             MaterialInput::Host(image) => Source::Host(image.backing()),
         };
 
-        Some(Self { source, size, kind, texture, view })
+        let map = Self { source, size, kind, texture, view };
+        if let MaterialInput::Device(image) = input {
+            let (pixels, layout) = resident_plane(image, device)?;
+            unpack(device, encoder, pipeline, pixels, layout, &map, slot)?;
+        }
+        Some(map)
     }
 }
 
@@ -125,14 +121,14 @@ fn unpack(
     pipeline: &wgpu::ComputePipeline,
     pixels: &wgpu::Buffer,
     layout: u32,
-    texture: &wgpu::Texture,
-    view: &wgpu::TextureView,
+    map: &MapTexture,
+    slot: MapKind,
 ) -> Option<()> {
-    let size = [texture.width(), texture.height()];
-    let scalar = texture.format() == SCALAR_MAP_FORMAT;
+    let size = map.size;
+    let scalar = slot == MapKind::Scalar;
 
     // R16Float is not storage-writable on every adapter: scalar maps are packed two halves per word and copied in
-    let row_bytes = (size[0] * SCALAR_TEXEL_BYTES as u32).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let row_bytes = (size[0] * MapKind::Scalar.texel_bytes() as u32).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let staging = if scalar {
         let bytes = u64::from(row_bytes) * u64::from(size[1]);
         let limits = device.limits();
@@ -150,14 +146,22 @@ fn unpack(
         None
     };
     let words_per_row = row_bytes / size_of::<u32>() as u32;
+    let output_info = if scalar { words_per_row } else { u32::from(slot == MapKind::BaseAlpha) };
     let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Viewport material map layout"),
-        contents: bytemuck::cast_slice(&[size[0], size[1], layout, words_per_row]),
+        contents: bytemuck::cast_slice(&[size[0], size[1], layout, output_info]),
         usage: wgpu::BufferUsages::UNIFORM,
     });
     let output = match &staging {
         Some(staging) => wgpu::BindGroupEntry { binding: 3, resource: staging.as_entire_binding() },
-        None => wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view) },
+        None => {
+            let binding = match slot {
+                MapKind::Color => 2,
+                MapKind::ColorOpacity => 5,
+                _ => 4,
+            };
+            wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(&map.view) }
+        }
     };
     let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Viewport material map"),
@@ -185,7 +189,7 @@ fn unpack(
                 buffer: staging,
                 layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: None },
             },
-            texture.as_image_copy(),
+            map.texture.as_image_copy(),
             extent(size),
         );
     }
@@ -205,8 +209,8 @@ pub(super) fn texture(device: &wgpu::Device, size: [u32; 2], mips: u32) -> wgpu:
     })
 }
 
-fn map_texture(device: &wgpu::Device, size: [u32; 2], scalar: bool) -> wgpu::Texture {
-    if !scalar {
+fn map_texture(device: &wgpu::Device, size: [u32; 2], slot: MapKind) -> wgpu::Texture {
+    if slot == MapKind::Color {
         return texture(device, size, 1);
     }
 
@@ -216,8 +220,10 @@ fn map_texture(device: &wgpu::Device, size: [u32; 2], scalar: bool) -> wgpu::Tex
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: SCALAR_MAP_FORMAT,
-        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        format: slot.format(),
+        usage: wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | if slot == MapKind::Scalar { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::STORAGE_BINDING },
         view_formats: &[],
     })
 }
@@ -245,26 +251,27 @@ pub(super) fn upload_environment(queue: &wgpu::Queue, texture: &wgpu::Texture, m
 
 const ROWS_PER_UPLOAD: u32 = 32;
 
-pub(super) fn upload_host(queue: &wgpu::Queue, texture: &wgpu::Texture, image: &Image) {
+pub(super) fn upload_host(queue: &wgpu::Queue, texture: &wgpu::Texture, image: &Image, slot: MapKind) {
     // Stream small row groups without expanding the whole packed source on the host
     let width = image.width();
-    let scalar = texture.format() == SCALAR_MAP_FORMAT;
     let channels = image.kind().channels();
     let mut row = 0;
-    let halves_per_texel = if scalar { 1 } else { 4 };
-    let group_samples = (width * ROWS_PER_UPLOAD * halves_per_texel) as usize;
+    let group_samples = (width * ROWS_PER_UPLOAD) as usize * slot.texel_bytes() as usize / size_of::<u16>();
     let mut pixels = Vec::with_capacity(group_samples);
     image.visit_float_samples(|samples| {
         for p in samples.chunks_exact(channels) {
-            if scalar {
-                // The shader reads a scalar map's first channel: a color source gives its luminance once here
-                let value = if channels == 1 { p[0] } else { p[0] * LUMINANCE[0] + p[1] * LUMINANCE[1] + p[2] * LUMINANCE[2] };
-                pixels.push(half(value));
-            } else if channels == 1 {
-                let gray = half(p[0]);
-                pixels.extend_from_slice(&[gray, gray, gray, half(1.0)]);
-            } else {
-                pixels.extend(p.iter().copied().map(half));
+            match slot {
+                MapKind::BaseAlpha => pixels.extend(bytemuck::cast::<f32, [u16; 2]>(p[3])),
+                MapKind::Opacity | MapKind::ColorOpacity => pixels.extend_from_slice(bytemuck::cast_slice(p)),
+                MapKind::Scalar => {
+                    let value = if channels == 1 { p[0] } else { p[0] * LUMINANCE[0] + p[1] * LUMINANCE[1] + p[2] * LUMINANCE[2] };
+                    pixels.push(half(value));
+                }
+                MapKind::Color if channels == 1 => {
+                    let gray = half(p[0]);
+                    pixels.extend_from_slice(&[gray, gray, gray, half(1.0)]);
+                }
+                MapKind::Color => pixels.extend(p.iter().copied().map(half)),
             }
             if pixels.len() == group_samples {
                 upload(queue, texture, 0, row, [width, ROWS_PER_UPLOAD], &pixels);
@@ -278,7 +285,7 @@ pub(super) fn upload_host(queue: &wgpu::Queue, texture: &wgpu::Texture, image: &
     }
 }
 
-/// `pixels` holds whole rows of `size`, with as many halves per texel as the texture format has channels
+/// `pixels` holds whole rows of `size` in 16-bit words, including two words per full-precision channel.
 pub(super) fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, mip_level: u32, y: u32, size: [u32; 2], pixels: &[u16]) {
     let bytes_per_row = (pixels.len() / size[1] as usize * size_of::<u16>()) as u32;
     queue.write_texture(
@@ -291,7 +298,7 @@ pub(super) fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, mip_level: u3
 
 #[cfg(test)]
 fn color(size: [u32; 2], host: bool) -> MissingMap {
-    MissingMap { size, scalar: false, allocate: true, host }
+    MissingMap { size, kind: MapKind::Color, allocate: true, host }
 }
 
 #[test]
@@ -361,11 +368,17 @@ fn a_large_set_waits_for_its_first_reading_and_is_refused_only_on_a_confirmed_sh
 
 #[test]
 fn scalar_maps_and_refilled_textures_are_charged_only_what_they_add() {
-    let scalar = MissingMap { size: [8192; 2], scalar: true, allocate: true, host: false };
+    let scalar = MissingMap { size: [8192; 2], kind: MapKind::Scalar, allocate: true, host: false };
     let refill = |host| MissingMap { allocate: false, ..color([8192; 2], host) };
 
     // An 8K scalar map with its packed staging takes what one standard host-uploaded color map takes
     assert!(fits([scalar].into_iter(), || 0));
+    let mask = MissingMap { kind: MapKind::Opacity, ..scalar };
+    assert!(!fits([MissingMap { host: true, ..mask }].into_iter(), || 0), "the uploaded cutout needs both a full-precision texture and staging");
+    assert!(fits([MissingMap { allocate: false, ..mask }].into_iter(), || 0), "device masks refill in place");
+    let small = MissingMap { size: [4096; 2], host: true, ..mask };
+    assert!(fits([small].into_iter(), || 0));
+    assert!(!fits([MissingMap { kind: MapKind::ColorOpacity, ..small }].into_iter(), || 0), "RGB cutouts keep their channels");
     assert!(!fits([color([8192; 2], false)].into_iter(), || 0));
     assert!(fits([refill(false)].into_iter(), || 0), "a refilled device map allocates nothing");
     assert!(!fits([refill(true)].into_iter(), || 0), "a refilled host map still stages its upload");

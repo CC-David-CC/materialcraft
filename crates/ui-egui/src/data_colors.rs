@@ -1,11 +1,11 @@
 //! The viewport's data colours: one set of values for every theme.
 
 use craft_theme::{Rgba, Tokens};
-use craft_ui::style::TokenGroup;
+use craft_ui::style::{StyleCx, TokenGroup};
 use egui::Color32;
 
 /// The ink of the 2D and 3D viewports: lettering, axes, bounds, selection, light and grid. `accent` follows the
-/// theme's solid accent colour.
+/// theme's accent indicator.
 #[derive(Clone, Debug, TokenGroup)]
 #[group(path = "materialcraft.viewport")]
 pub(crate) struct ViewportInk {
@@ -31,15 +31,25 @@ pub(crate) struct ViewportInk {
     pub accent: Rgba,
     /// A thin dark outline around a picture.
     pub frame: Rgba,
-    /// What surrounds the image in the 2D view.
-    pub pasteboard: Rgba,
 }
 
 impl ViewportInk {
+    /// Keep picture data independent of the UI. Only lettering follows the workspace.
+    pub(crate) fn of(cx: &StyleCx<'_>) -> Self {
+        if !crate::appearance::is_graphite_style(cx) {
+            return cx.token_group();
+        }
+        let colors = &cx.tokens.color;
+        let text = if craft_theme::contrast_ratio(colors.text.faint, colors.surface.canvas) >= 4.5 { colors.text.faint } else { colors.text.normal };
+        let mut ink = Self { text, text_shadow: colors.surface.shadow, ..Self::derive(cx.tokens) };
+        craft_theme::TokenGroup::overlay(&mut ink, cx.tokens.groups());
+        ink
+    }
+
     /// The group's defaults from the resolved tokens.
     fn derive(tokens: &Tokens) -> Self {
         ViewportInk {
-            text: Rgba::rgb(0x96, 0x96, 0x96),
+            text: craft_theme::ensure_contrast(Rgba::rgb(0x96, 0x96, 0x96), tokens.color.surface.canvas, 3.0),
             text_shadow: Rgba([0, 0, 0, 0xc0]),
             axis_x: Rgba::rgb(0xe0, 0x52, 0x52),
             axis_y: Rgba::rgb(0x62, 0xc4, 0x62),
@@ -50,9 +60,14 @@ impl ViewportInk {
             grid: Rgba([0xa0, 0xa0, 0xa0, 96]),
             accent: tokens.color.accent.indicator,
             frame: Rgba::rgb(0x00, 0x00, 0x00),
-            pasteboard: Rgba::rgb(0x20, 0x20, 0x20),
         }
     }
+}
+
+/// The same canvas surface surrounds the graph, Library entries, 2D image and 3D render.
+pub(crate) fn pasteboard(ui: &egui::Ui) -> craft_ui::canvas::PasteboardColor {
+    let env = craft_ui::runtime::env::Env::of(ui);
+    craft_ui::canvas::PasteboardColor::Custom(craft_ui::style::DataColor::new(color32(env.tokens.color.surface.canvas)))
 }
 
 /// An ink colour as egui paints it.
@@ -69,9 +84,6 @@ mod tests {
 
     #[test]
     fn viewport_lettering_reads_on_the_viewport_in_every_theme() {
-        // `PasteboardColor::DarkGray`'s grey 40, written as its `Rgba` because `DataColor`'s colour is not public
-        let surround = Rgba::rgb(40, 40, 40);
-
         // The runtime carries the root env the hook builds from the prefs; without it every pass reads the default theme.
         let ctx = egui::Context::default();
         crate::MaterialCraftApp::install_headless_runtime(&ctx, None).expect("runtime");
@@ -89,7 +101,7 @@ mod tests {
                 let env = Env::of(ui);
                 let cx = StyleCx::of_env(ui.ctx(), &env);
                 key = cx.tokens.key();
-                ratio = craft_theme::contrast_ratio(cx.token_group::<ViewportInk>().text, surround);
+                ratio = craft_theme::contrast_ratio(ViewportInk::of(&cx).text, cx.tokens.color.surface.canvas);
             })
             .textures_delta
             .clear();

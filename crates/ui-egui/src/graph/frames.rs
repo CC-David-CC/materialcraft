@@ -50,7 +50,7 @@ impl Frames {
         self.draw_frame(events, modifiers);
     }
 
-    fn draw_frame(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<egui::epaint::ClippedShape> {
+    pub(super) fn draw_frame(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<egui::epaint::ClippedShape> {
         self.time += 0.05;
         let events = std::iter::once(egui::Event::ModifiersChanged(modifiers)).chain(events).collect();
         let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
@@ -105,6 +105,14 @@ impl Frames {
         })
     }
 
+    pub(super) fn paints_hover_outline(&mut self, card: Rect) -> bool {
+        self.draw_frame(Vec::new(), egui::Modifiers::NONE).iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(r) if r.stroke.color == egui::Color32::WHITE
+                && r.rect.expand(2.0).contains_rect(card) && card.expand(2.0).contains_rect(r.rect)
+                && shape.clip_rect.intersects(r.rect))
+        })
+    }
+
     /// Looks for the theme's node colour in the actual paint output for one control or card.
     pub(super) fn paints_node_tone(&mut self, bounds: Rect, node: super::NodeType<'_>) -> bool {
         let env = craft_ui::runtime::env::Env::of_root(&self.ctx);
@@ -127,7 +135,7 @@ impl Frames {
         let cx = StyleCx::of_env(&self.ctx, &env);
         let palette = super::NodePalette::from_style(&cx);
         let tone = palette.tone(node);
-        let ink = rgba_color(palette.material.glyph_ink(tone, cx.contrast()));
+        let ink = rgba_color(palette.swatch_ink(tone, &cx));
         let square = shapes
             .iter()
             .find_map(|shape| match &shape.shape {
@@ -145,9 +153,8 @@ impl Frames {
 
         // Rasterisation keys include size, so draw the reference glyph at this tile's scale
         let layer = egui::LayerId::new(egui::Order::Debug, egui::Id::unique("expected node icon"));
-        let glyph_size = square.size() * (cx.tokens.size.icon.lg / cx.tokens.size.control.md).min(1.0);
         let icon = IconSpec::svg(craft_behavior::IconId::new(glyph)).data_color(ink.into());
-        paint_icon(&self.ctx.layer_painter(layer), &env.tokens, cx.direction, Rect::from_center_size(square.center(), glyph_size), &icon);
+        paint_icon(&self.ctx.layer_painter(layer), &env.tokens, cx.direction, square, &icon);
         let expected = self.ctx.graphics_mut(|layers| std::mem::take(layers.entry(layer)));
         for shape in expected.all_entries() {
             let egui::Shape::Mesh(reference) = &shape.shape else { continue };

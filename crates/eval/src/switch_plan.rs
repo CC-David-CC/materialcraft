@@ -10,6 +10,8 @@ pub(crate) fn switch(node: &Node) -> bool {
         && materialcraft_nodes::atomic::blend_crop(&node.params).is_none()
         && !node.bindings.contains_key("crop")
         && !node.functions.contains_key("crop")
+        && !node.functions.contains_key("crop_shape")
+        && !node.bindings.contains_key("crop_shape")
         && (node.params.get("mode").and_then(Value::as_i32) == Some(SWITCH_BLEND_MODE)
             || node.bindings.contains_key("mode")
             || node.functions.contains_key("mode"))

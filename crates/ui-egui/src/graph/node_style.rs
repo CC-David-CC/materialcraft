@@ -12,6 +12,21 @@ pub fn node_label(n: &Node) -> String {
     default_node_label(n)
 }
 
+/// A channel identifier such as "roughness" is more useful in the 2D view than
+/// the automatic Output sequence. Keep an authored label ahead of either.
+pub(crate) fn image_label(node: &Node) -> String {
+    if node.def == "output"
+        && node.automatic_output_label
+        && let Some(Value::Text(id)) = node.params.get("identifier")
+        && !id.is_empty()
+        && id != "output"
+    {
+        return default_node_label(node);
+    }
+
+    node_label(node)
+}
+
 pub(super) fn default_node_label(n: &Node) -> String {
     if let Some(instance) = &n.instance {
         return if instance.label.is_empty() { instance.graph.clone() } else { instance.label.clone() };

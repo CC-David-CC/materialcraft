@@ -20,6 +20,30 @@ fn positions(session: &Session, kind: &str, owner: u64) -> Vec<[f32; 2]> {
 }
 
 #[test]
+fn bottom_alignment_tracks_the_visible_instance_ports() {
+    let mut session = new_session();
+    session.graph_mut().unwrap().name = "Child".into();
+    execute(&mut session, "graph.exposed.add", &json!({"id":"expanded","default":Value::Bool(false)})).unwrap();
+    for index in 0..6 {
+        let port = execute(&mut session, "graph.node.add", &json!({"def":"input_color","params":{"identifier":format!("input{index}")}})).unwrap();
+        execute(&mut session, "graph.node.port_settings", &json!({"id":port["id"],"visibleIf":"input.expanded"})).unwrap();
+    }
+    execute(&mut session, "graph.node.add", &json!({"def":"output"})).unwrap();
+    execute(&mut session, "file.new", &json!({"name":"Parent","template":"empty"})).unwrap();
+    let instance = execute(&mut session, "graph.instance.add", &json!({"document":0,"graph":"Child","at":[0,0]})).unwrap()["id"].clone();
+    let other = execute(&mut session, "graph.node.add", &json!({"def":"uniform","at":[320,0]})).unwrap()["id"].clone();
+    let bottom = json!({"ids":[instance,other],"mode":"bottom"});
+    execute(&mut session, "graph.align", &bottom).unwrap();
+    let aligned = positions(&session, "material", 0);
+    assert_eq!(aligned[0][1], aligned[1][1]);
+
+    execute(&mut session, "graph.node.param", &json!({"id":instance,"param":"expanded","value":true})).unwrap();
+    execute(&mut session, "graph.align", &bottom).unwrap();
+    let expanded = positions(&session, "material", 0);
+    assert!(expanded[0][1] < expanded[1][1]);
+}
+
+#[test]
 fn alignment_and_undo_target_only_the_active_graph_kind() {
     for kind in ["material", "function", "pattern"] {
         let mut session = new_session();

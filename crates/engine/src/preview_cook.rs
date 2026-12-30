@@ -38,10 +38,18 @@ impl PreviewCook {
         previous: &BTreeMap<usize, Arc<PreviewSampling>>,
         slice_ms: Option<f64>,
     ) -> Self {
-        crate::PreviewTargets { graph, materials, image: None }.cook_with_slices(package, options, cache, previous, slice_ms).await
+        crate::PreviewTargets { graph, materials, previews: &[], image: None }.cook_with_slices(package, options, cache, previous, slice_ms).await
     }
 
     pub fn cancelled(&self) -> bool {
         self.cooked.cancelled || self.materials.values().any(|cooked| cooked.cancelled)
+    }
+
+    pub fn material_warnings(&self) -> impl Iterator<Item = String> + '_ {
+        std::iter::once((&self.graph, &self.cooked)).chain(&self.materials).flat_map(|(graph, cooked)| {
+            cooked.material_planes.iter().filter_map(move |((node, mask), result)| {
+                result.as_ref().err().map(|error| format!("3D preview, graph {graph}, output {} ({mask}): {error}", node.0))
+            })
+        })
     }
 }

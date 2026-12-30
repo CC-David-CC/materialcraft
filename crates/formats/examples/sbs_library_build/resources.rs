@@ -8,7 +8,7 @@ const RECIPES: &[ResourceRecipe] = &[
         key: "perm",
         path: "resources/perm.png",
         extension: "png",
-        description: "Sixteen independently shuffled 1024-entry permutation rows. Original seeded lookup substitute; external sampling semantics require validation.",
+        description: "Horizontal lookup texture with 16 rows of 1024 samples for procedural noise.",
     },
     ResourceRecipe {
         key: "bluenoise_256",

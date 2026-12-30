@@ -9,7 +9,7 @@ use craft_ui::runtime::{
     measure,
 };
 use craft_ui::shell::{BarGrip, OptionsBarDrag};
-use craft_ui::style::{DataColor, rgba_color};
+use craft_ui::style::{Ink, rgba_color};
 use egui::emath::GuiRounding as _;
 use egui::{Align, Layout, Rect, Ui, UiBuilder, Vec2};
 
@@ -30,7 +30,7 @@ pub(crate) use toolbar_layout::ToolbarLayout;
 pub(crate) fn grip(ui: &mut Ui, label: &'static str, across: bool, mut positions: impl FnMut(&mut Ui)) -> bool {
     let grip = with_env(
         ui,
-        |scope| scope.size = Some(craft_theme::ControlSize::Md),
+        |scope| scope.size = Some(craft_theme::ControlSize::Sm),
         |ui| {
             // BarGrip supplies the hit target, focus and drag
             let opacity = ui.opacity();
@@ -38,6 +38,10 @@ pub(crate) fn grip(ui: &mut Ui, label: &'static str, across: bool, mut positions
             let grip = BarGrip::new().id_salt(label).label(tr(label)).tooltip(tr(label)).show(ui);
             ui.set_opacity(opacity);
             paint_grip(ui, grip.rect, across);
+            if grip.has_focus() && crate::docking::title_controls::keyboard_navigation(ui.ctx()) {
+                let env = Env::of(ui);
+                crate::docking::title_controls::focus_ring(&env, ui.painter(), grip.rect, env.tokens.color.text.normal);
+            }
             grip
         },
     );
@@ -56,7 +60,7 @@ pub(crate) fn grip(ui: &mut Ui, label: &'static str, across: bool, mut positions
 
 /// Six-dot grip shared by toolbars and reorderable Properties rows.
 pub(crate) fn grip_icon() -> IconSpec<'static> {
-    IconSpec::svg(craft_behavior::IconId::new("grip")).data_color(DataColor::new(rgba_color(craft_theme::Rgba::BLACK)))
+    IconSpec::svg(craft_behavior::IconId::new("grip")).ink(Ink::Muted)
 }
 
 fn paint_grip(ui: &Ui, bounds: Rect, across: bool) {
@@ -68,7 +72,8 @@ fn paint_grip(ui: &Ui, bounds: Rect, across: bool) {
     let corner = (screen * bounds.min).round_to_pixels(ui.ctx().pixels_per_point());
     let rect = Rect::from_min_size(screen.inverse() * corner, bounds.size());
     let first = across.then(|| ui.ctx().graphics(|graphics| graphics.get(layer).map_or(0, |list| list.next_idx().0)));
-    paint_icon(ui.painter(), &env.tokens, env.direction, rect, &grip_icon());
+    let dots = grip_icon().data_color(rgba_color(env.tokens.color.line.grip).into());
+    paint_icon(ui.painter(), &env.tokens, env.direction, rect, &dots);
 
     // Rotate only the grip's textured meshes in a vertical strip
     if let Some(first) = first {
@@ -98,26 +103,39 @@ pub(crate) fn show(
     }
 
     let tokens = &Env::of(ui).tokens;
-    let control_height = tokens.size.control.md;
+    let side = tokens.size.control.sm + 2.0 * tokens.space.pad.control;
     let mut remaining = room;
     let mut moving = None;
 
     for &(toolbar, floating_width) in bars {
-        let side = toolbar.thickness(control_height);
-        let target = BarTarget { toolbar, room, side, rail_width: side + 2.0 * tokens.space.pad.control, floating_width, dock_room: remaining };
+        let target = BarTarget { toolbar, room, side, rail_width: side, floating_width, dock_room: remaining };
         let place = *toolbar.place(&mut app.ui.view_toolbars);
         let rect = target.rect(place, &mut remaining);
         let dragging = if matches!(place, Place::Floating(_)) {
             floating(ui, toolbar, room, rect, |bar| draw_bar(toolbar, app, bar, false))
         } else {
             let mut bar = child(ui, rect, toolbar);
-            draw_bar(toolbar, app, &mut bar, matches!(place, Place::Left | Place::Right))
+            let moving = draw_bar(toolbar, app, &mut bar, matches!(place, Place::Left | Place::Right));
+            let stroke = tokens.stroke.thin;
+            let edge = match place {
+                Place::Bottom => Some(rect.with_max_y(rect.top() + stroke)),
+                Place::Left => Some(rect.with_min_x(rect.right() - stroke)),
+                Place::Right => Some(rect.with_max_x(rect.left() + stroke)),
+                Place::Top | Place::Floating(_) => None,
+            };
+            if let Some(edge) = edge {
+                let color = if crate::appearance::is_graphite(&Env::of(ui)) { tokens.color.surface.sunken } else { tokens.color.line.divider };
+                bar.painter().rect_filled(edge, 0.0, rgba_color(color));
+            }
+            moving
         };
         if dragging {
             moving = Some(target);
         }
     }
 
+    // The fixed row meets the canvas when the movable tools are elsewhere.
+    crate::toolbar::content_divider(ui, room.with_min_y(remaining.top()));
     if remaining.is_positive() {
         scene(app, &mut child(ui, remaining, "scene"));
     }

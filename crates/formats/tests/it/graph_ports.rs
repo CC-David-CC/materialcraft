@@ -126,7 +126,7 @@ fn exposed_user_data_and_valid_slider_bounds_survive_archive_and_sbs() {
 }
 
 #[test]
-fn archive_retains_a_resource_in_a_metadata_only_dependency() {
+fn legacy_archive_retains_a_resource_in_a_metadata_only_dependency() {
     use materialcraft_core::{Graph, GraphPortMetadata, MetadataEntry, MetadataKind, Resource, ResourceBytes};
     use std::sync::Arc;
 
@@ -139,15 +139,20 @@ fn archive_retains_a_resource_in_a_metadata_only_dependency() {
     let mut graph = Graph::new("Material");
     let node = graph.add_node("output", [0.0; 2]);
     graph.node_mut(node).unwrap().port_metadata = Some(Arc::new(GraphPortMetadata {
-        entries: vec![MetadataEntry { key: "preview".into(), kind: MetadataKind::Url, value: resource_path.clone(), package: "assets.sbs".into() }],
+        entries: vec![MetadataEntry {
+            key: "preview".into(),
+            kind: MetadataKind::Url,
+            value: resource_path.clone(),
+            package: "mcraft://legacy!/assets.sbs".into(),
+        }],
         ..Default::default()
     }));
     package.graphs.push(graph);
-    package.dependencies.insert("assets.sbs".into(), Arc::new(dependency));
+    package.dependencies.insert("mcraft://legacy!/assets.sbs".into(), Arc::new(dependency));
 
-    let source = package.dependencies.get("assets.sbs").unwrap();
+    let source = package.dependencies.get("mcraft://legacy!/assets.sbs").unwrap();
     let owners = Arc::strong_count(source);
-    let files = project::ProjectFiles::build(&package, "root.mcraft", true).unwrap();
+    let files = project::ProjectFiles::build(&package, project::SBS_ENTRY, false).unwrap();
 
     assert!(files.files.values().any(|member| member.ptr_eq(&bytes)), "the archive shares the resource's existing backing");
     assert_eq!(Arc::strong_count(source), owners, "the file set does not retain its source package");

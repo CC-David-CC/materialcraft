@@ -7,6 +7,7 @@ use craft_settings::{LegacyFile, SectionError};
 use serde::Deserialize;
 
 use crate::UiState;
+use crate::theme::Brightness;
 
 impl craft_settings::Settings for UiState {
     const APP_ID: &'static str = "materialcraft";
@@ -28,31 +29,6 @@ fn parse_eframe_slot(slots: &[craft_settings::migrate::LegacyInput<'_>]) -> Resu
         Some(Ok(Some(bytes))) => parse_eframe(bytes),
         Some(Err(error)) => Err(error.to_string()),
         Some(Ok(None)) | None => Err("no eframe storage file".to_owned()),
-    }
-}
-
-/// The old brightness levels, as eframe-era files wrote them. An unknown value (a newer file) reads as the default,
-/// which serde wants last.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Brightness {
-    Dark,
-    MediumLight,
-    Light,
-    #[default]
-    #[serde(other)]
-    MediumDark,
-}
-
-impl Brightness {
-    /// Its place in `appearance::brightness_choices()`, which lists the levels darkest first.
-    fn index(self) -> usize {
-        match self {
-            Brightness::Dark => 0,
-            Brightness::MediumDark => 1,
-            Brightness::MediumLight => 2,
-            Brightness::Light => 3,
-        }
     }
 }
 
@@ -97,9 +73,9 @@ pub(crate) fn apply_brightness(ui: &mut UiState, level: serde_json::Value) {
 }
 
 fn apply_level(ui: &mut UiState, level: Brightness) {
-    if let Some((theme, mode)) = crate::appearance::brightness_choices().get(level.index()).cloned() {
-        ui.prefs.appearance = crate::state::AppearanceChoice::new(Some(theme), Some(mode), ui.prefs.appearance.size);
-    }
+    let (theme, mode) = level.choice();
+    ui.prefs.appearance.theme = Some(theme);
+    ui.prefs.appearance.mode = Some(mode);
 }
 
 fn apply_legacy_prefs(ui: &mut UiState, legacy: LegacyPrefs) {
@@ -138,6 +114,7 @@ mod tests {
             .unwrap();
 
         let (mut store, report) = open(&files, legacy);
+
         assert_eq!(report.source, Source::Legacy(legacy.to_path_buf()));
         let imported = store.get().clone();
         let mut expected = UiState::default();
@@ -150,13 +127,15 @@ mod tests {
         assert_eq!(imported.prefs.accent, crate::theme::Accent::Copper, "the accent carried over");
         assert_ne!(imported.prefs.appearance, UiState::default().prefs.appearance);
 
-        // Every kind of field TOML has to hold: an `Option` inside a table, maps, sets, the dock layout.
+        // Every kind of field TOML has to hold: an `Option` inside a table, maps, sets, the dock layout
         store.update(|ui| {
             ui.prefs.default_view3d = Some(materialcraft_engine::View3d { focal_length: 50.0, ..Default::default() });
             ui.prefs.ui_scale = 1.25;
             ui.recent = vec!["/a.sbs".into(), "/b.sbs".into()];
             ui.library_expanded.insert("Filters".into());
             ui.library_favorites.push("blur".into());
+            ui.new_graph_list = true;
+            ui.new_graph_grouping = Some("folder");
             ui.preferences_page = "library".into();
             ui.dock.toggle(crate::docking::Panel::Explorer);
         });
@@ -164,9 +143,33 @@ mod tests {
         let saved = store.get().clone();
 
         let (reopened, report) = open(&files, legacy);
+
         assert_eq!(report.source, Source::File, "the old file is not imported again");
         assert_eq!(*reopened.get(), saved);
         assert!(files.text(legacy).is_some(), "the old file is never removed");
+    }
+
+    #[test]
+    fn grouping_preserves_public_keys_and_saved_names() {
+        for (key, saved) in [("folder", "directory"), ("package", "package")] {
+            let mut state = UiState::default();
+            state.new_graph_grouping = Some(key);
+
+            let value = serde_json::to_value(state).unwrap();
+            let restored: UiState = serde_json::from_value(value.clone()).unwrap();
+
+            assert_eq!(value["newGraphGrouping"], saved);
+            assert_eq!(restored.new_graph_grouping, Some(key));
+        }
+    }
+
+    #[test]
+    fn unknown_template_grouping_preserves_the_other_preferences() {
+        let saved = r#"{"newGraphGrouping":"somethingNew","newGraphList":true}"#;
+        let state: UiState = serde_json::from_str(saved).unwrap();
+
+        assert!(state.new_graph_list);
+        assert_eq!(state.new_graph_grouping, None);
     }
 
     /// Guards the browser build's settings (review on #347): a browser resolves `Location::Auto` to memory, which saves
@@ -198,13 +201,17 @@ mod tests {
     fn an_old_brightness_value_reads_as_its_theme_and_an_unknown_one_as_the_default() {
         let parsed = |brightness: &str| parse_eframe(eframe_file(&format!("brightness:{brightness}")).as_bytes()).unwrap().0.prefs.appearance;
         let choices = crate::appearance::brightness_choices();
-        let levels = ["dark", "mediumDark", "mediumLight", "light"];
+        let levels = ["dark", "mediumDark", "light"];
+        assert_eq!(parsed("mediumLight"), parsed("light"), "the retired level imports as Light");
         let read: Vec<_> = levels.iter().map(|level| parsed(level)).collect();
         for (appearance, (theme, mode)) in read.iter().zip(choices.iter()) {
             assert_eq!((appearance.theme.as_ref(), appearance.mode.as_ref()), (Some(theme), Some(mode)));
         }
-        assert_eq!(parsed("sepia"), parsed("mediumDark"), "an unknown level reads as the default");
-        assert_eq!(parse_eframe(eframe_file("").as_bytes()).unwrap().0.prefs.appearance, parsed("mediumDark"), "a missing level too");
+        let defaults = crate::appearance::app_defaults();
+        let dark = parsed("dark");
+        assert_eq!((dark.theme.as_ref(), dark.mode), (Some(&defaults.theme), Some(defaults.mode)));
+        assert_eq!(parsed("sepia"), dark, "an unknown level reads as the default");
+        assert_eq!(parse_eframe(eframe_file("").as_bytes()).unwrap().0.prefs.appearance, dark, "a missing level too");
     }
 
     /// An eframe-era file holds the old 2D camera, `{zoom, offset, fit}` with bare values; it still imports.

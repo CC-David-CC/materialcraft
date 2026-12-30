@@ -1,14 +1,12 @@
 //! The Information panel: the pixel under the pointer and the pixel under the color sampler
 
 use craft_behavior::IconId;
-use craft_theme::{ControlSize, Srgba};
-use craft_ui::buttons::IconButton;
+use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Divider, Icon, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::IconSpec;
-use craft_ui::sections::{HeaderAction, Panel};
 use craft_ui::style::{Ink, TypeRole};
 use egui::Ui;
 use serde_json::{Value, json};
@@ -24,36 +22,30 @@ use crate::i18n::tr;
 mod reading;
 use reading::Reading;
 
-/// `weight` is the panel's share of the row it fills; the caller (views-w4) passes it and adds no container.
-pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weight: f32) {
+pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown) {
     let mut remove_sampler = false;
     let hover = app.view2d.hover.map(|position| held_pixel(app, ui.ctx(), shown, position, POINTER));
     let sampler = app.session.view2d.sampler.map(|sampler| held_pixel(app, ui.ctx(), shown, PixelReadout::position(shown.size, sampler), SAMPLER));
-    let panel = Panel::new(tr("Information")).titled().actions([HeaderAction::Close]).fill_weight(weight).show(ui, |ui, _| {
-        Stack::new().show(ui, |ui, _| {
-            ui.push_id("pointer", |ui| match &hover {
-                Some(pixel) => {
-                    readout(ui, pixel, shown.levels, false, &app.session.view2d);
-                }
-                None => {
-                    Text::new(tr("Move the pointer over the image to read its pixels")).shade(Shade::Muted).show(ui);
-                }
-            });
-
-            if let Some(sampler) = &sampler {
-                Divider::horizontal().show(ui);
-                ui.push_id("sampler", |ui| {
-                    remove_sampler = readout(ui, sampler, shown.levels, true, &app.session.view2d);
-                });
+    Stack::new().fill_width().show(ui, |ui, _| {
+        ui.push_id("pointer", |ui| match &hover {
+            Some(pixel) => {
+                readout(ui, pixel, shown.levels, false, &app.session.view2d);
+            }
+            None => {
+                Text::new(tr("Move the pointer over the image to read its pixels")).shade(Shade::Muted).show(ui);
             }
         });
+
+        if let Some(sampler) = &sampler {
+            Divider::horizontal().show(ui);
+            ui.push_id("sampler", |ui| {
+                remove_sampler = readout(ui, sampler, shown.levels, true, &app.session.view2d);
+            });
+        }
     });
 
     if remove_sampler {
         app.run("view.2d", json!({"sampler": Value::Null}));
-    }
-    if panel.output.closed.is_some() {
-        app.run("view.2d", json!({"information": false}));
     }
 }
 
@@ -84,7 +76,8 @@ fn pixel(app: &MaterialCraftApp, ctx: &egui::Context, shown: &Shown, position: [
     };
     let (position, texel) = PixelReadout::source_texel(image.size, shown.size, position);
     let wake = ctx.clone();
-    match app.view2d.probe.read(image, texel, slot, move || wake.request_repaint()) {
+    let viewport = ctx.viewport_id();
+    match app.view2d.probe.read(image, texel, slot, move || wake.request_repaint_of(viewport)) {
         TexelRead::Ready(color) => Reading::Ready(PixelReadout::of(position, shown.size, color, shown.image.is_gray())),
         TexelRead::Pending => Reading::Pending,
         TexelRead::Unavailable => match shown.image.host_or_request(ctx) {
@@ -108,8 +101,8 @@ fn readout(ui: &mut Ui, reading: &Reading, levels: Option<u32>, sampler: bool, v
                 Swatch::new(name, color).read_only(true).tooltip(name).show(ui);
             }
             if sampler {
-                Icon::new(IconSpec::svg(IconId::new("eyedropper")).ink(Ink::Muted)).show(ui);
-                let button = IconButton::new(IconSpec::svg(IconId::new("close"))).label(tr("Remove the color sampler")).size(ControlSize::Sm);
+                Icon::new(IconSpec::svg(IconId::new("mc-picker")).ink(Ink::Muted)).show(ui);
+                let button = crate::toolbar::option_button(IconId::new("mc-close")).label(tr("Remove the color sampler"));
                 remove = clicked(&button.show(ui).response);
             }
         });

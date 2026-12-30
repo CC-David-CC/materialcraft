@@ -29,8 +29,17 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             always,
             size
         ),
+        cmd!(
+            "graph.outputSize",
+            "Output size",
+            [],
+            None,
+            "{graph?, document?, value: [width, height], inheritance?: absolute|relativeToParent|relativeToInput} sets log2 dimensions or signed offsets from the parent",
+            always,
+            output_size
+        ),
         cmd!("graph.seed", "Random seed", [], None, "{seed?, inheritance?: absolute|relativeToParent|relativeToInput, graph?, document?}", always, seed),
-        cmd!("graph.format", "Output format", [], None, "{format: u8|u16|f16|f32, graph?, document?}", always, format),
+        cmd!("graph.format", "Output format", [], None, "{format: inherit|u8|u16|f16|f32, graph?, document?}", always, format),
         cmd!(
             "graph.cook",
             "Compute graph",
@@ -40,19 +49,19 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             has_graph,
             cook
         ),
-        cmd!("graph.exposed.set", "Set input value", [], None, "{id, value, document?, graph?}", has_graph, exposed_set),
-        cmd!("graph.exposed.delete", "Delete input", [], None, "{id}", has_graph, exposed_delete),
+        cmd!("graph.exposed.set", "Set input value", [], None, "{id, value, document?, graph?}", always, exposed_set),
+        cmd!("graph.exposed.delete", "Delete input", [], None, "{id, document?, graph?}", always, exposed_delete),
         cmd!(
             "graph.preset.save",
             "Save preset",
             [],
             None,
-            "{name} stores the current input values as a preset (replacing one of that name)",
-            has_graph,
+            "{name, ids?, document?, graph?} stores the current input values as a preset (replacing one of that name)",
+            always,
             preset_save
         ),
-        cmd!("graph.preset.apply", "Apply preset", [], None, "{name}", has_graph, preset_apply),
-        cmd!("graph.preset.delete", "Delete preset", [], None, "{name}", has_graph, preset_delete),
+        cmd!("graph.preset.apply", "Apply preset", [], None, "{name, document?, graph?}", always, preset_apply),
+        cmd!("graph.preset.delete", "Delete preset", [], None, "{name, document?, graph?}", always, preset_delete),
         cmd!("graph.select", "Select nodes", [], None, "{ids, add?: bool}", has_graph, select),
         cmd!("graph.selectUpstream", "Select upstream nodes", [], None, "{ids?}", has_selection, |s, p| select_stream(s, p, true)),
         cmd!("graph.selectDownstream", "Select downstream nodes", [], None, "{ids?}", has_selection, |s, p| select_stream(s, p, false)),
@@ -175,14 +184,59 @@ fn size(s: &mut Session, p: &J) -> Result<J> {
     })
 }
 
+fn output_size(session: &mut Session, parameters: &J) -> Result<J> {
+    use materialcraft_core::{GraphSizeOffset, MIN_SIZE_LOG2, SizeMode};
+
+    const COMMAND: &str = "graph.outputSize";
+    const MIN_OFFSET: i32 = -12;
+    let target = crate::GraphTarget::resolve(session, parameters)?;
+    let graph = target.get(session)?;
+    if graph.function.is_some() || graph.output_size_function.is_some() {
+        return Err(bad(COMMAND, "a function supplies the output size"));
+    }
+
+    // A value-only edit retains the file's inheritance mode, including an implicit input mode
+    let current = graph.output_size_setting();
+    let mode = match parameters.get("inheritance") {
+        None => current.0,
+        Some(value) if value == "absolute" => SizeMode::Absolute,
+        Some(value) if value == "relativeToParent" => SizeMode::RelativeToParent,
+        Some(value) if value == "relativeToInput" => SizeMode::RelativeToInput,
+        Some(_) => return Err(bad(COMMAND, "expected absolute, relativeToInput or relativeToParent")),
+    };
+    let value: [i32; 2] = serde_json::from_value(parameters["value"].clone()).map_err(|_| bad(COMMAND, "expected two integer exponents"))?;
+    let minimum = if mode == SizeMode::Absolute { MIN_SIZE_LOG2 as i32 } else { MIN_OFFSET };
+    if value.iter().any(|axis| !(minimum..=MAX_SIZE_LOG2 as i32).contains(axis)) {
+        return Err(bad(COMMAND, "output size exponent out of range"));
+    }
+
+    if current != (mode, value) {
+        let key = format!("{COMMAND}:{}:{}", target.document, target.graph);
+        target.edit_merged(session, &key, "Output size", |package| {
+            let graph = package.graph_mut(target.graph)?;
+            graph.absolute_output_size = (mode == SizeMode::Absolute).then_some(value);
+            graph.relative_output_size = match mode {
+                SizeMode::Absolute => None,
+                SizeMode::RelativeToParent => Some(GraphSizeOffset::Parent(value)),
+                SizeMode::RelativeToInput if value == [0; 2] => None,
+                SizeMode::RelativeToInput => Some(GraphSizeOffset::Input(value)),
+            };
+            Ok(())
+        })?;
+    }
+
+    Ok(json!({"inheritance": mode, "value": value}))
+}
+
 fn format(s: &mut Session, p: &J) -> Result<J> {
     let target = crate::GraphTarget::resolve(s, p)?;
     let f = match strp(p, "format") {
+        Some("inherit") => OutputFormat::Inherit,
         Some("u8" | "8") => OutputFormat::U8,
         Some("u16" | "16") => OutputFormat::U16,
         Some("f16") => OutputFormat::F16,
         Some("f32" | "32") => OutputFormat::F32,
-        _ => return Err(bad("graph.format", "`format` is u8, u16, f16 or f32")),
+        _ => return Err(bad("graph.format", "`format` is inherit, u8, u16, f16 or f32")),
     };
 
     target.edit(s, "Output format", |package| {
@@ -233,13 +287,22 @@ fn cook(session: &mut Session, parameters: &J) -> Result<J> {
 }
 
 /// Graph-space bounding rect of nodes `ids` (node cards are about 96×110)
-pub fn nodes_rect(s: &Session, ids: &[NodeId]) -> Option<[f32; 4]> {
-    let g = s.graph().ok()?;
-    let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    for n in g.nodes.iter().filter(|n| ids.contains(&n.id)) {
-        r = [r[0].min(n.pos[0]), r[1].min(n.pos[1]), r[2].max(n.pos[0] + 96.0), r[3].max(n.pos[1] + 110.0)];
+pub fn nodes_rect(session: &Session, ids: &[NodeId]) -> Option<[f32; 4]> {
+    let graph = session.graph().ok()?;
+    node_bounds(graph.nodes.iter().filter(|node| ids.contains(&node.id)))
+}
+
+fn node_bounds<'a>(nodes: impl Iterator<Item = &'a materialcraft_core::Node>) -> Option<[f32; 4]> {
+    const CARD_WIDTH: f32 = 96.0;
+    const CARD_HEIGHT: f32 = 110.0;
+    let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for node in nodes {
+        let [x, y] = node.pos;
+        bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x + CARD_WIDTH), bounds[3].max(y + CARD_HEIGHT)];
     }
-    (r[0] < f32::MAX).then(|| [r[0], r[1], r[2] - r[0], r[3] - r[1]])
+
+    let [left, top, right, bottom] = bounds;
+    (left < f32::MAX).then_some([left, top, right - left, bottom - top])
 }
 
 fn exposed_set(s: &mut Session, p: &J) -> Result<J> {
@@ -257,9 +320,31 @@ fn exposed_set(s: &mut Session, p: &J) -> Result<J> {
 
 fn exposed_delete(session: &mut Session, parameters: &J) -> Result<J> {
     let identifier = strp(parameters, "id").ok_or_else(|| bad("graph.exposed.delete", "`id` is required"))?.to_string();
-    session.edit("Delete input", |session| {
-        let graph = session.graph_mut()?;
+    let target = crate::GraphTarget::resolve(session, parameters)?;
+    let graph = target.get(session)?;
+    if graph.exposed.iter().filter(|entry| entry.id == identifier).count() != 1 {
+        return Err(bad("graph.exposed.delete", "expected one matching declaration"));
+    }
+    for (driver, label) in [(&graph.output_size_function, "output size"), (&graph.seed_function, "random seed")] {
+        if let Some(function) = driver
+            && function.nodes.iter().any(|node| node.op.starts_with("get_") && crate::function_variables::variable_name(node) == Some(identifier.as_str()))
+        {
+            return Err(bad(
+                "graph.exposed.delete",
+                format!("The graph {label} function still reads `{identifier}`. Edit the function before deleting its input."),
+            ));
+        }
+    }
+    target.edit(session, "Delete input", |package| {
+        let graph = package.graph_mut(target.graph)?;
+        // Only surviving conditions matter. A rejected edit restores the declaration.
         graph.exposed.retain(|input| input.id != identifier);
+        if crate::graph_property_commands::visibility_depends_on(graph, &identifier) {
+            return Err(bad("graph.exposed.delete", format!("Update the Visible if conditions that use {identifier} before removing it.")));
+        }
+        for preset in &mut graph.presets {
+            preset.values.remove(&identifier);
+        }
         graph.inputs.remove(&identifier);
         for node in &mut graph.nodes {
             node.bindings.retain(|_, input| *input != identifier);
@@ -279,19 +364,36 @@ fn preset_name(p: &J, cmd: &str) -> Result<String> {
 
 fn preset_save(s: &mut Session, p: &J) -> Result<J> {
     let name = preset_name(p, "graph.preset.save")?;
-    s.edit("Save preset", |s| {
-        let g = s.graph_mut()?;
-        let values = g.exposed.iter().filter_map(|e| g.input_value(&e.id).map(|v| (e.id.clone(), v.clone()))).collect();
-        g.presets.retain(|x| x.name != name);
-        g.presets.push(materialcraft_core::Preset { name: name.clone(), values });
+    let target = crate::GraphTarget::resolve(s, p)?;
+    let ids = p
+        .get("ids")
+        .map(|v| serde_json::from_value::<std::collections::HashSet<String>>(v.clone()).map_err(|_| bad("graph.preset.save", "expected a list of input names")))
+        .transpose()?;
+    target.edit(s, "Save preset", |package| {
+        let g = package.graph_mut(target.graph)?;
+        let values = g
+            .exposed
+            .iter()
+            .filter(|input| ids.as_ref().is_none_or(|ids| ids.contains(&input.id)))
+            .filter_map(|e| g.input_value(&e.id).map(|v| (e.id.clone(), v.clone())))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        if ids.as_ref().is_some_and(|ids| ids.is_empty() || ids.len() != values.len()) {
+            return Err(bad("graph.preset.save", "select at least one valid input"));
+        }
+        if let Some(existing) = g.presets.iter_mut().find(|preset| preset.name == name) {
+            existing.values = values;
+        } else {
+            g.presets.push(materialcraft_core::Preset { name: name.clone(), values });
+        }
         Ok(json!({"presets": g.presets.len()}))
     })
 }
 
 fn preset_apply(s: &mut Session, p: &J) -> Result<J> {
     let name = preset_name(p, "graph.preset.apply")?;
-    s.edit("Apply preset", |s| {
-        let g = s.graph_mut()?;
+    let target = crate::GraphTarget::resolve(s, p)?;
+    target.edit(s, "Apply preset", |package| {
+        let g = package.graph_mut(target.graph)?;
         let preset = g.presets.iter().find(|x| x.name == name).cloned().ok_or_else(|| bad("graph.preset.apply", format!("no preset `{name}`")))?;
         for (identifier, value) in preset.values {
             if preset_value_matches(g, &identifier, &value) {
@@ -308,8 +410,11 @@ pub(crate) fn preset_value_matches(graph: &Graph, identifier: &str, value: &Valu
 
 fn preset_delete(s: &mut Session, p: &J) -> Result<J> {
     let name = preset_name(p, "graph.preset.delete")?;
-    s.edit("Delete preset", |s| {
-        s.graph_mut()?.presets.retain(|x| x.name != name);
+    let target = crate::GraphTarget::resolve(s, p)?;
+    target.edit(s, "Delete preset", |package| {
+        let graph = package.graph_mut(target.graph)?;
+        let index = graph.presets.iter().position(|preset| preset.name == name).ok_or_else(|| bad("graph.preset.delete", "no matching preset"))?;
+        graph.presets.remove(index);
         Ok(J::Null)
     })
 }
@@ -343,65 +448,92 @@ fn select_stream(s: &mut Session, p: &J, up: bool) -> Result<J> {
     Ok(json!({"selected": s.selection.len()}))
 }
 
-fn from_selection(s: &mut Session, p: &J) -> Result<J> {
-    let ids = ids_param(s, "graph.createFromSelection", p)?;
-    let base = crate::folder_path::name(strp(p, "name").unwrap_or("Sub_graph"))?;
-    s.edit("Create graph from selection", |s| {
-        let name = crate::folder_path::unique(&s.pkg, "", base);
-        let src = s.graph()?.clone();
-        let mut sub = materialcraft_core::Graph::new(&name);
-        sub.size = src.size;
-        sub.seed = src.seed;
-        sub.format = OutputFormat::Inherit;
-        sub.next_id = src.next_id;
-        sub.nodes = src.nodes.iter().filter(|n| ids.contains(&n.id)).cloned().collect();
-        sub.connections = src.connections.iter().filter(|c| ids.contains(&c.from) && ids.contains(&c.to)).cloned().collect();
-        let incoming: Vec<_> = src.connections.iter().filter(|c| ids.contains(&c.to) && !ids.contains(&c.from)).cloned().collect();
-        let outgoing: Vec<_> = src.connections.iter().filter(|c| ids.contains(&c.from) && !ids.contains(&c.to)).cloned().collect();
-        let rect = nodes_rect(s, &ids).unwrap_or([0.0; 4]);
-        // One graph input per incoming wire, one output per distinct outgoing port
+fn from_selection(session: &mut Session, params: &J) -> Result<J> {
+    use std::collections::{HashMap, HashSet, hash_map::Entry};
+
+    const INPUT_MARGIN: f32 = 160.0;
+    const OUTPUT_MARGIN: f32 = 80.0;
+    const PORT_SPACING: f32 = 120.0;
+    let ids = ids_param(session, "graph.createFromSelection", params)?;
+    let base = crate::folder_path::name(strp(params, "name").unwrap_or("Sub_graph"))?;
+
+    session.edit("Create graph from selection", |session| {
+        let name = crate::folder_path::unique(&session.pkg, "", base);
+        let source = session.graph()?.clone();
+        let mut extracted = Graph::new(&name);
+        extracted.size = source.size;
+        extracted.seed = source.seed;
+        extracted.format = OutputFormat::Inherit;
+        extracted.next_id = source.next_id;
+
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let copied = source.nodes.iter().filter(|node| selected.contains(&node.id));
+        let labels = copied.clone().filter(|node| node.is_graph_port()).map(|node| node.label.as_str()).collect();
+        let mut input_labels = crate::node_cmds::free_port_labels(&labels, "Input");
+        let mut output_labels = crate::node_cmds::free_port_labels(&labels, "Output");
+        extracted.nodes = copied.cloned().collect();
+        let [left, top, width, _] = node_bounds(extracted.nodes.iter()).unwrap_or_default();
+
+        // Keep boundary wires in source order so identifiers stay stable
         let mut inputs = Vec::new();
-        for (k, c) in incoming.iter().enumerate() {
-            let ident = format!("input_{}", k + 1);
-            let id = sub.add_node("input_color", [rect[0] - 160.0, rect[1] + k as f32 * 120.0]);
-            sub.node_mut(id)?.params.insert("identifier".into(), Value::Text(ident.clone()));
-            sub.connect(id, "output", c.to, &c.to_port)?;
-            inputs.push((c.from, c.from_port.clone(), ident));
-        }
-        let mut outputs: Vec<(NodeId, String, String)> = Vec::new();
-        for c in &outgoing {
-            if outputs.iter().any(|(n, p, _)| *n == c.from && *p == c.from_port) {
-                continue;
+        let mut outgoing = Vec::new();
+        for wire in &source.connections {
+            match (selected.contains(&wire.from), selected.contains(&wire.to)) {
+                (true, true) => extracted.connections.push(wire.clone()),
+                (false, true) => inputs.push((wire, format!("input_{}", inputs.len() + 1))),
+                (true, false) => outgoing.push(wire),
+                (false, false) => {}
             }
-            let ident = format!("output_{}", outputs.len() + 1);
-            let id = sub.add_node("output", [rect[0] + rect[2] + 80.0, rect[1] + outputs.len() as f32 * 120.0]);
-            let usage = materialcraft_core::ComponentUsage::ANY_INDEX;
-            sub.node_mut(id)?.params.extend([("identifier".to_string(), Value::Text(ident.clone())), ("usage".to_string(), Value::Enum(usage))]);
-            sub.connect(c.from, &c.from_port, id, "input")?;
-            outputs.push((c.from, c.from_port.clone(), ident));
         }
-        if !sub.nodes.iter().any(|node| node.def == "output") {
+
+        for (index, (wire, identifier)) in inputs.iter().enumerate() {
+            let id = extracted.add_node("input_color", [left - INPUT_MARGIN, top + index as f32 * PORT_SPACING]);
+            let input = extracted.node_mut(id)?;
+            input.label = input_labels.next().unwrap_or_default();
+            input.params.insert("identifier".into(), Value::Text(identifier.clone()));
+            extracted.connect(id, "output", wire.to, &wire.to_port)?;
+        }
+
+        // Multiple destinations share one output for each source port
+        let mut outputs = HashMap::new();
+        for wire in &outgoing {
+            let index = outputs.len();
+            let Entry::Vacant(slot) = outputs.entry((wire.from, wire.from_port.as_str())) else { continue };
+            let identifier = slot.insert(format!("output_{}", index + 1));
+            let id = extracted.add_node("output", [left + width + OUTPUT_MARGIN, top + index as f32 * PORT_SPACING]);
+            let usage = materialcraft_core::ComponentUsage::ANY_INDEX;
+            let output = extracted.node_mut(id)?;
+            output.label = output_labels.next().unwrap_or_default();
+            output.automatic_output_label = true;
+            output.params.extend([("identifier".to_string(), Value::Text(identifier.clone())), ("usage".to_string(), Value::Enum(usage))]);
+            extracted.connect(wire.from, &wire.from_port, id, "input")?;
+        }
+
+        if !extracted.nodes.iter().any(|node| node.def == "output") {
             return Err(bad("graph.createFromSelection", "the selection needs an output node or an outgoing connection before it can become an instance"));
         }
-        s.pkg.graphs.push(sub);
-        let g = s.graph_mut()?;
-        g.remove_nodes(&ids);
-        let inst = g.add_node("graph_instance", [rect[0], rect[1]]);
-        let instance = g.node_mut(inst)?;
-        // The extracted graph keeps the source seed for a standalone preview. Cancel
-        // that offset here so later parent seed edits still reach its original nodes.
-        instance.base.seed = src.seed.wrapping_neg();
+
+        session.pkg.graphs.push(extracted);
+        let parent = session.graph_mut()?;
+        parent.remove_nodes(&ids);
+        let instance_id = parent.add_node("graph_instance", [left, top]);
+        let instance = parent.node_mut(instance_id)?;
+
+        // Cancel the standalone seed offset so parent seed edits still reach the extracted nodes
+        instance.base.seed = source.seed.wrapping_neg();
         instance.params.insert("graph".into(), Value::Text(name.clone()));
-        for (from, port, ident) in inputs {
-            g.connect(from, &port, inst, &ident)?;
+        for (wire, identifier) in inputs {
+            parent.connect(wire.from, &wire.from_port, instance_id, &identifier)?;
         }
-        for c in outgoing {
-            if let Some((_, _, ident)) = outputs.iter().find(|(n, p, _)| *n == c.from && *p == c.from_port) {
-                g.connect(inst, ident, c.to, &c.to_port)?;
+
+        for wire in outgoing {
+            if let Some(identifier) = outputs.get(&(wire.from, wire.from_port.as_str())) {
+                parent.connect(instance_id, identifier, wire.to, &wire.to_port)?;
             }
         }
-        s.selection = vec![inst];
-        Ok(json!({"graph": name, "instance": inst.0}))
+
+        session.selection = vec![instance_id];
+        Ok(json!({"graph": name, "instance": instance_id.0}))
     })
 }
 

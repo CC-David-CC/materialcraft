@@ -4,7 +4,7 @@ use craft_texture::{Image, Kind};
 
 pub(super) fn definition() -> NodeDefinition {
     node("normal", "Normal", ATOMIC)
-        .desc("Converts a height map to a tangent-space normal map.")
+        .desc("Uses neighboring height samples to calculate the surface normal in tangent space.")
         .atomic()
         .gray_in("input", "Input")
         .float("intensity", "Intensity", 1.0, 0.0, 10.0)

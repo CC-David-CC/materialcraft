@@ -20,7 +20,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Save a copy as...",
             [],
             None,
-            "{path} writes an SBS or MaterialCraft copy without changing the current path or saved state",
+            "{path} writes a .mcraft (default) or .sbs copy without changing the current path or saved state",
             has_package,
             save_copy
         ),
@@ -78,27 +78,14 @@ fn save_copy(session: &mut Session, parameters: &Value) -> Result<Value> {
     let path = crate::commands::strp(parameters, "path")
         .filter(|path| !path.trim().is_empty())
         .ok_or_else(|| bad("file.saveCopyAs", "a nonempty path is required"))?;
-    let path = crate::document_path::normalize(&crate::file_cmds::package_path(path));
-    if path.contains("://") || session.open_packages().iter().any(|entry| entry.2 == Some(path.as_str())) {
-        return Err(bad("file.saveCopyAs", "choose a local file that is not already open"));
+    let occupied = || bad("file.saveCopyAs", "choose a local file that is not already open");
+    let path = crate::file_cmds::checked_local_save_path(session, &crate::file_cmds::package_path(path)).map_err(|_| occupied())?;
+    if path.contains("://") || session.file_identity(session.document_id).is_some_and(|open| crate::document_path::normalize(open) == path) {
+        return Err(occupied());
     }
 
-    // A closed linked archive must follow its bundled copies after the authoring sources change
-    let bytes = if crate::file_cmds::is_mcraft(&path) && session.linked_sources.contains_key(&path) {
-        crate::file_cmds::check_save_path(&path)?;
-        let files = crate::file_cmds::save_files_at(session, &path)?;
-        let read = materialcraft_formats::project::read_files(&files, &path, None, &crate::file_cmds::linked_files(&path))?;
-        let bytes = files.write_archive(std::path::Path::new(&path))?;
-
-        session.record_saved_copy(&path, Some(read.pkg));
-        bytes
-    } else {
-        let (bytes, dependency_paths) = crate::file_cmds::write_package_with_dependency_paths_at(session, &path)?;
-        if !crate::file_cmds::is_mcraft(&path) {
-            session.record_saved_sbs_copy(&path, dependency_paths);
-        }
-        bytes
-    };
+    let (bytes, dependency_paths) = crate::file_cmds::write_package_with_dependency_paths_at(session, &path)?;
+    session.record_saved_copy(&path, dependency_paths);
 
     Ok(crate::file_cmds::save_result(session, &path, bytes))
 }

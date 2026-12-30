@@ -379,15 +379,15 @@ fn reload_refreshes_assets_in_archived_dependencies() {
     let id = graph.add_node("graph_instance", [0.0; 2]);
     graph.node_mut(id).unwrap().instance = Some(GraphInstance {
         label: String::new(),
-        package: "/source/material.sbs".into(),
+        package: "mcraft://legacy!/material.sbs".into(),
         graph: "Material".into(),
         inputs: Vec::new(),
         outputs: Vec::new(),
         defaults: Default::default(),
     });
     package.graphs.push(graph);
-    package.dependencies.insert("/source/material.sbs".into(), std::sync::Arc::new(source));
-    let mut files = ProjectFiles::build(&package, "linked.mcraft", true).unwrap();
+    package.dependencies.insert("mcraft://legacy!/material.sbs".into(), std::sync::Arc::new(source));
+    let mut files = ProjectFiles::build(&package, "package.sbs", false).unwrap();
     std::fs::write(&path, files.zip().unwrap()).unwrap();
     let mut session = Session::new(Package::new("Empty"));
     file_cmds::open_file(&mut session, path.to_str().unwrap()).unwrap();

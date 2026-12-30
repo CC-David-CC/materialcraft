@@ -23,6 +23,7 @@ pub struct Cache {
     live: HashMap<u64, crate::weak_outputs::WeakOutputs>,
     live_order: VecDeque<u64>,
     bytes: usize,
+    material_bytes: usize,
     cap: usize,
     pub(crate) generation: u64,
     tick: u64,
@@ -53,6 +54,7 @@ impl Cache {
             live: HashMap::new(),
             live_order: VecDeque::new(),
             bytes: 0,
+            material_bytes: 0,
             cap: cap_bytes,
             generation: 0,
             tick: 0,
@@ -62,7 +64,18 @@ impl Cache {
     }
 
     pub fn bytes(&self) -> usize {
-        self.bytes + self.expandable.values().map(|plane| plane.growth().0).sum::<usize>()
+        self.material_bytes + self.bytes + self.expandable.values().map(|plane| plane.growth().0).sum::<usize>()
+    }
+
+    /// All material graphs in a replacement preview share the same host memory allowance.
+    pub fn material_budget(&self) -> usize {
+        self.cap
+    }
+
+    /// The displayed preview owns its planes, so only the remaining space can retain history.
+    pub fn set_material_bytes(&mut self, bytes: usize) {
+        self.material_bytes = bytes;
+        self.trim(MAX_ENTRIES);
     }
 
     /// Apply a new history budget without discarding newer results that still fit.
@@ -85,11 +98,11 @@ impl Cache {
     }
 
     pub(crate) fn limit(&self) -> usize {
-        self.cap
+        self.cap.saturating_sub(self.material_bytes)
     }
 
     pub(crate) fn enabled(&self) -> bool {
-        self.cap != 0
+        self.limit() != 0
     }
 
     pub fn clear(&mut self) {
@@ -139,7 +152,7 @@ impl Cache {
 
             let [NodeOutput::Device(image)] = live.values.as_slice() else { return };
             let Some(host) = image.ready_host() else { return };
-            if allocation(host).1 > self.cap / MIN_HISTORY_IMAGES {
+            if allocation(host).1 > self.limit() / MIN_HISTORY_IMAGES {
                 return;
             }
 
@@ -163,7 +176,7 @@ impl Cache {
             return;
         }
         let entry = CachedOutputs { values: outputs, bases };
-        if standalone > self.cap {
+        if standalone > self.limit() {
             self.remember_live(key, &entry);
             return;
         }
@@ -194,7 +207,7 @@ impl Cache {
             plane.charged += extra;
             can_grow
         });
-        if self.bytes > self.cap {
+        if self.bytes > self.limit() {
             self.trim(MAX_ENTRIES);
         }
     }
@@ -227,7 +240,7 @@ impl Cache {
     }
 
     fn trim(&mut self, max_entries: usize) {
-        while self.bytes > self.cap || self.entries.len() > max_entries {
+        while self.bytes > self.limit() || self.entries.len() > max_entries {
             let Some((tick, oldest_key)) = self.recency.pop_front() else { break };
             if self.entries.get(&oldest_key).is_some_and(|entry| entry.2 == tick)
                 && let Some(outputs) = self.remove(oldest_key)

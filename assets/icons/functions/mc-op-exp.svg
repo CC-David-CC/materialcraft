@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 16H11V3H12V16H21V17H12V21H11V17H2Z" opacity="0.5"/>
+  <path d="M3 17L9 16L12 15L14 13L16 9L17 3" fill="none" stroke="currentColor" stroke-width="1.45"/>
+  <path d="M13.6 18.4L18.4 18.4Q18.35 16.11 16.11 16.11C12.07 16.11 13.16 22.52 17.96 20.41" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <path d="M19 11.84L22.2 15.56M19 15.56L22.2 11.84" fill="none" stroke="currentColor" stroke-width="1.05"/>
+</svg>

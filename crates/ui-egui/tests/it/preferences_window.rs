@@ -63,7 +63,14 @@ fn click(harness: &mut Harness<'static, MaterialCraftApp>, role: Role, label: &s
 /// Types `text` over the number field named `label` and commits it by moving the focus on with Tab (Enter would also
 /// press the window's default button).
 fn type_number(harness: &mut Harness<'static, MaterialCraftApp>, label: &str, text: &str) {
-    harness.get(By::new().role(Role::SpinButton).label(label)).click();
+    let number = || By::new().role(Role::SpinButton).label(label);
+    // General can scroll. A field outside its viewport has an empty clipped access rect.
+    if !harness.get(number()).rect().is_positive() {
+        harness.get(number()).scroll_to_me();
+        harness.run_steps(5);
+    }
+    assert!(harness.get(number()).rect().is_positive(), "{label} did not scroll into view");
+    harness.get(number()).click();
     harness.step();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.event(Event::Text(text.into()));
@@ -71,7 +78,48 @@ fn type_number(harness: &mut Harness<'static, MaterialCraftApp>, label: &str, te
     harness.run_steps(4);
 }
 
-/// Picks `option` on the choice row named `row`, a segment or an entry of its drop-down.
+#[test]
+fn accent_swatches_preview_the_applied_color() {
+    use materialcraft_ui_egui::theme::{Accent, Tokens};
+
+    let mut harness = app_harness(app());
+    open(&mut harness);
+    let swatch = |h: &Harness<'_, MaterialCraftApp>, role: Role, name: &str| {
+        let row = h.get_by_role_and_label(role, name).rect();
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if row.contains_rect(r.rect) && r.rect.width() == r.rect.height() && r.fill.is_opaque() && !r.stroke.is_empty() => {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no swatch in {name}"))
+    };
+    let displayed = |h: &Harness<'_, MaterialCraftApp>| swatch(h, Role::ComboBox, "Accent color");
+    let original = displayed(&harness);
+    assert_eq!(original, Tokens::default().accent);
+    click(&mut harness, Role::ComboBox, "Accent color");
+    for color in Accent::ALL {
+        let shown = swatch(&harness, Role::ListBoxOption, color.label());
+        assert_eq!(shown == original, matches!(color, Accent::Graphite | Accent::Theme), "{color:?}");
+    }
+    let violet = swatch(&harness, Role::ListBoxOption, "Violet");
+    click(&mut harness, Role::ListBoxOption, "Violet");
+    assert_eq!(displayed(&harness), violet);
+    assert_eq!(harness.state().ui.prefs.accent, Accent::Theme);
+    click(&mut harness, Role::Button, "Apply");
+    assert_eq!(harness.state().ui.prefs.accent, Accent::Violet);
+    assert_eq!(Tokens::get(&harness.ctx).accent_strong, violet);
+
+    click(&mut harness, Role::ComboBox, "Accent color");
+    click(&mut harness, Role::ListBoxOption, "Graphite blue");
+    click(&mut harness, Role::Button, "OK");
+    assert_eq!(harness.state().ui.prefs.accent, Accent::Graphite);
+    assert_eq!(Tokens::get(&harness.ctx).accent_strong, original);
+}
+
 #[test]
 fn draft_limits_preserve_recents_and_undo_until_applied() {
     let mut harness = window_harness(app());
@@ -122,6 +170,49 @@ fn draft_cook_cache_budget_reaches_the_session_only_on_apply_or_ok() {
     assert_eq!(harness.state().session.cook_resources.cache_mib, 1024, "a second pick reached the session before OK");
     click(&mut harness, Role::Button, "OK");
     assert_eq!(harness.state().session.cook_resources.cache_mib, 0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn draft_cpu_resources_are_searchable_staged_and_reset_with_general() {
+    const WORKERS: &str = "CPU worker limit";
+    const RESERVED: &str = "Cores reserved for the UI";
+    let available = materialcraft_engine::CookResources::available_threads();
+    let mut harness = window_harness(app());
+    let initial = harness.state().session.cook_resources;
+    open(&mut harness);
+    click(&mut harness, Role::TextInput, "Search settings");
+    harness.event(Event::Text("resources".into()));
+    harness.run_steps(4);
+    for label in [WORKERS, RESERVED] {
+        assert!(harness.get_by_role_and_label(Role::Slider, label).rect().is_positive());
+    }
+
+    if available > 1 {
+        type_number(&mut harness, WORKERS, "1");
+    }
+    type_number(&mut harness, RESERVED, "0");
+    assert_eq!(harness.state().session.cook_resources, initial);
+    click(&mut harness, Role::Button, "Apply");
+    let applied = harness.state().session.cook_resources;
+    assert_eq!(applied.work_threads, u32::from(available > 1));
+    assert_eq!(applied.reserved_cores, 0);
+    assert_eq!(harness.state().ui.prefs.cook_resources, applied);
+
+    if available > 1 {
+        type_number(&mut harness, WORKERS, &available.to_string());
+    }
+    assert_eq!(harness.state().session.cook_resources, applied);
+    click(&mut harness, Role::Button, "OK");
+    assert_eq!(harness.state().session.cook_resources.work_threads, 0, "the maximum follows available CPUs");
+
+    open(&mut harness);
+    harness.get_by_role_and_label(Role::Button, "Reset Section").scroll_to_me();
+    harness.run_steps(4);
+    click(&mut harness, Role::Button, "Reset Section");
+    assert_eq!(harness.state().session.cook_resources.reserved_cores, 0, "reset stays in the draft");
+    click(&mut harness, Role::Button, "OK");
+    assert_eq!(harness.state().session.cook_resources, initial);
 }
 
 /// board-q151: in the whole app, Enter in a Preferences number field commits the typed value into the draft and the
@@ -302,6 +393,38 @@ fn application_shortcuts_apply_cancel_persist_and_reset() {
     click(&mut harness, Role::Button, "Reset shortcut for New graph");
     click(&mut harness, Role::Button, "OK");
     assert!(harness.state().ui.shortcut_overrides.get("ui.newGraph").is_none());
+}
+
+#[test]
+fn legacy_bindings_for_removed_actions_do_not_return_to_shortcuts() {
+    let pointer = serde_json::json!({"button": "Middle", "key": null, "mods": {"cmd": false, "ctrl": false, "alt": true, "shift": false}});
+    let saved = serde_json::json!({
+        "windows": {"preferences": true, "pluginManager": true, "shortcuts": true},
+        "preferencesPage": "shortcuts",
+        "prefs": {"invertZoom": true, "pointerShortcuts": {"ui.pluginManager": [pointer], "ui.help.shortcuts": [pointer], "ui.newGraph": [pointer]}},
+        "shortcutOverrides": {"ui.pluginManager": ["Cmd+Shift+K"], "ui.help.shortcuts": ["Cmd+Shift+L"], "ui.newGraph": ["Cmd+Shift+J"]}
+    });
+    let app = MaterialCraftApp::headless(materialcraft_engine::new_session(), serde_json::from_value(saved).unwrap());
+    let restored = serde_json::to_value(&app.ui).unwrap();
+
+    assert!(app.ui.prefs.invert_zoom);
+    assert!(restored["windows"].get("pluginManager").is_none());
+    assert!(restored["windows"].get("shortcuts").is_none());
+    for bindings in [&restored["shortcutOverrides"], &restored["prefs"]["pointerShortcuts"]] {
+        assert!(bindings.get("ui.pluginManager").is_none());
+        assert!(bindings.get("ui.help.shortcuts").is_none());
+        assert!(bindings.get("ui.newGraph").is_some());
+    }
+
+    let mut harness = window_harness(app);
+    open(&mut harness);
+    assert!(harness.query_by_role_and_label(Role::Button, "Shortcut for New graph").is_some());
+    harness.get(By::new().label("Search")).click();
+    harness.step();
+    harness.event(Event::Text("Plugin Manager".into()));
+    harness.run_steps(3);
+
+    assert!(harness.query_all_by_label("No matching shortcuts").next().is_some());
 }
 
 #[test]

@@ -122,8 +122,10 @@ ray-traced ambient occlusion and a shadowed key light).
 - **Tileable by design.** Noises and patterns live on whole-number lattices, so everything tiles
   seamlessly at any resolution, from 16 px to 8K.
 - **Robust.** No panics in shipped code, every command tested with hostile input, every node cooked
-  with odd inputs in tests, undo from snapshots, and native SBS project files. Save `.sbs` with an
-  adjacent `resources/` folder, or a self-contained `.mcraft` ZIP with `package.sbs` and `resources/`.
+  with odd inputs in tests, undo from snapshots, and native SBS project files. The default
+  `.mcraft` project stores `package.sbs` and its assets in one ZIP. A plain `.sbs` keeps its
+  assets in an adjacent `resources/` folder. Both preserve links to other projects. Publish
+  `.mcmat` to include all the graphs and assets a material needs.
 - **Open.** Export base color, normal, roughness, metallic, height and ambient occlusion as PNG,
   JPEG, TGA, BMP, WEBP, EXR or HDR at 8, 16 or 32 bits, with your own file name pattern.
 - **Works with TextureCraft.** **File ▸ Send to TextureCraft** puts a material on TextureCraft's
@@ -145,7 +147,7 @@ cargo run --release -p materialcraft                          # desktop app
 cargo run --release -p materialcraft -- package.sbs           # open an SBS package
 cargo run --release -p materialcraft -- --control 7878        # + JSON control channel
 cargo install --path apps/materialcraft-cli --locked         # materialcraft-cli, also the MCP server for agents
-cargo run --release -p materialcraft-cli -- new pbr surface.sbs --name Surface
+cargo run --release -p materialcraft-cli -- new layered surface.sbs --name Surface
 cargo run --release -p materialcraft-cli -- render surface.sbs surface.png --scene sphere --full --hq
 cargo run --release -p materialcraft-cli -- export surface.sbs textures --format png --depth 16
 cargo run --release -p materialcraft-cli -- export my.sbs out --set wear=0.7    # with a graph input "wear" set first
@@ -209,7 +211,7 @@ area, the remaining work and what's next.
 
 **Current focus (2026-11-16):** node behavior, regression coverage and SBS save/load. The old Rust
 procedural library has been removed. The replacement includes 29 main-graph entries, 85 function
-operations and four pattern node kinds. Start with **File → New → Atomic sample**.
+operations and four pattern node kinds. Start with **File → New → Graph** and choose an advanced example.
 
 See [the primitive workflow](docs/atomic-workflow.md) for usage, validation scope and limitations.
 The [catalog status](docs/node-catalog-parity.md) records implemented behavior and remaining work.

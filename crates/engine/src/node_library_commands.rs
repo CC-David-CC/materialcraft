@@ -102,6 +102,7 @@ fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
         let destination = crate::AnnotationTarget::resolve(session, parameters)?;
         let mut arguments = destination.parameters();
         arguments["at"] = json!(at);
+        arguments["snapToGrid"] = json!(snap);
         let command = match &entry.item {
             LibraryItem::Comment => "graph.comment.add",
             LibraryItem::Frame => {
@@ -162,10 +163,21 @@ fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
     }
 
     let result = match &entry.item {
+        LibraryItem::ImageResource { package, resource, .. } => {
+            let source = session
+                .pkg
+                .dependencies
+                .get(package)
+                .and_then(|source| source.resource(resource))
+                .cloned()
+                .ok_or_else(|| bad(ADD, "The source image is unavailable"))?;
+            let position = crate::graph_grid::snap_position(at, session.snap_grid(snap));
+            crate::resource_commands::place(session, source, true, position)?
+        }
         LibraryItem::Node { def } => crate::execute(session, "graph.node.add", &json!({"def": def, "at": at, "snapToGrid": snap}))?,
-        LibraryItem::Comment => crate::execute(session, "graph.comment.add", &json!({"at": at}))?,
+        LibraryItem::Comment => crate::execute(session, "graph.comment.add", &json!({"at": at, "snapToGrid": snap}))?,
         LibraryItem::Frame => crate::execute(session, "graph.frame.add", &json!({"rect": [at[0], at[1], 400.0, 260.0]}))?,
-        LibraryItem::Pin => crate::execute(session, "graph.pin.add", &json!({"at": at}))?,
+        LibraryItem::Pin => crate::execute(session, "graph.pin.add", &json!({"at": at, "snapToGrid": snap}))?,
         LibraryItem::Instance { package, graph } => {
             crate::execute(session, "graph.instance.add", &json!({"package": package, "graph": graph, "at": at, "snapToGrid": snap}))?
         }

@@ -206,6 +206,16 @@ fn new_run_publish_and_export_through_files() {
 fn export_selects_maps_and_controls_stored_color() {
     let dir = workdir("export-color");
     let source = package(&dir, "source.sbs");
+
+    // A linear midpoint distinguishes raw samples from sRGB encoding.
+    let project = materialcraft_engine::formats::sbs::read_sbs(&std::fs::read(&source).unwrap(), "source", &|_| None).unwrap();
+    let graph = &project.pkg.graphs[0];
+    let base = graph.nodes.iter().find(|node| node.def == "output" && materialcraft_engine::eval::identifier(node) == "basecolor").unwrap();
+    let input = graph.input_of(base.id, "input").unwrap().from;
+    let midpoint = serde_json::json!({"id": input.0, "param": "color", "value": [0.5, 0.5, 0.5, 1.0]}).to_string();
+    let edit = invoke(argv(&[&"run", &source, &"graph.node.param", &midpoint, &"-o", &source, &"--in-place"]));
+    assert_eq!(edit.code, 0, "{}", edit.err);
+
     let all = dir.join("all");
     let one = dir.join("one");
     let override_only = dir.join("override");
@@ -328,16 +338,27 @@ fn an_output_that_would_replace_an_input_is_refused_without_in_place() {
     let again = dir.join(".").join("a.sbs");
     let again = again.to_str().unwrap();
 
-    // The engine's default extension still makes this the input path
+    // A bare output name writes an archive beside the SBS and protects it against accidental replacement
     let stem = dir.join("a");
     let stem = stem.to_str().unwrap();
-    for args in
-        [vec!["run", a, "graph.cook", "-o", a], vec!["run", a, "graph.cook", "-o", again], vec!["run", a, "graph.cook", "-o", stem], vec!["render", a, again]]
-    {
+    let archive = dir.join("a.mcraft");
+    let made = invoke(["run", a, "graph.cook", "-o", stem]);
+    assert_eq!(made.code, 0, "{}", made.err);
+    let archive_before = std::fs::read(&archive).unwrap();
+    assert!(materialcraft_engine::formats::project::is_archive(&archive_before));
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+
+    for args in [
+        vec!["run", a, "graph.cook", "-o", a],
+        vec!["run", a, "graph.cook", "-o", again],
+        vec!["run", archive.to_str().unwrap(), "graph.cook", "-o", stem],
+        vec!["render", a, again],
+    ] {
         let message = usage_error(&args);
         assert!(message.contains("would replace"), "{args:?}: {message}");
     }
     assert_eq!(std::fs::read(&source).unwrap(), before, "a refused command changes nothing");
+    assert_eq!(std::fs::read(&archive).unwrap(), archive_before);
 
     // In-place replacement requires the input path as the output
     let got = invoke(["run", a, "graph.cook", "-o", a, "--in-place"]);
@@ -483,10 +504,13 @@ fn export_format_accepts_a_leading_dot_and_any_case() {
     let source = package(&dir, "a.sbs");
     let folder = dir.join("out");
     std::fs::create_dir_all(&folder).unwrap();
-    let got = invoke([OsString::from("export"), source.into(), folder.clone().into(), "--format".into(), ".PNG".into(), "--size".into(), "16".into()]);
-    assert_eq!(got.code, 0, "{}", got.err);
-    let wrote_png = std::fs::read_dir(&folder).unwrap().any(|e| e.unwrap().path().extension().is_some_and(|x| x.eq_ignore_ascii_case("png")));
-    assert!(wrote_png, "a png is written for --format .PNG");
+    for extension in [".PNG", ".DdS"] {
+        let got =
+            invoke([OsString::from("export"), source.clone().into(), folder.clone().into(), "--format".into(), extension.into(), "--size".into(), "16".into()]);
+        assert_eq!(got.code, 0, "{}", got.err);
+        let wrote_file = std::fs::read_dir(&folder).unwrap().any(|e| e.unwrap().path().extension().is_some_and(|x| x.eq_ignore_ascii_case(&extension[1..])));
+        assert!(wrote_file, "a file is written for --format {extension}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

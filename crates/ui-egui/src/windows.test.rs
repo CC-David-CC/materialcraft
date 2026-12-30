@@ -129,16 +129,18 @@ fn project_dialogs_offer_separate_formats_and_import_filters_show_full_names() {
     fn extensions(filters: &[(&'static str, &'static [&'static str])]) -> Vec<&'static str> {
         filters.iter().flat_map(|(_, extensions)| extensions.iter().copied()).collect()
     }
-    let saved = package_filters(false, false);
+    let saved = package_filters(false);
 
     assert!(saved.iter().all(|(_, extensions)| !extensions.contains(&"mcmat")), "a package is not saved as a portable material");
     assert!(extensions(&saved).contains(&"sbs") && extensions(&saved).contains(&"mcraft"));
-    assert_eq!(package_filters(false, true).first().map(|(_, extensions)| *extensions), Some(&["mcraft"][..]), "an archive offers its own format first");
+    assert_eq!(saved.first().map(|(_, extensions)| *extensions), Some(&["mcraft"][..]), "Save offers a MaterialCraft project first");
 
-    let opened = package_filters(true, false);
+    let opened = package_filters(true);
     let (_, all) = opened[0];
 
     assert!(extensions(&opened[1..]).iter().all(|extension| all.contains(extension)), "the first entry opens every format");
+    assert_eq!(all.first(), Some(&"mcraft"));
+    assert_eq!(opened[1].1, saved[0].1, "the first individual Open format matches Save");
     assert!(opened.last().is_some_and(|(_, extensions)| extensions.contains(&"mcmat")));
 
     let bitmap = resource_filters(false);

@@ -169,7 +169,7 @@ fn deep_draw_shapes(root: Option<u32>, nodes: &PatternNodes) -> Option<(i32, i32
     order.map(|_| (first, last))
 }
 
-pub(super) fn quadrant_mode(kind: PatternNodeKind, name: &str) -> bool {
+pub fn quadrant_mode(kind: PatternNodeKind, name: &str) -> bool {
     kind == PatternNodeKind::Quadrant && matches!(name, "patterntype" | "blendingmode" | "imagefiltering" | "imagepremul" | "randominherited")
 }
 
@@ -178,7 +178,7 @@ pub fn image_pattern(pattern: i32) -> bool {
     pattern == 1 || (FIRST_IMAGE_PATTERN..FIRST_IMAGE_PATTERN + crate::MAX_IMAGE_INPUTS as i32).contains(&pattern)
 }
 
-fn fixed_image_slot(pattern: i32, requested: i32) -> Option<i32> {
+pub fn fixed_image_slot(pattern: i32, requested: i32) -> Option<i32> {
     // A zero selector keeps the packed slot or defaults to the first image
     (requested >= 0).then_some(if requested == 0 { pattern.max(FIRST_IMAGE_PATTERN) - FIRST_IMAGE_PATTERN } else { requested })
 }

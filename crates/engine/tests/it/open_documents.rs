@@ -136,6 +136,38 @@ fn saving_a_new_file_preserves_its_identity_across_path_aliases() {
 }
 
 #[test]
+fn undo_and_redo_use_the_latest_save_point_even_in_a_background_package() {
+    let folder = tempfile::tempdir().unwrap();
+    for background in [false, true] {
+        let mut session = Session::new(Package::new("Original"));
+        let id = session.document_id;
+        execute(&mut session, "folder.create", &json!({"name": "Edited"})).unwrap();
+        execute(&mut session, "file.save", &json!({"path": folder.path().join("state.mcraft")})).unwrap();
+        let saved = session.pkg.clone();
+        if background {
+            execute(&mut session, "file.newPackage", &json!({"name": "Other"})).unwrap();
+        }
+
+        session.undo_document(id).unwrap().unwrap();
+        assert_ne!(session.package(id).unwrap(), &saved);
+        assert!(session.open_packages().iter().any(|entry| entry.0 == id && entry.3));
+        if !background {
+            assert_eq!(session.saved_package(), Some(&saved));
+        }
+        assert!(execute(&mut session, "package.close", &json!({"document": id})).is_err());
+        session.redo_document(id).unwrap().unwrap();
+        assert_eq!(session.package(id).unwrap(), &saved);
+        assert!(session.open_packages().iter().any(|entry| entry.0 == id && !entry.3));
+
+        session.undo_document(id).unwrap().unwrap();
+        session.activate_document(id).unwrap();
+        execute(&mut session, "file.save", &json!({})).unwrap();
+        session.redo_document(id).unwrap().unwrap();
+        assert!(session.modified, "the old saved state on the redo stack is now an unsaved edit");
+    }
+}
+
+#[test]
 fn save_all_writes_every_modified_package_with_a_file_and_lists_the_rest() {
     let folder = std::env::temp_dir().join(format!("materialcraft-save-all-{}", std::process::id()));
     std::fs::create_dir(&folder).unwrap();
@@ -354,12 +386,14 @@ fn sbs_saves_warn_about_transitive_archived_fonts() {
     let text = graph.add_node("text", [0.0; 2]);
     graph.node_mut(text).unwrap().params.insert("fontdata".into(), Value::Text("materialcraft://font/stroke".into()));
     leaf.graphs.push(graph);
-    let mut root = caller("Root", "middle.sbs", "Middle");
-    root.dependencies.insert("middle.sbs".into(), Arc::new(caller("Middle", "leaf.sbs", "Leaf")));
-    root.dependencies.insert("leaf.sbs".into(), Arc::new(leaf));
+    let middle = "mcraft://legacy!/middle.sbs";
+    let child = "mcraft://legacy!/leaf.sbs";
+    let mut root = caller("Root", middle, "Middle");
+    root.dependencies.insert(middle.into(), Arc::new(caller("Middle", child, "Leaf")));
+    root.dependencies.insert(child.into(), Arc::new(leaf));
     let directory = tempfile::tempdir().unwrap();
     let archive = directory.path().join("source.mcraft");
-    let files = formats::project::ProjectFiles::build(&root, "source.mcraft", true).unwrap();
+    let files = formats::project::ProjectFiles::build(&root, formats::project::SBS_ENTRY, false).unwrap();
     std::fs::write(&archive, files.zip().unwrap()).unwrap();
     let mut session = Session::new(Package::new("Empty"));
     file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();

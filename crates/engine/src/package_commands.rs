@@ -178,6 +178,29 @@ impl Session {
         Ok(())
     }
 
+    /// Keep the caller's file name for display and the resolved destination for document ownership.
+    pub fn set_file_path(&mut self, path: String, resolved: String) {
+        self.resolved_path = (path != resolved).then_some(resolved);
+        self.path = Some(path);
+    }
+
+    /// Return a confined session to its window, where Save uses the full file name.
+    pub fn use_resolved_file_path(&mut self) {
+        if let Some(path) = self.resolved_path.take() {
+            self.path = Some(path);
+        }
+    }
+
+    /// The same relative name can refer to different files under separate read and write roots.
+    pub fn file_identity(&self, document: u64) -> Option<&str> {
+        if self.document_open && document == self.document_id {
+            return self.resolved_path.as_deref().or(self.path.as_deref());
+        }
+
+        let document = self.documents.get(&document)?;
+        document.resolved_path.as_deref().or(document.path.as_deref())
+    }
+
     pub fn open_packages(&self) -> Vec<(u64, &Package, Option<&str>, bool)> {
         let mut packages = Vec::new();
         if self.document_open {

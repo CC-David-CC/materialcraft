@@ -261,6 +261,8 @@ pub(crate) fn same_settings(a: &Graph, b: &Graph) -> bool {
         && a.seed == b.seed
         && a.seed_mode == b.seed_mode
         && a.seed_function == b.seed_function
+        && a.pixel_size.map(f32::to_bits) == b.pixel_size.map(f32::to_bits)
+        && a.pixel_size_mode == b.pixel_size_mode
         && a.pixel_ratio == b.pixel_ratio
         && a.pixel_ratio_mode == b.pixel_ratio_mode
         && a.tiling == b.tiling

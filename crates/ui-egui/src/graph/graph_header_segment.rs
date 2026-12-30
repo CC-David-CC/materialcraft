@@ -44,7 +44,8 @@ impl GraphHeaderSegment {
         let stroke = |width, color, kind| egui::Shape::rect_stroke(rect, egui::CornerRadius::ZERO, egui::Stroke::new(width, rgba_color(color)), kind);
         if matches!(
             &self.editor,
-            GraphDestination::Function { target: FunctionTarget::Base(_) | FunctionTarget::Dynamic(_) | FunctionTarget::Pattern { .. }, .. }
+            GraphDestination::GraphBase(_)
+                | GraphDestination::Function { target: FunctionTarget::Base(_) | FunctionTarget::Dynamic(_) | FunctionTarget::Pattern { .. }, .. }
         ) {
             let white = stroke(cx.tokens.stroke.medium, Rgba::WHITE, egui::StrokeKind::Inside);
             let edge = contrast(Rgba::WHITE);

@@ -1,4 +1,4 @@
-//! The node library. Every MaterialCraft or SBS package in the library folder (`assets/sbs`, or the bundled copies)
+//! The node library. Each MaterialCraft or SBS package discovered outside the app's graph starter folder
 //! is loaded once per process and lends its graphs: function graphs go under Functions (sorted by
 //! their classification tags, with folder fallbacks), other graphs under the category their
 //! attributes name (`library_category`); graphs marked hidden stay out. Native nodes, function operations,
@@ -160,7 +160,7 @@ impl NodeLibrary {
 
             // Use a separate pool so a cook worker can wait for the library safely
             const MAX_PARSERS: usize = 8;
-            let workers = std::thread::available_parallelism().map_or(1, usize::from).min(unique.len()).min(MAX_PARSERS);
+            let workers = rayon::current_num_threads().min(crate::CookResources::available_threads() as usize).min(unique.len()).min(MAX_PARSERS);
             if workers > 1
                 && let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(workers).build()
             {
@@ -298,6 +298,31 @@ impl NodeLibrary {
         }
 
         for (path, package) in dependencies.iter().filter(|(path, _)| path.starts_with("sbs://")) {
+            for resource in &package.resources {
+                let attributes = &resource.attributes;
+                if attributes.hide_in_library
+                    || !matches!(
+                        materialcraft_formats::resource_kind(&resource.file),
+                        materialcraft_formats::ResourceKind::Bitmap | materialcraft_formats::ResourceKind::Svg
+                    )
+                {
+                    continue;
+                }
+
+                let item = LibraryItem::ImageResource {
+                    package: path.clone(),
+                    resource: resource.name.clone(),
+                    file: resource.file.clone(),
+                    author: attributes.author.clone(),
+                    tags: attributes.tags.clone(),
+                    user_data: attributes.user_data.clone(),
+                };
+                let label = if attributes.label.is_empty() { &resource.name } else { &attributes.label };
+                let category = if attributes.category.is_empty() { "Other" } else { &attributes.category };
+                let missing = resource.bytes.is_empty().then(|| "Missing resource".to_string());
+                push(&mut out, entry(format!("image:{path}#{}", resource.sbs_path()), label, category, &attributes.description, item, missing));
+            }
+
             // Loose functions beside material graphs are those graphs' helpers
             let helpers_hidden = package.graphs.iter().any(|graph| graph.function.is_none());
             for graph in &package.graphs {

@@ -1,5 +1,5 @@
 //! MaterialCraft desktop app
-//! Usage: `materialcraft [package.sbs] [--control <port>] [--empty] [--version]`
+//! Usage: `materialcraft [package.mcraft] [--control <port>] [--empty] [--version]`
 //!
 //! A Nightly build self-isolates into `craft_nightly::canonical_profile_root("materialcraft")`
 //! on direct launch, and also accepts ArtCraft Launcher's protocol:
@@ -184,7 +184,7 @@ fn report_launch_profile_error(error: &str) {
 
 /// The usage text a plain `--help`/`-h` prints, before anything needs a profile.
 fn print_usage() {
-    println!("{}\n\nUsage: materialcraft [package.sbs] [--control <port>] [--empty]", version());
+    println!("{}\n\nUsage: materialcraft [package.mcraft] [--control <port>] [--empty]", version());
 }
 
 /// A bare help query, which the Linux launchers pass through without a profile, exactly as the
@@ -314,8 +314,6 @@ fn main() {
         previous_panic_hook(info);
     }));
 
-    let session = initial_session(&args);
-
     use craft_window::policy;
     let window_frame = policy::decide_for(craft_window::Prefix::new("MATERIALCRAFT"), policy::Backend::from_env(), policy::TitleBarPref::Integrated);
     let mut viewport = policy::apply(
@@ -338,6 +336,9 @@ fn main() {
     // Look up legacy eframe settings by the old window name
     let legacy_settings = persistence_path.clone().or_else(|| eframe::storage_dir(os_window::name_for(os_window::identity())).map(|dir| dir.join("app.ron")));
     let start = materialcraft_ui_egui::StartOptions { frame: Some(window_frame), settings: settings_location(), legacy_settings };
+    let settings = start.open_settings();
+    let worker_error = settings.get().prefs.cook_resources.start_workers().err();
+    let session = initial_session(&args);
     let control = args.control;
 
     // Redirecting MATERIALCRAFT_DATA_DIR still permits update checks and persistent settings
@@ -383,15 +384,21 @@ fn main() {
         options,
         Box::new(move |cc| {
             #[cfg(windows)]
-            if cc.wgpu_render_state.as_ref().is_some_and(|state| state.adapter.get_info().backend == eframe::wgpu::Backend::Dx12)
-                && let Some(window) = cc.winit_window().filter(|window| !window.is_decorated())
-            {
-                use winit::platform::windows::WindowExtWindows as _;
+            if let Some(window) = cc.winit_window().filter(|window| !window.is_decorated()) {
+                use winit::platform::windows::{CornerPreference, WindowExtWindows as _};
 
-                // DXGI stretches the surface over the extra pixel from the undecorated shadow
-                window.set_undecorated_shadow(false);
+                // Keep Windows from clipping the square corners of the integrated title bar.
+                window.set_corner_preference(CornerPreference::DoNotRound);
+                if cc.wgpu_render_state.as_ref().is_some_and(|state| state.adapter.get_info().backend == eframe::wgpu::Backend::Dx12) {
+                    // DXGI stretches the surface over the extra pixel from the undecorated shadow.
+                    window.set_undecorated_shadow(false);
+                }
             }
-            let mut app = MaterialCraftApp::new(cc, session, start);
+            let mut app = MaterialCraftApp::with_settings(cc, session, start.frame, settings);
+            if let Some(error) = worker_error {
+                log::warn!("Could not set the CPU worker limit: {error}");
+                app.toast(materialcraft_ui_egui::i18n::tr("Could not apply the CPU worker limit. Using the available worker pool."), true);
+            }
             app.build_version = BUILT_VERSION.to_owned();
             app.build_commit = BUILD_SHA.to_owned();
 

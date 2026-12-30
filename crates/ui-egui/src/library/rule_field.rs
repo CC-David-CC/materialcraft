@@ -3,8 +3,7 @@
 use materialcraft_engine::{LibraryEntry, LibraryItem};
 use serde::{Deserialize, Serialize};
 
-/// The property of an entry a filter rule compares, as the reference's second rule menu lists them. MaterialCraft's
-/// entries carry no tags, user data or author yet: those read as empty.
+/// The property of a library entry a filter rule compares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleField {
@@ -72,6 +71,7 @@ impl RuleField {
                 LibraryItem::Comment => "comment",
                 LibraryItem::Frame => "frame",
                 LibraryItem::Pin => "pin",
+                LibraryItem::ImageResource { resource, .. } => resource,
                 LibraryItem::Environment { file } => file,
                 LibraryItem::Instance { graph: path, .. } | LibraryItem::FunctionInstance { graph: path, .. } | LibraryItem::Bitmap { resource: path } => {
                     path.rsplit('/').next().unwrap_or(path)
@@ -85,11 +85,19 @@ impl RuleField {
                 LibraryItem::Instance { package: source, .. }
                 | LibraryItem::FunctionInstance { package: source, .. }
                 | LibraryItem::Bitmap { resource: source }
+                | LibraryItem::ImageResource { file: source, .. }
                 | LibraryItem::Environment { file: source } => std::path::Path::new(source).extension().and_then(|extension| extension.to_str()).unwrap_or(""),
                 _ => "",
             },
             RuleField::Group => entry.category.split('/').next().unwrap_or(""),
-            RuleField::Tag | RuleField::UserData | RuleField::Author => "",
+            RuleField::Tag | RuleField::UserData | RuleField::Author => match &entry.item {
+                LibraryItem::ImageResource { tags, author, user_data, .. } => match self {
+                    RuleField::Tag => tags,
+                    RuleField::Author => author,
+                    _ => user_data,
+                },
+                _ => "",
+            },
         }
     }
 }

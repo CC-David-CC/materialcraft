@@ -1,4 +1,16 @@
+use craft_ui::primitives::{Draw, HAlign, TextRun};
+use craft_ui::style::{StyleColor, StyleCx, TypeRole};
 use materialcraft_engine::core::Value;
+
+/// Material values and function expressions share a single line centred below the node title.
+pub(crate) fn paint_card_text(draw: &Draw<'_>, body: egui::Rect, cx: &StyleCx<'_>, text: &str, ink: Option<StyleColor>) {
+    let role = if crate::appearance::is_graphite_style(cx) { TypeRole::BodyStrong } else { TypeRole::Heading };
+    let mut run = TextRun::new(text).role(role).align(HAlign::Center).elide();
+    if let Some(ink) = ink {
+        run = run.color(ink);
+    }
+    draw.text(body.shrink(cx.tokens.space.pad.control), &run);
+}
 
 /// `value` as a node face shows it: short numbers, vector components separated by commas
 pub(crate) fn value_text(value: &Value) -> String {

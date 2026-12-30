@@ -72,6 +72,17 @@ impl Shown {
         }
     }
 
+    pub(super) fn first_available_port(app: &MaterialCraftApp, node: NodeId) -> Option<usize> {
+        let (result, _) = Self::picture(app, node, 0)?;
+        if result.outputs.len() == 1 {
+            return Self::from_target(app, node, 0).map(|_| 0);
+        }
+
+        crate::graph::visible_node_outputs(app, node)
+            .map(|(port, _)| port)
+            .find(|&port| result.outputs.get(port).is_some_and(|output| !output.is_value()) && Self::from_target(app, node, port).is_some())
+    }
+
     pub(super) fn current(app: &MaterialCraftApp) -> Option<Shown> {
         super::pinned_image::target(app).and_then(|(node, port)| Self::from_target(app, node, port)).or_else(|| app.view2d.pinned.as_ref()?.image.clone())
     }

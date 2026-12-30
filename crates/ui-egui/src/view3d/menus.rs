@@ -4,10 +4,7 @@ use std::cell::RefCell;
 
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Divider;
-use craft_ui::list::ListRow;
-use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuShortcutType, MenuTitle};
-use craft_ui::runtime::env::with_env;
-use craft_ui::style::TypeRole;
+use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 use egui::Ui;
 use materialcraft_engine::Viewpoint;
 use materialcraft_engine::geom::view::{HeightTechnique, MeshInfo, Shader};
@@ -31,31 +28,26 @@ const MENUS: &[(&str, MenuBody)] = &[
 
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let app = &RefCell::new(app);
-    let titles = MENUS.iter().map(|&(label, body)| MenuTitle::new(tr(label), move |ui| menu_body(&mut app.borrow_mut(), ui, body))).collect();
-    MenuBar::new(tr("3D view menu"), titles).in_view(true).keyboard(false).show(ui);
+    let titles = MENUS.iter().map(|&(label, body)| MenuTitle::new(tr(label), move |ui| body(&mut app.borrow_mut(), ui))).collect();
+    // Share the section height with the fixed 2D row, keeping the menu's overflow behavior.
+    let height = craft_ui::runtime::env::Env::of(ui).tokens.size.bar.options;
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let fill = craft_ui::runtime::env::Env::of(ui).tokens.color.surface.background;
+    ui.painter().rect_filled(row, 0.0, craft_ui::style::rgba_color(fill));
+    MenuBar::new(tr("3D view menu"), titles).in_view(true).keyboard(false).show_at(ui, row);
 }
 
 pub(super) fn context(app: &mut MaterialCraftApp, ui: &mut Ui, opener: &egui::Response) {
     Menu::context(tr("3D view menu"), opener).show(ui, |ui, _| {
         for &(label, body) in MENUS {
-            Menu::submenu_row(ui, tr(label), |ui, _| menu_body(app, ui, body));
+            Menu::submenu_row(ui, tr(label), |ui, _| body(app, ui));
         }
     });
 }
 
-fn menu_body(app: &mut MaterialCraftApp, ui: &mut Ui, body: MenuBody) {
-    with_env(
-        ui,
-        |scope| {
-            scope.values.set(MenuShortcutType::Label);
-        },
-        |ui| body(app, ui),
-    );
-}
-
 /// A noninteractive heading in the same type as the menu choices
 fn heading(ui: &mut Ui, label: &'static str) {
-    ListRow::new(tr(label)).caption_head().role(TypeRole::Body).show(ui);
+    crate::toolbar::dropdown::heading(ui, tr(label));
 }
 
 fn lights(app: &mut MaterialCraftApp, ui: &mut Ui) {
@@ -115,11 +107,6 @@ fn toggle(app: &mut MaterialCraftApp, ui: &mut Ui, label: &'static str, paramete
 /// The regular primitives and the material preview meshes.
 const SCENE_GROUPS: [&[&str]; 2] =
     [&["cube", "cylinder", "plane", "plane_hi_res", "sphere"], &["cloth", "material_ball", "rounded_cube", "rounded_cylinder", "sphere_2_tiles", "torus"]];
-
-/// A menu row for a feature the view does not have yet: shown switched off, with a tooltip that says so
-fn unavailable(ui: &mut Ui, label: &'static str) {
-    MenuItem::new(tr(label)).enabled(false).tooltip(tr("Not available yet")).show(ui);
-}
 
 fn scene(app: &mut MaterialCraftApp, ui: &mut Ui) {
     for (index, group) in SCENE_GROUPS.iter().enumerate() {
@@ -235,8 +222,6 @@ fn material_menu(app: &mut MaterialCraftApp, ui: &mut Ui, index: usize, parts: &
     }
 
     Divider::horizontal().show(ui);
-    unavailable(ui, "Load shader definition...");
-    Divider::horizontal().show(ui);
     if MenuItem::new(tr("Reset Common Parameters")).show(ui).ran {
         app.run("view.3d.resetMaterial", for_material(index, json!({"common": true})));
     }
@@ -250,13 +235,11 @@ fn material_menu(app: &mut MaterialCraftApp, ui: &mut Ui, index: usize, parts: &
         }
     }
     Divider::horizontal().show(ui);
-    unavailable(ui, "Create graph from texture inputs");
     if index == 0 {
         command(app, ui, "Clear material assignments", "view.3d.clear");
         return;
     }
 
-    Divider::horizontal().show(ui);
     heading(ui, "Mesh parts");
     if parts.is_empty() {
         MenuItem::new(tr("The mesh has no parts")).enabled(false).show(ui);
@@ -285,7 +268,7 @@ fn material_menu(app: &mut MaterialCraftApp, ui: &mut Ui, index: usize, parts: &
 /// A shader in a material's submenu: one with height opens its techniques, the mesh information
 /// shader opens what it can show
 fn shader_item(app: &mut MaterialCraftApp, ui: &mut Ui, shader: Shader, index: usize) {
-    let view = &app.session.view3d;
+    let view = &super::material_view(app);
     let selected = index.checked_sub(1).and_then(|slot| view.materials.get(slot)).map_or(view.shader, |added| added.shader);
     let (current, technique, mesh_info) = (selected == shader, view.technique, view.mesh_info);
     let label = if shader == Shader::default() { format!("{} [{}]", tr(shader.label()), tr("Default")) } else { tr(shader.label()).to_string() };

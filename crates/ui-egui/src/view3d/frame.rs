@@ -21,8 +21,14 @@ use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use egui::{ColorImage, Rect, TextureOptions, vec2};
-use materialcraft_engine::{View3d, eval::NodeOutput, geom::Mesh, image::Image};
-use materialcraft_render::{Lighting, Maps, Scene, Settings};
+use materialcraft_engine::{
+    View3d,
+    core::MaterialChannel,
+    eval::NodeOutput,
+    geom::{Mesh, view::Background},
+    image::{Image, srgb_to_linear},
+};
+use materialcraft_render::{Lighting, Maps, Scene, Settings, preview::LayerMaps};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::build_job::BuildJob;
@@ -60,6 +66,7 @@ fn rest_pause(quick_full: bool, change: FrameChange, frame_seconds: f32) -> f64 
 fn quick_full_frame(app: &MaterialCraftApp, ctx: &egui::Context, key: u64) -> bool {
     app.view3d.full_ms.is_some_and(|ms| ms <= MOVE_BUDGET_MS)
         && app.viewport_gpu_available()
+        && !app.view3d.material_map_limit
         && app.view3d.gpu.as_ref().is_some_and(|gpu| gpu.can_draw(key, ctx))
         && materialcraft_render::gpu_viewport::GpuViewport::supports(&frame_settings(&super::pinned_material::rendered_view(app), 1, true))
 }
@@ -190,6 +197,7 @@ fn content_key(app: &MaterialCraftApp, size: (u32, u32), pixels: (u32, u32), rel
 
     let mut hasher = DefaultHasher::new();
     (size, pixels, app.session.custom_mesh.as_ref().map(|(name, _)| (name, app.session.custom_mesh_generation)), relief_shown).hash(&mut hasher);
+    app.view3d.studio_background.hash(&mut hasher);
     let mut view = rendered_part(super::pinned_material::rendered_view(app));
     let pose = [view.yaw, view.pitch, view.distance, view.target[0], view.target[1], view.target[2]];
     view.yaw = 0.0;
@@ -416,9 +424,21 @@ fn lighting(app: &mut MaterialCraftApp, environment: &str) -> Arc<Lighting> {
     light
 }
 
-/// Collect completed scene, lighting and relief work even when the view is hidden.
+/// Drain background work even when the 3D dock no longer paints.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn collect_builds(app: &mut MaterialCraftApp) {
+    let pending = app.view3d.job.is_some() || app.view3d.gpu.as_ref().is_some_and(|gpu| gpu.busy());
+    if pending && !app.ui.dock.is_shown(crate::docking::Panel::View3d) {
+        // Dropping a CPU job requests cancellation and releases any queued frame
+        // Keep the last displayed frame for screenshots and the next visible pass
+        app.view3d.job = None;
+        super::gpu_view::GpuView::collect_hidden(app);
+    }
+    collect_scene_builds(app);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_scene_builds(app: &mut MaterialCraftApp) {
     if let Some(job) = app.view3d.scene_job.take() {
         let scene_key = scene_key(app);
         match job.rx.try_recv() {
@@ -460,7 +480,7 @@ fn prepared(app: &mut MaterialCraftApp, ctx: &egui::Context) -> bool {
         return true;
     }
 
-    collect_builds(app);
+    collect_scene_builds(app);
     let scene_key = scene_key(app);
     let environment = super::pinned_material::rendered_view(app).environment;
 
@@ -807,7 +827,19 @@ fn scene_inputs(app: &mut MaterialCraftApp, supersample: u32, resting: bool) -> 
     let light = lighting(app, &view.environment);
 
     let mut settings = frame_settings(&view, supersample, resting);
+    // Use the canvas behind both CPU and GPU previews. Explicit color and environment
+    // backgrounds still belong to the camera, as do the settings used for exports.
+    if settings.background == Background::Studio
+        && let Some(craft_theme::Rgba([r, g, b, _])) = app.view3d.studio_background
+    {
+        settings.background = Background::Color;
+        settings.background_color = [r, g, b].map(|channel| srgb_to_linear(f32::from(channel) / 255.0));
+    }
     settings.materials = materialcraft_render::MeshMaterials::of(&view, &scene.mesh);
+    let outputs = super::pinned_material::outputs(&app.view3d.pinned, &app.session);
+    let layout = layer_layout(&settings, &outputs);
+    app.view3d.material_map_limit = layout.is_none();
+    settings.layer_maps = layout.unwrap_or_default();
 
     // The frame keeps the rays per pixel it renders with: a moving frame takes fewer than the view's resting count
     let view = View3d { samples: settings.supersample, ..view };
@@ -830,6 +862,22 @@ fn frame_maps(settings: &Settings, outputs: &[(&str, &NodeOutput)]) -> [(&'stati
         let more = look_maps(settings, look, outputs);
         std::array::from_fn(|channel| (maps[channel].0, maps[channel].1 || more[channel].1))
     })
+}
+
+fn layer_channel(settings: &Settings, base: &[(&str, bool); 10], usage: &str) -> Option<MaterialChannel> {
+    if base.iter().any(|(id, _)| *id == usage) {
+        return None;
+    }
+    MaterialChannel::from_id(usage).filter(|&channel| settings.uses_layer(channel))
+}
+
+/// Preserve the fixed base layout for resident images. Additional inputs
+/// share the same ten slots where the base model leaves them free.
+fn layer_layout(settings: &Settings, outputs: &[(&str, &NodeOutput)]) -> Option<LayerMaps> {
+    let base = frame_maps(settings, outputs);
+    let occupied = base.map(|(id, enabled)| enabled && outputs.iter().any(|(usage, _)| *usage == id));
+    let layers = outputs.iter().filter_map(|(usage, _)| layer_channel(settings, &base, usage));
+    LayerMaps::pack(occupied, layers)
 }
 
 /// The map channels one material's look reads, in the GPU viewport's binding order
@@ -894,7 +942,7 @@ fn inputs(app: &mut MaterialCraftApp, ctx: &egui::Context, supersample: u32, res
     }
 
     // Tessellation already consumed the height during mesh construction
-    outputs.retain(|(usage, _)| channels.contains(&(*usage, true)));
+    outputs.retain(|(usage, _)| channels.contains(&(*usage, true)) || layer_channel(&settings, &channels, usage).is_some());
 
     // Limit simultaneous readbacks to one 4K color plane, or a single larger channel
     const READBACK_BYTES: u64 = 4096 * 4096 * size_of::<[u16; 4]>() as u64;
@@ -943,7 +991,7 @@ fn start_gpu(
     }
 
     let Some((mut scene, light, mut settings)) = scene_inputs(app, samples, full) else { return false };
-    if !materialcraft_render::gpu_viewport::GpuViewport::supports(&settings) {
+    if app.view3d.material_map_limit || !materialcraft_render::gpu_viewport::GpuViewport::supports(&settings) {
         return false;
     }
 
@@ -963,7 +1011,9 @@ fn start_gpu(
     }
 
     let outputs = super::pinned_material::outputs(&app.view3d.pinned, &app.session);
-    let maps = frame_maps(&settings, &outputs).map(|(channel, enabled)| {
+    let base = frame_maps(&settings, &outputs);
+    let maps = std::array::from_fn(|index| {
+        let (channel, enabled) = settings.layer_maps.at(index).map_or(base[index], |layer| (layer.id(), true));
         if !enabled {
             return None;
         }
@@ -1202,6 +1252,27 @@ mod tests {
         assert_eq!(BUILT_HERE.with(std::cell::Cell::get), built_before, "render built a scene or lighting on the calling thread");
     }
 
+    #[test]
+    fn studio_follows_the_canvas_without_overriding_camera_backgrounds() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let canvas = craft_theme::Rgba::rgb(25, 40, 56);
+        app.view3d.studio_background = Some(canvas);
+        app.session.view3d.background = Background::Studio;
+        let (frame, _, settings) = scene_inputs(&mut app, 1, true).unwrap();
+        assert_eq!(frame.view.background, Background::Studio);
+        assert_eq!(settings.background, Background::Color);
+        let [r, g, b, _] = canvas.0;
+        let displayed = settings.background_color.map(|v| (materialcraft_engine::image::linear_to_srgb(v) * 255.0).round() as u8);
+        assert_eq!(displayed, [r, g, b]);
+
+        for background in [Background::Environment, Background::Color] {
+            app.session.view3d.background = background;
+            let (_, _, settings) = scene_inputs(&mut app, 1, false).unwrap();
+            assert_eq!(settings.background, background);
+            assert_eq!(settings.background_color, app.session.view3d.background_color);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_frame_after_a_switch_equals_the_frame_built_in_place() {
@@ -1266,6 +1337,33 @@ mod tests {
         ctx.begin_pass(egui::RawInput::default());
         app.step(ctx);
         ctx.end_pass().textures_delta.clear();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hiding_the_3d_view_cancels_its_cpu_job_but_keeps_the_displayed_frame() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let ctx = egui::Context::default();
+        let shown = Arc::new(vec![5; 4]);
+        app.view3d.shown = Some((1, 1, Arc::clone(&shown)));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.view3d.job = Some(FrameJob { key: 1, size: (1, 1), cancel: Arc::clone(&cancel), rx });
+        collect_builds(&mut app);
+        assert!(!cancel.load(Ordering::Relaxed), "a visible view should collect its frame when it draws");
+
+        let scene = FrameScene { scene: Arc::new(Scene::builtin("plane")), view: View3d::default(), label: "Plane".into() };
+        let queued = Arc::downgrade(&scene.scene);
+        tx.send(Some(Frame { width: 1, height: 1, pixels: vec![7; 4], milliseconds: 0.0, scene })).unwrap();
+        app.ui.dock.close(crate::docking::Panel::View3d);
+        step_hidden(&mut app, &ctx);
+
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(queued.upgrade().is_none());
+        assert!(!app.view3d.busy());
+        assert!(Arc::ptr_eq(&shown, &app.view3d.read_frame().unwrap().unwrap().2));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1561,6 +1659,26 @@ mod tests {
     }
 
     #[test]
+    fn the_layer_layout_reserves_base_maps_and_refuses_overflow_without_losing_inputs() {
+        use materialcraft_engine::image::Kind;
+        let mut view = View3d::default();
+        let image = NodeOutput::Image(Image::filled(1, 1, Kind::Color, [0.5; 4]));
+        let outputs = ["baseColor", "normal", "coatColor", "coatNormal", "sheenColor", "specular", "coatOpacity"].map(|channel| (channel, &image));
+        assert!(layer_layout(&Settings::for_view(&view), &outputs).is_none());
+        view.disabled.insert("coatNormal".into());
+        let layout = layer_layout(&Settings::for_view(&view), &outputs).unwrap();
+        assert!(layout.at(0).is_none() && layout.at(1).is_none());
+        let mapped = (0..10).filter_map(|slot| layout.at(slot)).collect::<Vec<_>>();
+        assert!(mapped.contains(&MaterialChannel::CoatColor));
+        assert!(mapped.contains(&MaterialChannel::CoatOpacity));
+        assert!(mapped.contains(&MaterialChannel::SheenColor));
+        assert!(!mapped.contains(&MaterialChannel::Specular));
+        view.alpha_view = true;
+        let layout = layer_layout(&Settings::for_view(&view), &outputs).unwrap();
+        assert!((0..10).all(|slot| layout.at(slot).is_none()));
+    }
+
+    #[test]
     fn alpha_only_view_uses_height_only_when_sampling_an_alpha_channel() {
         use materialcraft_engine::{geom::view::HeightTechnique, image::Kind};
         let view = View3d { alpha_view: true, displacement: true, technique: HeightTechnique::Parallax, height_scale: 0.1, ..Default::default() };
@@ -1819,6 +1937,7 @@ mod resolution_tests {
     fn fixed_frame_area_matches_capped_render_proportions() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 500.0));
         let mut view = View3d::default();
+        view.renderer_resolution.viewport = false;
         view.renderer_resolution.size = [1200, 3000];
         view.renderer_resolution.scale = 200;
         let pixels = frame_pixels(&view, rect, 1.0);
@@ -1837,6 +1956,7 @@ mod resolution_tests {
     fn a_scaled_renderer_resolution_keeps_its_wide_aspect_at_the_limit() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 500.0));
         let mut view = View3d::default();
+        view.renderer_resolution.viewport = false;
         view.renderer_resolution.size = [4096, 2160];
         view.renderer_resolution.scale = 200;
 
@@ -1875,19 +1995,21 @@ mod resolution_tests {
     #[test]
     fn a_view_with_its_own_resolution_is_fitted_and_rendered_at_that_size() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
-        let mut view = View3d::default();
-        view.renderer_resolution.viewport = true;
+        let view = View3d::default();
+
         assert_eq!(frame_area(&view, rect), rect);
         assert_eq!(frame_pixels(&view, rect, 2.0), (800, 800));
 
         // The view's size on screen, scaled
         let scaled = View3d { override_resolution: true, render_scale: 50, ..view.clone() };
+
         assert_eq!(frame_area(&scaled, rect), rect);
         assert_eq!(frame_pixels(&scaled, rect, 2.0), (400, 400));
 
         // A resolution of its own: bars above and below a wide frame
         let fixed = View3d { override_resolution: true, viewport_resolution: false, render_resolution: [1920, 1080], render_scale: 50, ..view.clone() };
         let area = frame_area(&fixed, rect);
+
         assert_eq!((area.width(), area.height(), area.center()), (400.0, 225.0, rect.center()));
         assert_eq!(frame_pixels(&fixed, rect, 2.0), (960, 540));
 

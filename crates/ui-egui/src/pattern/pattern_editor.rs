@@ -7,14 +7,14 @@ use materialcraft_engine::core::{NodeId, PatternGraph, Value};
 use serde_json::json;
 
 use crate::MaterialCraftApp;
-use crate::graph::{WireRef, wire_id};
+use crate::graph::WireRef;
 
 #[derive(Clone)]
 pub struct PatternEditor {
     pub node: NodeId,
     pub graph: usize,
     pub(crate) selection: Vec<u32>,
-    /// The selected wires by [`wire_id`] of their `(parent, child port)` reference, in the order they were picked.
+    /// The selected wires by [`crate::graph::wire_id`] of their `(parent, child port)` reference, in the order they were picked.
     pub(crate) selected_wires: Selection<u64>,
     pub(crate) inspected_node: Option<u32>,
     pub(super) menu_at: Pos2,
@@ -38,17 +38,13 @@ pub(super) struct PatternWire {
 }
 
 /// Every wire of `graph`: one per filled child slot, keyed by the parent and the slot's port id.
-pub(super) fn wires(graph: &PatternGraph) -> Vec<PatternWire> {
-    graph
-        .nodes
-        .iter()
-        .flat_map(|node| {
-            node.children.iter().enumerate().filter_map(move |(slot, child)| {
-                let port = node.kind.child_port(slot)?;
-                Some(PatternWire { parent: node.id, slot, child: (*child)?, wire: (NodeId(u64::from(node.id)), port.to_owned()) })
-            })
+pub(super) fn wires(graph: &PatternGraph) -> impl Iterator<Item = PatternWire> + '_ {
+    graph.nodes.iter().flat_map(|node| {
+        node.children.iter().enumerate().filter_map(move |(slot, child)| {
+            let port = node.kind.child_port(slot)?;
+            Some(PatternWire { parent: node.id, slot, child: (*child)?, wire: (NodeId(u64::from(node.id)), port.to_owned()) })
         })
-        .collect()
+    })
 }
 
 impl PatternEditor {
@@ -85,8 +81,7 @@ impl PatternEditor {
             return Vec::new();
         }
         let Some(graph) = self.current(app) else { return Vec::new() };
-        let live = wires(graph);
-        self.selected_wires.items.iter().filter_map(|id| live.iter().find(|wire| wire_id(&wire.wire) == *id)).map(|wire| wire.wire.clone()).collect()
+        crate::graph::wire_actions::selected_links(&self.selected_wires.items, wires(graph).map(|wire| wire.wire))
     }
 
     pub(crate) fn current<'a>(&self, app: &'a MaterialCraftApp) -> Option<&'a PatternGraph> {

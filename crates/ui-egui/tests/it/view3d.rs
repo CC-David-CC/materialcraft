@@ -30,7 +30,17 @@ fn harness() -> Harness<'static, MaterialCraftApp> {
 
 /// The whole window, whose default dock shows the 3D view, the 2D view and Properties together
 fn app_harness(size: Vec2) -> Harness<'static, MaterialCraftApp> {
-    let app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), UiState::default());
+    app_with_layout(size, UiState::default())
+}
+
+/// Restore a previously saved left rail even when a new workspace starts with a horizontal strip.
+fn left_rail(size: Vec2) -> Harness<'static, MaterialCraftApp> {
+    let saved = serde_json::from_value(json!({"viewToolbars": {"tools": "Left"}})).expect("saved toolbar placement");
+    app_with_layout(size, saved)
+}
+
+fn app_with_layout(size: Vec2, state: UiState) -> Harness<'static, MaterialCraftApp> {
+    let app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), state);
     let mut harness = Harness::builder().with_size(size).build_eframe(|cc| {
         MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
         app
@@ -115,7 +125,15 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     let mut h = harness();
     choose(&mut h, &["Renderer", "Edit settings"]);
     let initial = view(&h).renderer_resolution;
-    assert!(!initial.viewport);
+
+    assert!(initial.viewport);
+    let viewport = h.get_by_role_and_label(Role::CheckBox, "Use viewport resolution");
+
+    assert_eq!(viewport.accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True));
+    viewport.click();
+    h.run_steps(4);
+
+    assert!(!view(&h).renderer_resolution.viewport);
     h.get_by_role_and_label(Role::SpinButton, "Render width").click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -124,6 +142,7 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(2);
+
     assert_eq!(view(&h).renderer_resolution.size, [3000, initial.size[1]]);
     assert!(!view(&h).override_resolution);
 
@@ -140,14 +159,29 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     assert_eq!(view(&h).effective_resolution().size, [400, 300]);
     assert!(!view(&h).renderer_resolution.viewport);
     h.state_mut().run("view.3d.resetCamera", json!({"properties": true})).unwrap();
+
     assert_eq!(view(&h).effective_resolution().size, [3000, initial.size[1]]);
 }
 
 #[test]
 fn renderer_properties_expose_shared_settings_on_cpu_and_only_offer_gpu_path_settings_on_gpu() {
+    use egui_kittest::kittest::NodeT as _;
+
     let mut h = app_harness(vec2(1600.0, 1400.0));
     h.state_mut().run("view.3d", json!({"pathTracer": true})).unwrap();
     choose(&mut h, &["Renderer", "Edit settings"]);
+    let mode = h.get_by_role_and_label(Role::Group, "Render mode");
+
+    assert!(mode.get_by_role_and_label(Role::CheckBox, "Path tracing").accesskit_node().is_disabled());
+    assert!(mode.query_by_label_contains("CPU rendering is active").is_some());
+    mode.get_by_role(Role::Button).click();
+    h.run_steps(4);
+
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Path tracing").is_none());
+    assert!(h.query_by_label_contains("CPU rendering is active").is_none());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Use viewport resolution").is_some());
+    assert!(view(&h).path_tracer, "collapsing the section retains the saved path tracing preference");
+
     h.get_by_role_and_label(Role::Group, "Renderer").get_by_role(Role::Button).click();
     h.run_steps(4);
 
@@ -206,16 +240,26 @@ fn scene_stats_use_the_menu_title_size_and_share_the_toolbar_switch() {
 #[test]
 fn display_menu_buttons_use_the_same_selected_fill_as_the_camera_tool() {
     let mut h = app_harness(vec2(1500.0, 1000.0));
-    let fill = |h: &Harness<'_, MaterialCraftApp>, label| {
-        let rect = h.get_by_role_and_label(Role::Button, label).rect();
-        h.output().shapes.iter().rev().find_map(|shape| match &shape.shape {
+    // Replayed controls are nested in paint chunks. Compare the actual button
+    // plates in screen coordinates whether the strip was redrawn or replayed.
+    fn plate_fill(shape: &egui::epaint::ClippedShape, rect: Rect) -> Option<egui::Color32> {
+        if !shape.clip_rect.contains(rect.center()) {
+            return None;
+        }
+        let rect = shape.transform_after_tessellation.inverse() * rect;
+        match &shape.shape {
+            egui::Shape::PaintChunk(shapes) => shapes.iter().rev().find_map(|part| plate_fill(part, rect)),
             egui::Shape::Rect(plate)
                 if rect.contains(plate.rect.center()) && plate.rect.contains(rect.center()) && plate.fill != egui::Color32::TRANSPARENT =>
             {
                 Some(plate.fill)
             }
             _ => None,
-        })
+        }
+    }
+    let fill = |h: &Harness<'_, MaterialCraftApp>, label| {
+        let rect = h.get_by_role_and_label(Role::Button, label).rect();
+        h.output().shapes.iter().rev().find_map(|shape| plate_fill(shape, rect))
     };
     let selected = fill(&h, "Camera: drag to orbit, pan and zoom").expect("selected camera button");
 
@@ -231,7 +275,7 @@ fn display_menu_buttons_use_the_same_selected_fill_as_the_camera_tool() {
 
 #[test]
 fn the_grips_float_and_redock_each_3d_toolbar_independently() {
-    let mut harness = app_harness(vec2(1800.0, 1500.0));
+    let mut harness = left_rail(vec2(1800.0, 1500.0));
     let grip = |harness: &Harness<'_, MaterialCraftApp>, label: &str| harness.get_by_role_and_label(Role::Button, label).rect().center();
     let tools = "Move 3D view tools";
     let display = "Move 3D view display bar";
@@ -281,7 +325,7 @@ fn the_grips_float_and_redock_each_3d_toolbar_independently() {
 
 #[test]
 fn the_display_helpers_stay_on_the_tool_strip_at_both_heights() {
-    let mut tall = app_harness(vec2(1440.0, 1500.0));
+    let mut tall = left_rail(vec2(1440.0, 1500.0));
     assert!(tall.query_by_label("Wireframe").is_some() && tall.query_by_label("Display settings").is_none());
     let strip = tall.get_by_label("Wireframe").rect();
     assert!(strip.right() <= picture(&tall).left(), "the tools stand beside the picture");
@@ -289,7 +333,7 @@ fn the_display_helpers_stay_on_the_tool_strip_at_both_heights() {
     tall.run_steps(4);
     assert!(view(&tall).wireframe);
 
-    let mut short = app_harness(vec2(1440.0, 900.0));
+    let mut short = left_rail(vec2(1440.0, 900.0));
     assert!(short.query_by_label("Display settings").is_none());
     let strip = short.get_by_label("Scene browser").rect();
     short.hover_at(strip.center());
@@ -316,7 +360,7 @@ fn vertical_toolbar_controls_update_the_scene_and_open_their_panels() {
     use egui::accesskit::Toggled;
     use egui_kittest::kittest::NodeT as _;
 
-    let mut h = app_harness(vec2(1440.0, 1500.0));
+    let mut h = left_rail(vec2(1440.0, 1500.0));
     let tap = |h: &mut Harness<'static, MaterialCraftApp>, label| {
         h.get_by_label(label).click();
         h.run_steps(2);
@@ -925,6 +969,31 @@ fn temporary_light_controls_leave_control_shift_drag_for_the_environment() {
     drag(&mut harness, PointerButton::Secondary, Modifiers::SHIFT | Modifiers::CTRL, from, to);
     assert_ne!(view(&harness).env_rotation, start.env_rotation);
     assert_eq!(view(&harness).lights[0], moved);
+}
+
+#[test]
+fn scene_browser_matches_library_row_spacing_and_keeps_selection_through_collapse() {
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = app_harness(vec2(1600.0, 1200.0));
+    h.get_by_label("Scene browser").click();
+    h.run_steps(4);
+    let row = |name: &str| h.get_by_role_and_label(Role::TreeItem, name).rect();
+    let camera = row("Camera");
+    let favorite = row("Favorites");
+
+    assert_eq!(camera.height(), favorite.height());
+    assert_eq!(camera.top() - row("Root").top(), row("Graph items").top() - favorite.top());
+    let scene = h.get_by_role_and_label(Role::List, "Scene").rect();
+
+    assert!((scene.right() - picture(&h).left()).abs() < 1.0, "the tree extends to the viewport edge");
+
+    click(&mut h, Role::TreeItem, "Camera");
+    assert_eq!(h.get_by_role_and_label(Role::TreeItem, "Camera").accesskit_node().is_selected(), Some(true));
+    click(&mut h, Role::Button, "Collapse Root");
+    assert!(h.query_by_role_and_label(Role::TreeItem, "Camera").is_none());
+    click(&mut h, Role::Button, "Expand Root");
+    assert_eq!(h.get_by_role_and_label(Role::TreeItem, "Camera").accesskit_node().is_selected(), Some(true));
 }
 
 #[test]

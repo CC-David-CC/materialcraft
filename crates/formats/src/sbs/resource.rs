@@ -22,12 +22,17 @@ pub(super) fn write(content: &mut String, resource: &Resource, writer: &mut SbsW
     };
     let _ = write!(
         content,
-        "<resource><identifier v=\"{}\"/><uid v=\"{}\"/><type v=\"{}\"/><format v=\"{}\"/><filepath v=\"\"/><source>{source}</source></resource>",
+        "<resource><identifier v=\"{}\"/><uid v=\"{}\"/><type v=\"{}\"/><format v=\"{}\"/><filepath v=\"\"/>",
         xml_escape(&resource.name),
         writer.next_uid(),
         kind,
         xml_escape(ext)
     );
-
+    if resource.attributes != (materialcraft_core::Attributes { hide_in_library: true, ..Default::default() }) {
+        content.push_str("<attributes>");
+        super::graph_attributes::write_fields(content, &resource.attributes);
+        content.push_str("</attributes>");
+    }
+    let _ = write!(content, "<source>{source}</source></resource>");
     Ok(())
 }

@@ -36,6 +36,8 @@ fn values<'a>(values: impl Iterator<Item = &'a Value>) -> Result<(), String> {
     let mut pending: Vec<_> = values.collect();
     while let Some(value) = pending.pop() {
         match value {
+            Value::Curve(curve) if curve.points.len() > 4096 => return Err("A curve supports up to 4096 points".into()),
+            Value::Gradient(gradient) if gradient.keys.len() > 4096 => return Err("A gradient supports up to 4096 stops".into()),
             Value::Function(graph) => {
                 function_structure(graph)?;
                 pending.extend(graph.nodes.iter().filter_map(|node| node.value.as_ref()));

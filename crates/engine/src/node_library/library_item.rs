@@ -31,6 +31,15 @@ pub enum LibraryItem {
     Pattern {
         kind: PatternNodeKind,
     },
+    /// A bitmap or vector image explicitly included in a package's library scan
+    ImageResource {
+        package: String,
+        resource: String,
+        file: String,
+        author: String,
+        tags: String,
+        user_data: String,
+    },
     /// An environment image
     Bitmap {
         resource: String,

@@ -40,12 +40,19 @@ impl ViewTabs {
 }
 
 pub(crate) fn has_view(app: &MaterialCraftApp, graph: usize) -> bool {
-    let target = GraphTarget { document: app.session.document_id, graph };
+    has_target(app, GraphTarget { document: app.session.document_id, graph })
+}
+
+pub(crate) fn has_target(app: &MaterialCraftApp, target: GraphTarget) -> bool {
     app.view_tabs.tabs.iter().any(|tab| tab.graph(app) == target)
 }
 
 pub(crate) fn multiple(app: &MaterialCraftApp) -> bool {
     app.view_tabs.tabs.len() > 1
+}
+
+pub(crate) fn has_graph(app: &MaterialCraftApp, id: usize) -> bool {
+    app.view_tabs.tabs.iter().any(|tab| tab.id == id && tab.root(app).get(&app.session).is_ok())
 }
 
 pub(crate) fn is_floating(app: &MaterialCraftApp, id: usize) -> bool {
@@ -54,6 +61,16 @@ pub(crate) fn is_floating(app: &MaterialCraftApp, id: usize) -> bool {
 
 pub(crate) fn floating_ids(app: &MaterialCraftApp) -> Vec<usize> {
     app.view_tabs.tabs.iter().filter(|tab| tab.floating).map(|tab| tab.id).collect()
+}
+
+/// Return every view to the graph panel without activating or closing any documents.
+pub(crate) fn dock_all(app: &mut MaterialCraftApp) {
+    for tab in &mut app.view_tabs.tabs {
+        tab.floating = false;
+        tab.maximized = false;
+    }
+    app.view_tabs.last_docked = Some(app.view_tabs.active_id());
+    app.ui.dock.graph_detached = false;
 }
 
 pub(crate) fn docked_id(app: &MaterialCraftApp) -> Option<usize> {
@@ -96,6 +113,10 @@ pub(crate) fn toggle_maximized(app: &mut MaterialCraftApp, id: usize) -> bool {
 
 /// A hidden tab needs only its saved camera, navigation and selection.
 pub(crate) fn release_hidden_previews(app: &mut MaterialCraftApp) {
+    if app.graph.overview.is_some() && (app.function_editor.is_none() || (!app.ui.dock.is_shown(Panel::Graph) && !is_floating(app, app.view_tabs.active_id())))
+    {
+        app.graph.overview = None;
+    }
     if !multiple(app) {
         return;
     }
@@ -143,6 +164,11 @@ pub(crate) fn show_in(app: &mut MaterialCraftApp, id: usize, focused: bool, draw
     }
 
     if let Some((_, preview)) = &mut tab.preview {
+        // A brightness or accent change does not advance the document's preview generation.
+        if preview.ui.prefs.appearance != app.ui.prefs.appearance {
+            preview.ui.prefs.appearance.clone_from(&app.ui.prefs.appearance);
+        }
+        preview.ui.prefs.accent = app.ui.prefs.accent;
         draw(preview);
     }
 }
@@ -500,6 +526,25 @@ mod tests {
         let devices = outputs.iter().filter(|(_, _, device)| device.upgrade().is_some()).count();
         eprintln!("hidden tabs={} retained host bytes={retained} retained device handles={devices}", outputs.len());
         assert_eq!((retained, devices), (0, 0));
+    }
+
+    #[test]
+    fn inactive_canvas_follows_appearance_changes_without_a_new_cook() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), Default::default());
+        let first = app.view_tabs.active_id();
+        assert!(duplicate_current(&mut app));
+        assert!(toggle_float(&mut app, first));
+        show_in(&mut app, first, false, |_| {});
+
+        let (theme, mode) = crate::theme::Brightness::Light.choice();
+        app.ui.prefs.appearance.theme = Some(theme);
+        app.ui.prefs.appearance.mode = Some(mode);
+        app.ui.prefs.accent = crate::theme::Accent::Green;
+        let mut seen = None;
+        show_in(&mut app, first, false, |preview| {
+            seen = Some((preview.ui.prefs.appearance.clone(), preview.ui.prefs.accent));
+        });
+        assert_eq!(seen, Some((app.ui.prefs.appearance.clone(), app.ui.prefs.accent)));
     }
 
     #[test]

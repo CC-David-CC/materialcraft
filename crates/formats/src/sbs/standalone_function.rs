@@ -21,6 +21,7 @@ pub(super) fn write(output: &mut String, graph: &Graph, writer: &mut SbsWriter) 
 
     let _ = write!(output, "<function><identifier v=\"{}\"/><uid v=\"{}\"/>", xml_escape(&graph.name), writer.next_uid());
     super::graph_attributes::write(output, graph);
+    super::port_metadata::write_entries(output, &graph.metadata, writer);
     writer.write_graph_inputs(output, graph);
     let _ = write!(output, "<type v=\"{result_type}\"/><paramValue>{body}</paramValue></function>");
     Ok(())

@@ -20,8 +20,32 @@ pub(super) fn read(element: Node<'_, '_>) -> Attributes {
 }
 
 pub(super) fn write(output: &mut String, graph: &Graph) {
-    let attributes = &graph.attributes;
     output.push_str("<attributes>");
+    write_fields(output, &graph.attributes);
+    if graph.function.is_none() && graph.physical_size != [0.0; 3] {
+        let [x, y, z] = graph.physical_size;
+        let _ = write!(output, "<physicalSize v=\"{x} {y} {z}\"/>");
+    }
+    output.push_str("</attributes>");
+    for (tag, value) in [
+        ("materialcraftMaterialModel", &graph.material_model),
+        ("materialcraftGraphIcon", &graph.icon),
+        ("materialcraftTemplateCategory", &graph.template.category),
+        ("materialcraftTemplateDescription", &graph.template.description),
+    ] {
+        if !value.is_empty() {
+            let _ = write!(output, "<{tag} v=\"{}\"/>", xml_escape(value));
+        }
+    }
+    if graph.template.enabled {
+        output.push_str(r#"<materialcraftTemplate v="1"/>"#);
+    }
+    if graph.exclude_from_publication {
+        output.push_str(r#"<materialcraftExcludeFromPublication v="1"/>"#);
+    }
+}
+
+pub(super) fn write_fields(output: &mut String, attributes: &Attributes) {
     for (tag, value) in [
         ("category", &attributes.category),
         ("description", &attributes.description),
@@ -39,9 +63,4 @@ pub(super) fn write(output: &mut String, graph: &Graph) {
     if attributes.hide_in_library {
         output.push_str("<hideInLibrary v=\"1\"/>");
     }
-    if graph.function.is_none() && graph.physical_size != [0.0; 3] {
-        let [x, y, z] = graph.physical_size;
-        let _ = write!(output, "<physicalSize v=\"{x} {y} {z}\"/>");
-    }
-    output.push_str("</attributes>");
 }

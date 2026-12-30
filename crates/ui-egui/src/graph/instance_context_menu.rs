@@ -29,10 +29,10 @@ pub(super) fn rows(app: &MaterialCraftApp, node: NodeId, at: egui::Pos2) -> Vec<
         crate::i18n::tr("Create"),
         vec![
             craft_menu::Node::submenu(
-                crate::i18n::tr("Add node"),
+                crate::i18n::tr("Add Node"),
                 super::add_node_menu::rows("graph.node.add", catalog, |id| json!({"def": id, "at": point, "snapToGrid": app.ui.prefs.snap_to_grid})),
             ),
-            item("graph.node.add", "Add Dot node", json!({"def": "dot", "at": point})),
+            item("graph.node.add", "Add Dot Node", json!({"def": "dot", "at": point})),
             item("graph.pin.add", "Add Navigation pin", json!({"at": point})),
         ],
     ));

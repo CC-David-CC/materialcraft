@@ -1,8 +1,11 @@
 //! Compact widgets matching the app's look: labelled slim sliders, icon buttons, section
 //! headers, channel toggle chips and color swatches.
 
+use craft_ui::runtime::env::Env;
+use craft_ui::style::rgba_color;
 use egui::{Color32, CornerRadius, Response, RichText, Sense, Stroke, Ui, vec2};
 
+use crate::appearance::motion::{self, Trigger, blend, fade};
 use crate::theme::Tokens;
 
 /// Give a custom widget an accessible name and role (screen readers, AccessKit, tests).
@@ -59,7 +62,18 @@ fn slider_with_settings(
             let draft = id.with("numeric-draft");
             let editing = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
             let mut text = editing.then(|| ui.data(|d| d.get_temp::<String>(draft))).flatten().unwrap_or_else(|| format!("{:.*}", decimals, value));
-            let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(44.0).align(egui::Align2::RIGHT_CENTER).frame(egui::Frame::NONE));
+            let edit = egui::TextEdit::singleline(&mut text).id(id).align(egui::Align2::RIGHT_CENTER).frame(egui::Frame::NONE);
+            let env = Env::of(ui);
+            let graphite = crate::appearance::is_graphite(&env);
+            let response = if graphite {
+                ui.add(edit.desired_width(env.tokens.size.length.number.md).font(egui::FontId::monospace(env.tokens.typography.mono.size)))
+            } else {
+                ui.add(edit.desired_width(44.0))
+            };
+            if graphite {
+                let ink = if response.has_focus() { env.tokens.color.accent.indicator } else { env.tokens.color.surface.sunken };
+                ui.painter().hline(response.rect.x_range(), response.rect.bottom(), Stroke::new(env.tokens.stroke.medium, rgba_color(ink)));
+            }
             name(&response, egui::Role::TextInput, label);
             if (response.changed() || response.lost_focus())
                 && !ui.input(|i| i.key_pressed(egui::Key::Escape))
@@ -133,12 +147,128 @@ pub fn bar_slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::Ra
         }
     }
     let p = ui.painter();
+    let env = Env::of(ui);
     let font = egui::FontId::proportional(11.0);
-    p.text(rect.left_top() + vec2(2.0, 2.0), egui::Align2::LEFT_TOP, label, font.clone(), tk.text);
-    p.text(rect.right_top() + vec2(-2.0, 2.0), egui::Align2::RIGHT_TOP, format!("{:.0}", value), font, tk.text_strong);
+    let value_font = if crate::appearance::is_graphite(&env) { egui::FontId::monospace(env.tokens.typography.mono.size) } else { font.clone() };
+    p.text(rect.left_top() + vec2(2.0, 2.0), egui::Align2::LEFT_TOP, label, font, tk.text);
+    p.text(rect.right_top() + vec2(-2.0, 2.0), egui::Align2::RIGHT_TOP, format!("{:.0}", value), value_font, tk.text_strong);
     let t = if hi > lo { ((*value - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
     track(ui, &resp, rect.left() + 4.0..=rect.right() - 4.0, rect.bottom() - 7.0, t, 1.5, 4.0);
     resp
+}
+
+/// Craft takes its disabled rail from the text ink. Keep the numeric editor's brighter
+/// disabled ink separate by changing only the slider's style.
+pub(crate) fn install_slider_looks(looks: &mut craft_ui::contract::Looks) {
+    use craft_ui::contract::Component as _;
+    use craft_ui::style::UiTokens;
+    use craft_ui::value_drag::Slider;
+
+    looks.style::<Slider<'_>>(|cx, key| {
+        if !crate::appearance::is_graphite_style(cx) {
+            return Slider::style(cx, key);
+        }
+        let mut tokens = cx.tokens.tokens().as_ref().clone();
+        tokens.color.text.disabled = tokens.color.state.pressed;
+        let tokens = UiTokens::new(tokens.into(), cx.mode(), cx.contrast(), cx.density());
+        let mut slider = *cx;
+        slider.tokens = &tokens;
+        Slider::style(&slider, key)
+    });
+}
+
+/// Only the thumb's ink eases. The value, position and track follow the pointer immediately.
+pub(crate) fn thumb_ink(env: &Env, response: &Response, base: Color32, hovered: bool, pressed: bool) -> Color32 {
+    if !env.enabled || env.read_only || !response.enabled() {
+        return base;
+    }
+
+    if hovered || pressed {
+        crate::toolbar::request_hand(&response.ctx);
+    }
+    let held = pressed && (!motion::enabled(env) || crate::toolbar::ButtonHeld::visible(env));
+    let hover = fade(&response.ctx, env, response.id.with("thumb-hover"), hovered, Trigger::Hover);
+    let press = fade(&response.ctx, env, response.id.with("thumb-press"), held, Trigger::State);
+    let colors = &env.tokens.color;
+
+    // Unlike a toolbar glyph, a light-theme thumb needs white against the accent rail
+    let hot = if env.view().mode() == craft_theme::Mode::Light { crate::appearance::graphite::ACTIVE_GLYPH } else { colors.text.normal };
+    blend(blend(base, rgba_color(hot), hover), rgba_color(colors.state.pressed), press)
+}
+
+/// Craft paints a separate ring when a press would move the round thumb, including while dragging.
+/// The knob's fill has no separate hover setting. Reuse that signal only within this slider's paint
+/// records, leaving the track, keyboard focus and colour-channel pointers alone.
+pub(crate) fn slider_hover<T: craft_ui::contract::Outcome>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> T) -> T {
+    use egui::{Shape, layers::ShapeIdx};
+    let env = Env::of(ui);
+    if !crate::appearance::is_graphite(&env) || craft_ui::runtime::measure::active(ui.ctx()) {
+        return show(ui);
+    }
+    let layer = ui.layer_id();
+    let first = ui.ctx().graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0));
+    let output = show(ui);
+
+    let colors = &env.tokens.color;
+    let mut pressed = false;
+    let mut outside = false;
+    let (down, released) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released()));
+    if env.enabled && !env.read_only && (down || released) {
+        // A press in the adjacent number field does not belong to the slider
+        let child = craft_ui::contract::response_of(ui, output.response().id.with("slider"));
+        let slider = child.as_ref().unwrap_or_else(|| output.response());
+        if down && slider.enabled() && craft_ui::runtime::pointer::held_press_in(ui.ctx(), slider.id).is_some() {
+            pressed = true;
+        } else if !ui.rect_contains_pointer(slider.rect) {
+            // Craft keeps the ring through release, even after a drag outside
+            outside = true;
+        }
+    }
+
+    let knob = rgba_color(colors.surface.knob);
+    let ring = rgba_color(colors.accent.soft);
+    // The shared widget blends its disabled knob towards the panel. Use the disabled track's grey instead.
+    let faded = craft_theme::Mix::mix(knob, rgba_color(colors.state.disabled_fill), craft_theme::Opacity::DISABLED);
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    let thumb = ui.ctx().graphics(|layers| {
+        let list = layers.get(layer)?;
+        let mut outline = None;
+        list.all_entries().enumerate().skip(first).find_map(|(index, entry)| {
+            let Shape::Rect(rect) = &entry.shape else { return None };
+            if rect.fill == faded && faded != knob {
+                return Some((None, ShapeIdx(index), true));
+            }
+            if rect.stroke.color == ring && !rect.stroke.is_empty() && rect.fill == Color32::TRANSPARENT {
+                outline = Some((ShapeIdx(index), rect.rect.center()));
+            }
+            // The ring is gone during fade-out. Distinguish the round thumb from the same-coloured rail
+            let size = rect.rect.size();
+            if rect.fill == knob && size.y > env.tokens.size.groove && (size.x - size.y).abs() <= pixel {
+                // The surface snaps to physical pixels, while its ring uses the exact track position
+                let ring = outline.filter(|(_, center)| center.distance(rect.rect.center()) <= pixel).map(|(index, _)| index);
+                return Some((ring, ShapeIdx(index), false));
+            }
+            None
+        })
+    });
+    if let Some((outline, face, disabled)) = thumb {
+        let ink = if disabled { rgba_color(colors.state.pressed) } else { thumb_ink(&env, output.response(), knob, outline.is_some() && !outside, pressed) };
+        if ink == knob && outline.is_none() {
+            return output;
+        }
+        ui.ctx().graphics_mut(|layers| {
+            let Some(list) = layers.get_mut(layer) else { return };
+            if let Some(ring) = outline {
+                list.reset_shape(ring);
+            }
+            list.mutate_shape(face, |entry| {
+                if let Shape::Rect(rect) = &mut entry.shape {
+                    rect.fill = ink;
+                }
+            });
+        });
+    }
+    output
 }
 
 /// A slider track from `x` at height `y`: the rail, the accent up to fraction `t` and a round knob.
@@ -147,6 +277,24 @@ fn track(ui: &Ui, resp: &Response, x: std::ops::RangeInclusive<f32>, y: f32, t: 
     let p = ui.painter();
     let (x0, x1) = (*x.start(), *x.end());
     let xk = x0 + (x1 - x0) * t;
+    let env = Env::of(ui);
+    if crate::appearance::is_graphite(&env) {
+        let tokens = &env.tokens;
+        let colors = &tokens.color;
+        let fill = rgba_color(if resp.enabled() { colors.accent.indicator } else { colors.state.pressed });
+        let radius = tokens.size.icon.glyph_md * 0.5;
+        let center = egui::pos2(xk, y);
+        p.hline(x0..=x1, y, Stroke::new(tokens.size.groove, rgba_color(colors.line.button_edge)));
+        p.hline(x0..=xk, y, Stroke::new(tokens.size.groove, fill));
+        p.circle_filled(center, radius, rgba_color(colors.line.knob_edge));
+        let pressed = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        let thumb = thumb_ink(&env, resp, fill, resp.hovered(), pressed);
+        p.circle_filled(center, radius - tokens.stroke.thin, thumb);
+        if resp.has_focus() && crate::docking::title_controls::keyboard_navigation(ui.ctx()) {
+            p.circle_stroke(center, radius, Stroke::new(tokens.stroke.thin, rgba_color(colors.text.normal)));
+        }
+        return;
+    }
     p.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], Stroke::new(width, tk.button_border));
     p.line_segment([egui::pos2(x0, y), egui::pos2(xk, y)], Stroke::new(width, tk.accent));
     let ring = if resp.hovered() || resp.dragged() { tk.text_strong } else { tk.text };
@@ -257,25 +405,32 @@ pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
 /// A color swatch button for a linear RGB value; opens a picker on click. Returns true when
 /// the color changed.
 pub fn color_swatch(ui: &mut Ui, id: &str, linear: &mut [f32; 3], width: f32) -> bool {
-    let tk = Tokens::get(ui.ctx());
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
     let srgb = linear.map(|v| (materialcraft_engine::image::linear_to_srgb(v) * 255.0 + 0.5) as u8);
     let mut c = Color32::from_rgb(srgb[0], srgb[1], srgb[2]);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, tokens.size.control.sm), Sense::click());
     name(&resp, egui::Role::ColorWell, id);
-    ui.painter().rect(rect, 4.0, c, Stroke::new(1.0, tk.field_border), egui::StrokeKind::Inside);
+    let edge = if resp.has_focus() { tokens.color.line.focus } else { tokens.color.line.border };
+    ui.painter().rect(rect, tokens.shape.radius.control, c, Stroke::new(tokens.stroke.thin, rgba_color(edge)), egui::StrokeKind::Inside);
     let popup = ui.make_persistent_id(id);
     if resp.clicked() {
         egui::Popup::toggle_id(ui.ctx(), popup);
     }
     let mut changed = false;
     // Open state lives in memory (`toggle_id` above); `from_response` alone shows it always.
-    egui::Popup::from_response(&resp).id(popup).open_memory(None).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
-            let lin = [c.r(), c.g(), c.b()].map(|v| materialcraft_engine::image::srgb_to_linear(v as f32 / 255.0));
-            *linear = lin;
-            changed = true;
-        }
-    });
+    egui::Popup::from_response(&resp)
+        .id(popup)
+        .frame(crate::appearance::popup_frame(ui))
+        .open_memory(None)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+                let lin = [c.r(), c.g(), c.b()].map(|v| materialcraft_engine::image::srgb_to_linear(v as f32 / 255.0));
+                *linear = lin;
+                changed = true;
+            }
+        });
     changed
 }
 
@@ -286,4 +441,65 @@ pub fn panel_header(ui: &mut Ui, title: &str, trailing: impl FnOnce(&mut Ui)) {
         ui.label(crate::theme::caption(title));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), trailing);
     });
+}
+
+#[test]
+fn slider_thumb_fades_back_after_the_hover_ring_is_gone() {
+    for (theme, mode) in crate::appearance::brightness_choices() {
+        check_slider_thumb(theme, mode);
+    }
+}
+
+#[cfg(test)]
+fn check_slider_thumb(theme: craft_theme::ThemePair, mode: craft_theme::ModeChoice) {
+    use craft_ui::contract::{Bind, Props as _, Show as _};
+    use craft_ui::value_drag::Slider;
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    let mut h = Harness::builder()
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(move |ctx| {
+            crate::MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+            let mut prefs = crate::state::Prefs::default();
+            prefs.appearance.theme = Some(theme);
+            prefs.appearance.mode = Some(mode);
+            craft_ui::shell::embed::before_input(ctx, |_| craft_ui::runtime::frame::FrameInput::new(crate::appearance::root_env(&prefs)));
+        })
+        .build_ui(|ui| {
+            slider_hover(ui, |ui| Slider::new(Bind::given(0.5), 0.0..=1.0).label("Amount").show(ui));
+        });
+    h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
+    h.run_steps(4);
+    let bounds = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Amount").rect();
+    let thumb = |h: &Harness<'_>| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let egui::Shape::Rect(r) = &s.shape else { return None };
+                (bounds.contains(r.rect.center()) && r.fill.a() == u8::MAX && (r.rect.width() - r.rect.height()).abs() <= 1.0).then_some(r.fill)
+            })
+            .expect("slider thumb")
+    };
+    let rest = thumb(&h);
+    h.hover_at(bounds.center());
+    h.run_steps(30);
+    let lit = thumb(&h);
+
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    assert_ne!(rest, lit);
+    if mode == craft_theme::ModeChoice::Light {
+        assert_eq!(lit, Color32::WHITE, "hovered slider thumb on a light panel");
+    }
+
+    h.hover_at(bounds.center_bottom() + vec2(0.0, bounds.height()));
+    let mut intermediate = false;
+    for _ in 0..30 {
+        h.step();
+        let ink = thumb(&h);
+        intermediate |= ink != lit && ink != rest;
+    }
+    assert!(intermediate, "thumb snapped back to its resting ink");
+    assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    assert_eq!(thumb(&h), rest);
 }

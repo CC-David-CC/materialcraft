@@ -29,6 +29,14 @@ fn brightness(app: &MaterialCraftApp) -> Node {
 
 pub(crate) fn layout(app: &MaterialCraftApp, ctx: &egui::Context) -> Layout {
     let mut bar = app.menu.clone();
+    // AppKit keeps the individual saves next to Save all. Include them before applying
+    // the live keymap and command state, just like any other menu action.
+    if let Some(file) = bar.menus.iter_mut().find(|menu| menu.title == tr("File"))
+        && let Some(at) = file.children.iter().position(|node| matches!(node, Node::Item(item) if item.command.id == "file.saveAll"))
+    {
+        let saves = crate::menus::SAVES.iter().map(|row| Node::Item(Item::new(row.id, tr(row.label)).english(row.label)));
+        file.children.splice(at..at, saves);
+    }
     let map = craft_ui::runtime::commands::keymap(ctx);
     if let Some(keys) = &map {
         craft_menu::apply_keymap(&mut bar, keys);

@@ -70,7 +70,7 @@ impl<'a> ProjectArchive<'a> {
             files.insert(name, ResourceBytes::new(bytes));
         }
 
-        Ok(ProjectFiles { entry: self.entry, files })
+        Ok(ProjectFiles { entry: self.entry, files, sidecars: BTreeMap::new() })
     }
 }
 

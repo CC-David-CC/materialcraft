@@ -1,6 +1,6 @@
 use crate::{
     Result, Session, cmd,
-    commands::{CommandSpec, bad, boolp, has_graph, node_param, strp},
+    commands::{CommandSpec, always, bad, boolp, has_graph, strp},
     parameter_target::ParameterTarget,
 };
 use materialcraft_core::{BaseParameters, FunctionGraph, ValueType};
@@ -13,8 +13,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Set parameter function",
             [],
             None,
-            "{id?, param, base?: false, mode?: empty|constant, value?: constant value, function?: {nodes, output}, remove?: false}",
-            has_graph,
+            "{id?, document?, graph?, param, base?: false, mode?: empty|constant, value?: constant value, function?: {nodes, output}, remove?: false}",
+            always,
             set_function
         ),
         cmd!(
@@ -26,15 +26,23 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             has_graph,
             edit
         ),
-        cmd!("graph.node.reset", "Reset parameters", [], None, "{id?, param? (default: all specific parameters), base?: false}", has_graph, reset),
-        cmd!("graph.node.bind", "Bind parameter to input", [], None, "{id?, param, base?: false, input: exposed id or null}", has_graph, bind),
+        cmd!(
+            "graph.node.reset",
+            "Reset parameters",
+            [],
+            None,
+            "{id?, document?, graph?, param? (default: all specific parameters), base?: false}",
+            always,
+            reset
+        ),
+        cmd!("graph.node.bind", "Bind parameter to input", [], None, "{id?, document?, graph?, param, base?: false, input: exposed id or null}", always, bind),
         cmd!(
             "graph.node.parameterInfo",
             "Inspect parameter",
             [],
             None,
-            "{id?, param, base?: false} returns the parameter's type, driver and inheritance",
-            has_graph,
+            "{id?, document?, graph?, param, base?: false} returns the parameter's type, driver and inheritance",
+            always,
             info
         ),
     ]
@@ -42,15 +50,16 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 
 fn set_function(session: &mut Session, parameters: &Json) -> Result<Json> {
     let command = "graph.node.function";
-    let target = ParameterTarget::resolve(session, command, parameters)?;
-    let descriptor = target.descriptor(session, command)?;
+    let (owner, id) = crate::node_cmds::targeted_node(session, command, parameters)?;
+    let target = ParameterTarget::from_node(id, command, parameters)?;
+    let descriptor = target.descriptor_at(session, command, owner)?;
     if !descriptor.supports_function {
         return Err(bad(command, "this parameter does not support a function"));
     }
 
     if boolp(parameters, "remove") == Some(true) {
-        return session.edit("Remove parameter function", |session| {
-            target.clear(session.graph_mut()?, false)?;
+        return owner.edit(session, "Remove parameter function", |package| {
+            target.clear(package.graph_mut(owner.graph)?, false)?;
             Ok(Json::Null)
         });
     }
@@ -65,20 +74,20 @@ fn set_function(session: &mut Session, parameters: &Json) -> Result<Json> {
     } else if mode == Some("empty") {
         FunctionGraph::default()
     } else if mode.is_none()
-        && let Some(function) = target.function(session.graph()?)
+        && let Some(function) = target.function(owner.get(session)?)
     {
         function.clone()
     } else {
         let value = if let Some(value) = parameters.get("value").filter(|value| !value.is_null()) {
             descriptor.default.coerce_json(value).ok_or_else(|| bad(command, "incorrect constant value type"))?
         } else {
-            target.current_value(session, &descriptor)?
+            target.current_at(session, &descriptor, owner)?
         };
         FunctionGraph::constant(value)
     };
     crate::graph_validation::function(&function).map_err(|error| bad(command, error))?;
-    session.edit("Set parameter function", |session| {
-        target.set_function(session.graph_mut()?, function)?;
+    owner.edit(session, "Set parameter function", |package| {
+        target.set_function(package.graph_mut(owner.graph)?, function)?;
         Ok(json!({"target": target.function_target()}))
     })
 }
@@ -93,17 +102,28 @@ fn edit(session: &mut Session, parameters: &Json) -> Result<Json> {
 }
 
 fn reset(session: &mut Session, parameters: &Json) -> Result<Json> {
-    let node = node_param(session, "graph.node.reset", parameters, "id")?;
-    let target = parameters.get("param").map(|_| ParameterTarget::resolve(session, "graph.node.reset", parameters)).transpose()?;
+    let (owner, node) = crate::node_cmds::targeted_node(session, "graph.node.reset", parameters)?;
+    let target = parameters.get("param").map(|_| ParameterTarget::from_node(node, "graph.node.reset", parameters)).transpose()?;
+    let subject = owner.get(session)?.node(node)?;
+    if subject.def == "input_value" && boolp(parameters, "base") != Some(true) && target.as_ref().is_none_or(|target| target.identifier() == "default") {
+        crate::graph_property_commands::check_value_type(session, owner, subject, ValueType::Float, "graph.node.reset")?;
+    }
     if let Some(target) = &target {
-        target.descriptor(session, "graph.node.reset")?;
+        let descriptor = target.descriptor_at(session, "graph.node.reset", owner)?;
+        if target.identifier() == "identifier"
+            && subject.is_graph_port()
+            && let materialcraft_core::Value::Text(name) = descriptor.default
+        {
+            session.finish_edit();
+            return crate::graph_property_commands::rename_port(session, owner, node, &name);
+        }
     }
 
-    session.edit("Reset parameters", |session| {
+    owner.edit(session, "Reset parameters", |package| {
         if let Some(target) = target {
-            target.clear(session.graph_mut()?, true)?;
+            target.clear(package.graph_mut(owner.graph)?, true)?;
         } else {
-            let node = session.graph_mut()?.node_mut(node)?;
+            let node = package.graph_mut(owner.graph)?.node_mut(node)?;
             if boolp(parameters, "base") == Some(true) {
                 node.base = BaseParameters::default();
             } else {
@@ -119,12 +139,13 @@ fn reset(session: &mut Session, parameters: &Json) -> Result<Json> {
 
 fn bind(session: &mut Session, parameters: &Json) -> Result<Json> {
     let command = "graph.node.bind";
-    let target = ParameterTarget::resolve(session, command, parameters)?;
-    let descriptor = target.descriptor(session, command)?;
+    let (owner, id) = crate::node_cmds::targeted_node(session, command, parameters)?;
+    let target = ParameterTarget::from_node(id, command, parameters)?;
+    let descriptor = target.descriptor_at(session, command, owner)?;
     let function = match parameters.get("input") {
         Some(Json::Null) => None,
         Some(Json::String(identifier)) => {
-            let input = session.graph()?.exposed.iter().find(|input| &input.id == identifier).ok_or_else(|| bad(command, "no such exposed input"))?;
+            let input = owner.get(session)?.exposed.iter().find(|input| &input.id == identifier).ok_or_else(|| bad(command, "no such exposed input"))?;
             let expected =
                 ValueType::of(&descriptor.default).filter(|_| descriptor.supports_function).ok_or_else(|| bad(command, "this parameter cannot be exposed"))?;
             if ValueType::of(&input.default) != Some(expected) {
@@ -135,10 +156,10 @@ fn bind(session: &mut Session, parameters: &Json) -> Result<Json> {
         }
         _ => return Err(bad(command, "input must be an exposed identifier or null")),
     };
-    session.edit("Bind parameter", |session| {
+    owner.edit(session, "Bind parameter", |package| {
         match function {
-            Some(function) => target.set_function(session.graph_mut()?, function)?,
-            None => target.clear(session.graph_mut()?, false)?,
+            Some(function) => target.set_function(package.graph_mut(owner.graph)?, function)?,
+            None => target.clear(package.graph_mut(owner.graph)?, false)?,
         }
 
         Ok(Json::Null)
@@ -147,15 +168,16 @@ fn bind(session: &mut Session, parameters: &Json) -> Result<Json> {
 
 fn info(session: &mut Session, parameters: &Json) -> Result<Json> {
     let command = "graph.node.parameterInfo";
-    let target = ParameterTarget::resolve(session, command, parameters)?;
-    let descriptor = target.descriptor(session, command)?;
-    let graph = session.graph()?;
+    let (owner, id) = crate::node_cmds::targeted_node(session, command, parameters)?;
+    let target = ParameterTarget::from_node(id, command, parameters)?;
+    let descriptor = target.descriptor_at(session, command, owner)?;
+    let graph = owner.get(session)?;
     let function = target.function(graph);
     let inheritance = match target {
         ParameterTarget::Base { node, parameter } => Some(parameter.inheritance(&graph.node(node)?.base)),
         _ => None,
     };
-    let current = target.current_value(session, &descriptor);
+    let current = target.current_at(session, &descriptor, owner);
     Ok(json!({"target": target.function_target(), "label": descriptor.label, "default": descriptor.default,
         "expectedType": ValueType::of(&descriptor.default), "supportsFunction": descriptor.supports_function,
         "value": current.as_ref().ok(), "error": current.as_ref().err().map(ToString::to_string), "function": function, "input": function.and_then(FunctionGraph::input_identifier),

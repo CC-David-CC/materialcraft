@@ -1,26 +1,29 @@
 //! The Function graph's node kind: the card the framework node graph draws for a Function node.
 
 use craft_ui::graph::{NodeHeader, NodeKind, NodeShape, PortDirection};
-use craft_ui::primitives::{Draw, HAlign, PaintShape, TextRun};
-use craft_ui::style::{DataColor, StyleCx, TypeRole, rgba_color};
+use craft_ui::primitives::{Draw, IconSpec, PaintShape};
+use craft_ui::style::{DataColor, StyleCx, rgba_color};
 use egui::{CornerRadius, Rect, Vec2, pos2, vec2};
-use materialcraft_engine::core::FunctionNode;
+use materialcraft_engine::core::{FunctionNode, ValueType};
 use materialcraft_engine::nodes::function as functions;
+use std::borrow::Cow;
 
-use super::node_face::{self, PADDING};
+use super::node_face;
 use super::port_label::port_label;
 use crate::graph::node_colors::NodeColors;
 use crate::graph::{NODE_W, port_y};
 use crate::graph::{NodePalette, NodeType};
 
 /// The side of a Dot, centred on its position.
-const DOT_SIDE: f32 = 14.0;
+const DOT_SIDE: f32 = materialcraft_engine::DOT_NODE_DIAMETER;
 
-/// A Function node as the framework node graph draws it: a square card that shows its value or its operation's
+/// A Function node as the framework node graph draws it: a card that shows its value or its operation's
 /// symbol. Values are edited in the Properties panel, not on the node.
 pub(crate) struct FunctionKind<'a> {
+    pub(super) face: crate::graph::CardFace,
     node: &'a FunctionNode,
-    inputs: Vec<&'a str>,
+    title: &'a str,
+    inputs: Cow<'a, [&'a str]>,
     /// The node is the graph's output node: its body takes the output colour.
     output: bool,
 }
@@ -28,30 +31,44 @@ pub(crate) struct FunctionKind<'a> {
 impl<'a> FunctionKind<'a> {
     /// The kind of `node`; `output` when it is its graph's output node.
     pub(super) fn new(node: &'a FunctionNode, output: bool) -> Self {
-        FunctionKind { node, inputs: functions::input_identifiers(node).collect(), output }
+        // Native cards can borrow both the title and the complete input list from the
+        // catalog. Instances and missing operations have their own authored ports.
+        let (title, inputs) = if node.instance.is_none()
+            && node.missing.is_none()
+            && let Some(definition) = functions::definition(&node.op)
+        {
+            (definition.label, Cow::Borrowed(definition.inputs))
+        } else {
+            (functions::node_label(node), Cow::Owned(functions::input_identifiers(node).collect()))
+        };
+        FunctionKind { face: crate::graph::CardFace::default(), node, title, inputs, output }
     }
 
-    /// The card of `node` at `pos`, in graph units: the `NODE_W` square every graph's cards share, or a small circle
-    /// centred on `pos` for a Dot.
-    pub(super) fn rect(node: &FunctionNode, pos: [f32; 2]) -> Rect {
+    /// A card fits its inputs and single result. A Dot is centred on `pos`.
+    pub(super) fn rect(&self, pos: [f32; 2]) -> Rect {
         let pos = pos2(pos[0], pos[1]);
-        if is_dot(node) {
+        if self.dot() {
             return Rect::from_center_size(pos, Vec2::splat(DOT_SIDE));
         }
-        Rect::from_min_size(pos, Vec2::splat(NODE_W))
+        let height = materialcraft_engine::node_card_height(self.output_port(), 1);
+        Rect::from_min_size(pos, vec2(NODE_W, height))
     }
 
     fn dot(&self) -> bool {
-        is_dot(self.node)
+        self.node.op == "passthrough"
     }
 
-    /// The index of `node`'s output port: after every input.
-    pub(crate) fn output_port_of(node: &FunctionNode) -> usize {
-        functions::input_identifiers(node).count()
-    }
-
-    fn output_port(&self) -> usize {
+    /// The output port follows every declared input, including unconnected inputs.
+    pub(super) fn output_port(&self) -> usize {
         self.inputs.len()
+    }
+
+    fn header_tone(&self, palette: &NodePalette, cx: &StyleCx<'_>) -> craft_theme::Rgba {
+        if self.missing() {
+            return cx.token_group::<NodeColors>().function_missing();
+        }
+        let op = if self.node.instance.is_some() { "instance" } else { &self.node.op };
+        palette.tone(NodeType::Function(op))
     }
 
     /// An unknown operation, or an instance whose source graph did not load.
@@ -60,14 +77,9 @@ impl<'a> FunctionKind<'a> {
     }
 }
 
-/// A passthrough node is drawn as a Dot.
-fn is_dot(node: &FunctionNode) -> bool {
-    node.op == "passthrough"
-}
-
 impl NodeKind<()> for FunctionKind<'_> {
     fn title(&self) -> &str {
-        functions::node_label(self.node)
+        self.title
     }
 
     fn port_count(&self) -> usize {
@@ -83,7 +95,8 @@ impl NodeKind<()> for FunctionKind<'_> {
         let output = port == self.output_port();
         let x = if output { node_size.x } else { 0.0 };
         if self.dot() {
-            return vec2(x, node_size.y / 2.0);
+            let gap = crate::graph::DOT_PORT_OFFSET;
+            return vec2(if output { x + gap } else { -gap }, node_size.y / 2.0);
         }
         let (index, count) = if output { (0, 1) } else { (port, self.inputs.len()) };
         vec2(x, port_y(index, count, node_size.y))
@@ -100,8 +113,7 @@ impl NodeKind<()> for FunctionKind<'_> {
 
     fn paint_body(&self, draw: &Draw<'_>, rect: Rect, cx: &StyleCx<'_>) {
         if self.dot() {
-            let tone = NodePalette::from_style(cx).tone(NodeType::Function(&self.node.op));
-            crate::graph::paint_dot(draw, rect, tone);
+            crate::graph::paint_dot(draw, rect, &self.face, cx, self);
             return;
         }
 
@@ -111,7 +123,13 @@ impl NodeKind<()> for FunctionKind<'_> {
         if self.output {
             let tone = DataColor::new(rgba_color(colors.function_output()));
             draw.data_fill(&PaintShape::Rect(body, CornerRadius::ZERO), tone);
-            ink = Some(cx.ink_on(tone));
+            ink = Some(if crate::appearance::is_graphite_style(cx) {
+                cx.color(NodePalette::from_style(cx).swatch_ink(colors.function_output(), cx))
+            } else {
+                cx.ink_on(tone)
+            });
+        } else if self.node.value.is_none() && !self.missing() {
+            ink = NodePalette::card_ink(cx);
         }
 
         let shown: Option<String> = if self.missing() {
@@ -120,17 +138,19 @@ impl NodeKind<()> for FunctionKind<'_> {
             Some(crate::graph::value_text::value_text(value))
         } else if self.node.instance.is_some() {
             Some("ƒ".to_owned())
+        } else if let Some(id) = crate::app_icons::operation(&self.node.op) {
+            let operation = node_face::OperationGlyph(craft_behavior::IconId::new(id));
+            let glyph = IconSpec::glyph(&operation);
+            let glyph = if let Some(ink) = ink { glyph.color(ink) } else { glyph };
+            let side = cx.tokens.size.control.md.min(body.width()).min(body.height());
+            draw.icon(Rect::from_center_size(body.center(), Vec2::splat(side)), &glyph);
+            None
         } else {
             Some(node_face::symbol(&self.node.op).to_owned())
         };
 
         if let Some(shown) = shown {
-            let run = TextRun::new(shown).role(TypeRole::Heading).align(HAlign::Center).elide();
-            let run = match ink {
-                Some(ink) => run.color(ink),
-                None => run,
-            };
-            draw.text(body.shrink(PADDING), &run);
+            crate::graph::value_text::paint_card_text(draw, body, cx, &shown, ink);
         }
     }
 
@@ -139,18 +159,41 @@ impl NodeKind<()> for FunctionKind<'_> {
             return None;
         }
 
-        let op = if self.node.instance.is_some() { "instance" } else { &self.node.op };
-        let tone = if self.missing() { cx.token_group::<NodeColors>().function_missing() } else { NodePalette::from_style(cx).tone(NodeType::Function(op)) };
-        Some(crate::graph::node_header(tone))
+        Some(crate::graph::node_header(self.header_tone(&NodePalette::from_style(cx), cx)))
     }
 
     fn controls(&self, ui: &mut craft_ui::contract::PaintUi<'_>, rect: Rect) -> Option<()> {
-        crate::graph::paint_title(ui, rect, self.title(), None, |cx| cx.token_group::<NodeColors>().header_title());
+        self.face.finish(ui, rect, self);
+        self.face.paint_title(ui, rect, self.title(), |cx| {
+            let palette = NodePalette::from_style(cx);
+            palette.header_ink(self.header_tone(&palette, cx), cx)
+        });
         None
     }
 
-    fn port_tone(&self, _port: usize, cx: &StyleCx<'_>) -> Option<DataColor> {
-        Some(DataColor::new(rgba_color(cx.token_group::<NodeColors>().port(materialcraft_engine::nodes::PortKind::Value))))
+    fn port_tone(&self, port: usize, cx: &StyleCx<'_>) -> Option<DataColor> {
+        let colors = cx.token_group::<NodeColors>();
+        if self.dot()
+            && let Some(tone) = self.face.dot_tone(port)
+        {
+            return Some(tone);
+        }
+
+        let output = port == self.output_port();
+        let declared = self.node.instance.as_ref().and_then(|instance| if output { instance.outputs.first() } else { instance.inputs.get(port) });
+
+        // A variable's stored value names it, so only constants get their type from a literal
+        let kind = if let Some(socket) = declared {
+            ValueType::from_code(socket.type_code)
+        } else if output && self.node.op.starts_with("const_") {
+            self.node.value.as_ref().and_then(ValueType::of)
+        } else if output {
+            ValueType::from_code(self.node.type_code)
+        } else {
+            None
+        };
+        let tone = colors.value_port(kind, true);
+        Some(DataColor::new(rgba_color(tone)))
     }
 
     fn shape(&self) -> NodeShape {

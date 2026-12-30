@@ -103,6 +103,7 @@ fn foreign_archive_resolves_a_relative_resource_like_a_direct_open() {
     let source = String::from_utf8(SOURCE.to_vec()).unwrap().replace("../resources/", "./resources/");
     let archive = ProjectFiles {
         entry: SBS_ENTRY.into(),
+        sidecars: Default::default(),
         files: [(SBS_ENTRY.into(), ResourceBytes::new(source.into_bytes())), ("resources/tile.png".into(), ResourceBytes::new(vec![4, 5, 6]))].into(),
     }
     .zip()
@@ -130,4 +131,17 @@ fn foreign_archive_resolves_a_relative_resource_like_a_direct_open() {
 
     assert!(reopened.warnings.is_empty(), "{:?}", reopened.warnings);
     assert_eq!(reopened.pkg.resources[1].bytes, direct.pkg.resources[0].bytes);
+}
+
+#[test]
+fn unresolved_external_images_keep_a_repair_reference_without_rebinding_to_a_local_name() {
+    let xml = package().replace("?dependency=2", "?dependency=99");
+    let first = read_sbs(xml.as_bytes(), "caller.sbs", &|path| (path == "resources/local.png").then(|| vec![1])).unwrap();
+    let missing = first.pkg.graphs[0].nodes[1].params["unresolved_resource"].clone();
+    let saved = materialcraft_formats::sbs::write_sbs(&first.pkg).unwrap();
+    let reopened = read_sbs(&saved, "reopened.sbs", &|_| Some(vec![1])).unwrap();
+    let image = &reopened.pkg.graphs[0].nodes[1];
+    assert_eq!(image.params["unresolved_resource"], missing);
+    assert!(!image.params.contains_key("resource"));
+    assert!(!reopened.warnings.is_empty());
 }

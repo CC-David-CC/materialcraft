@@ -178,9 +178,11 @@ fn transfer_resources(incoming: &mut Package, destination: &Package, all: bool, 
         .graphs
         .iter()
         .flat_map(|graph| {
-            graph.input_images.values().cloned().chain(graph.nodes.iter().filter_map(|node| match node.params.get("resource") {
-                Some(GraphValue::Text(name)) => Some(name.clone()),
-                _ => None,
+            graph.input_images.values().chain(Some(&graph.icon).filter(|name| !name.is_empty())).cloned().chain(graph.nodes.iter().filter_map(|node| {
+                match node.params.get("resource") {
+                    Some(GraphValue::Text(name)) => Some(name.clone()),
+                    _ => None,
+                }
             }))
         })
         .collect();
@@ -203,6 +205,9 @@ fn transfer_resources(incoming: &mut Package, destination: &Package, all: bool, 
         true
     });
     for graph in &mut incoming.graphs {
+        if let Some(new) = names.get(&graph.icon) {
+            graph.icon.clone_from(new);
+        }
         for resource in graph.input_images.values_mut() {
             if let Some(new) = names.get(resource) {
                 *resource = new.clone();

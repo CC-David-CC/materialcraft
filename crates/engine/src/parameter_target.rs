@@ -15,6 +15,10 @@ pub(crate) enum ParameterTarget {
 impl ParameterTarget {
     pub(crate) fn resolve(session: &Session, command: &str, parameters: &Json) -> Result<Self> {
         let node = node_param(session, command, parameters, "id")?;
+        Self::from_node(node, command, parameters)
+    }
+
+    pub(crate) fn from_node(node: NodeId, command: &str, parameters: &Json) -> Result<Self> {
         let parameter = strp(parameters, "param").ok_or_else(|| bad(command, "param is required"))?;
         if parameters.get("base").and_then(Json::as_bool) == Some(true) {
             let parameter = BaseParameter::named(parameter).ok_or_else(|| bad(command, "unknown base parameter"))?;
@@ -38,12 +42,15 @@ impl ParameterTarget {
     }
 
     pub(crate) fn descriptor(&self, session: &Session, command: &str) -> Result<ParameterDescriptor> {
-        let node = session.graph()?.node(self.node())?;
+        self.descriptor_at(session, command, crate::GraphTarget::active(session))
+    }
+
+    pub(crate) fn descriptor_at(&self, session: &Session, command: &str, owner: crate::GraphTarget) -> Result<ParameterDescriptor> {
+        let node = owner.get(session)?.node(self.node())?;
         match self {
             Self::Base { parameter, .. } => Ok(ParameterDescriptor::base(*parameter)),
-            Self::Specific { parameter, .. } => {
-                ParameterDescriptor::for_node(&session.pkg, node, parameter).ok_or_else(|| bad(command, format!("{} has no parameter `{parameter}`", node.def)))
-            }
+            Self::Specific { parameter, .. } => ParameterDescriptor::for_node(owner.package(session)?, node, parameter)
+                .ok_or_else(|| bad(command, format!("{} has no parameter `{parameter}`", node.def))),
         }
     }
 
@@ -56,9 +63,16 @@ impl ParameterTarget {
     }
 
     pub(crate) fn current_value(&self, session: &Session, descriptor: &ParameterDescriptor) -> Result<Value> {
-        let graph = session.graph()?;
+        self.current_at(session, descriptor, crate::GraphTarget::active(session))
+    }
+
+    pub(crate) fn current_at(&self, session: &Session, descriptor: &ParameterDescriptor, owner: crate::GraphTarget) -> Result<Value> {
+        let graph = owner.get(session)?;
         let node = graph.node(self.node())?;
         if self.function(graph).is_some() {
+            if owner != crate::GraphTarget::active(session) {
+                return Err(bad("graph.node.function", "Open the graph to evaluate the current driver"));
+            }
             let decoder = session.resource_decoder();
             let mut options = session.evaluation_options(&decoder);
             options.only = Some(vec![self.node()]);
@@ -118,6 +132,9 @@ impl ParameterTarget {
                 node.bindings.remove(parameter);
                 if reset {
                     node.params.remove(parameter);
+                    if parameter == "resource" && matches!(node.def.as_str(), "bitmap" | "svg") {
+                        node.params.remove("unresolved_resource");
+                    }
                 }
             }
         }

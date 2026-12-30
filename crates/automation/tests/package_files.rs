@@ -2,6 +2,94 @@ use materialcraft_automation::{AuthorizedWorkspace, Filesystem, Headless};
 use materialcraft_engine::{Session, core::Package};
 use serde_json::json;
 
+fn check_save_as_collision(fs: Filesystem, first: &str, file: &std::path::Path, destination: &str, command: Option<&str>) {
+    let mut app = Headless::new(Session::new(Package::new("First")), fs);
+    app.save(Some(first)).unwrap();
+    let bytes = std::fs::read(file).unwrap();
+    app.command_run("file.newPackage", json!({"name": "Second"})).unwrap();
+    app.command_run("folder.create", json!({"name": "Unsaved"})).unwrap();
+    let active = app.session.document_id;
+    let documents =
+        |session: &Session| session.open_packages().into_iter().map(|(id, _, path, modified)| (id, path.map(str::to_owned), modified)).collect::<Vec<_>>();
+    let before = documents(&app.session);
+
+    let result = match command {
+        Some(command) => app.command_run(command, json!({"path": destination})),
+        None => app.save(Some(destination)),
+    };
+
+    assert!(std::fs::read(file).unwrap() == bytes, "Save As replaced another open package");
+    assert_eq!(app.session.document_id, active);
+    assert_eq!(documents(&app.session), before);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("open"), "{error}");
+}
+
+#[test]
+fn workspace_save_as_checks_the_implicit_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = AuthorizedWorkspace::new(None, Some(dir.path())).unwrap();
+    check_save_as_collision(Filesystem::Workspace(workspace), "first.mcraft", &dir.path().join("first.mcraft"), "first", None);
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_save_as_rejects_an_open_package_through_a_directory_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("projects")).unwrap();
+    std::os::unix::fs::symlink("projects", dir.path().join("alias")).unwrap();
+    let workspace = AuthorizedWorkspace::new(Some(dir.path()), Some(dir.path())).unwrap();
+    check_save_as_collision(Filesystem::Workspace(workspace), "alias/first.mcraft", &dir.path().join("projects/first.mcraft"), "projects/first.mcraft", None);
+}
+
+#[test]
+fn trusted_save_as_rejects_an_open_package_with_a_relative_path() {
+    check_trusted_save_as_collision(None);
+}
+
+#[test]
+fn trusted_save_as_copy_rejects_an_open_package_with_a_relative_path() {
+    check_trusted_save_as_collision(Some("file.saveCopyAs"));
+}
+
+fn check_trusted_save_as_collision(command: Option<&str>) {
+    // Exercise a relative CLI path without changing the working directory of other tests
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let first = std::path::Path::new(dir.path().file_name().unwrap()).join("first.mcraft");
+    let absolute = dir.path().canonicalize().unwrap().join("first.mcraft");
+    check_save_as_collision(Filesystem::TrustedLocal, first.to_str().unwrap(), &absolute, absolute.to_str().unwrap(), command);
+}
+
+#[test]
+fn workspace_save_as_distinguishes_the_same_name_under_different_roots() {
+    let input = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let file = "same.sbs";
+    let source = materialcraft_engine::formats::sbs::write_sbs(&Package::new("Input")).unwrap();
+    std::fs::write(input.path().join(file), &source).unwrap();
+    let workspace = AuthorizedWorkspace::new(Some(input.path()), Some(output.path())).unwrap();
+    let mut app = Headless::confined(Session::new(Package::new("Output")), workspace);
+    let writer = app.session.document_id;
+    app.load(file).unwrap();
+    let reader = app.session.document_id;
+
+    app.command_run("package.activate", json!({"document": writer})).unwrap();
+    app.save(Some(file)).unwrap();
+    let published = std::fs::read(output.path().join(file)).unwrap();
+    app.load(file).unwrap();
+
+    assert_eq!(app.session.document_id, reader);
+    assert!(app.save(None).is_err(), "the other document owns the output path");
+    assert_eq!(std::fs::read(output.path().join(file)).unwrap(), published);
+    assert_eq!(std::fs::read(input.path().join(file)).unwrap(), source);
+
+    // Moving the writer to another destination releases its old filename
+    app.command_run("package.activate", json!({"document": writer})).unwrap();
+    app.save(Some("moved.sbs")).unwrap();
+    app.command_run("package.activate", json!({"document": reader})).unwrap();
+    app.save(None).unwrap();
+}
+
 #[test]
 fn reopening_relative_paths_activates_the_existing_document_and_preserves_edits() {
     let temporary = tempfile::tempdir().unwrap();

@@ -7,7 +7,7 @@ use materialcraft_core::{NodeId, OutputFormat, SizeMode, Value, ValueType};
 use crate::connection_commands::connection_input;
 use crate::graph_grid::snap_position;
 
-use crate::commands::{CommandSpec, bad, boolp, has_graph, has_selection, i64p, ids_param, node_param, point, strp};
+use crate::commands::{CommandSpec, always, bad, boolp, has_graph, has_selection, i64p, ids_param, node_param, point, strp};
 use crate::{Result, Session, cmd};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -22,7 +22,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             add
         ),
         cmd!("graph.node.move", "Move nodes", [], None, "{ids?, by? [dx, dy], to? [x, y], snapToGrid? bool}", has_selection, move_nodes),
-        cmd!("graph.node.rename", "Rename node", [], None, "{id?, label, document?, graph?}", has_graph, rename),
+        cmd!("graph.node.rename", "Rename node", [], None, "{id?, label, document?, graph?}", always, rename),
         cmd!("graph.node.disable", "Disable selection", [], Some("Shift+D"), "{ids?, disabled? (default: toggle)}", has_selection, disable),
         cmd!(
             "graph.node.levels.invert",
@@ -57,7 +57,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{id?, param, value, document?, graph?} (numbers, [x, y], \"#rrggbb\", enum index, typed {t, v})",
-            has_graph,
+            always,
             set_param
         ),
         cmd!(
@@ -66,7 +66,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{id?, setting: editor|choices|min|max|step|clamp|visibleIf, value, document?, graph?}",
-            has_graph,
+            always,
             input_setting
         ),
         cmd!("graph.node.portal", "Set Dot portal", [], None, "{id?, name?, source?: node id or null, document?, graph?}", has_graph, portal),
@@ -76,7 +76,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{id?, usages?: [{name, components?, colorSpace?}], visibleIf?, metadata?: [{type: string|url, key, value, package?}], document?, graph?}",
-            has_graph,
+            always,
             port_settings
         ),
         cmd!(
@@ -85,7 +85,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{id?, usages?: [{name, components?, colorSpace?}], visibleIf?, metadata?: [{type: string|url, key, value, package?}], document?, graph?}",
-            has_graph,
+            always,
             output_settings
         ),
         cmd!(
@@ -93,11 +93,27 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Set base parameters",
             [],
             None,
-            "{id?, param?: outputsize|format|pixelsize|pixelratio|tiling|randomseed, value?, inheritance?: relativeToInput|relativeToParent|absolute}; legacy fields: {sizeMode?, size?: [w, h] (log2), format?: inherit|u8|u16|f16|f32, seed?, tiling?: bool|[bool,bool], pixelRatio?: 0|1, tilingMode?, pixelRatioMode?}",
-            has_graph,
+            "{id?, document?, graph?, param?: outputsize|format|pixelsize|pixelratio|tiling|randomseed, value?, inheritance?: relativeToInput|relativeToParent|absolute}; legacy fields: {sizeMode?, size?: [w, h] (log2), format?: inherit|u8|u16|f16|f32, seed?, tiling?: bool|[bool,bool], pixelRatio?: 0|1, tilingMode?, pixelRatioMode?}",
+            always,
             base
         ),
     ]
+}
+
+/// Reuse free port labels across input types without changing wire or export identifiers.
+pub(crate) fn default_port_label(graph: &materialcraft_core::Graph, definition: &str) -> String {
+    let base = match definition {
+        "input_color" | "input_grayscale" | "input_value" => "Input",
+        "output" => "Output",
+        _ => return String::new(),
+    };
+    let used = graph.nodes.iter().filter(|node| node.is_graph_port()).map(|node| node.label.as_str()).collect();
+    free_port_labels(&used, base).next().unwrap_or_default()
+}
+
+/// Each candidate occurs once, so a batch can reserve labels by advancing its iterator.
+pub(crate) fn free_port_labels<'a>(used: &'a std::collections::HashSet<&str>, base: &'static str) -> impl Iterator<Item = String> + 'a {
+    std::iter::once(base.to_owned()).chain((1_usize..).map(move |index| format!("{base} {index}"))).filter(|label| !used.contains(label.as_str()))
 }
 
 fn add(session: &mut Session, parameters: &J) -> Result<J> {
@@ -122,10 +138,7 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
                     .ok_or_else(|| bad("graph.node.add", "default must be a scalar or vector value"))?
             } else {
                 let parameter = catalog.param(identifier).ok_or_else(|| bad("graph.node.add", format!("`{definition}` has no parameter `{identifier}`")))?;
-                parameter
-                    .default
-                    .coerce_json(value)
-                    .ok_or_else(|| bad("graph.node.add", format!("`{identifier}` takes a {}", parameter.default.type_name())))?
+                catalog_value("graph.node.add", &definition, parameter, value)?
             };
 
             crate::graph_validation::value(&value).map_err(|error| bad("graph.node.add", error))?;
@@ -142,13 +155,16 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
         source.map_or([0.0, 0.0], |node| [node.pos[0] + 150.0, node.pos[1]])
     });
     let position = snap_position(position, session.snap_grid(boolp(parameters, "snapToGrid").unwrap_or(false)));
-    let label = strp(parameters, "label").unwrap_or("").to_string();
+    let label = strp(parameters, "label");
 
     session.edit("Add node", |session| {
         let graph = session.graph_mut()?;
+        let automatic_output_label = definition == "output" && label.is_none();
+        let label = label.map_or_else(|| default_port_label(graph, &definition), str::to_owned);
         let id = graph.add_node(&definition, position);
         let node = graph.node_mut(id)?;
         node.label = label;
+        node.automatic_output_label = automatic_output_label;
         if let Some(parameter) = catalog.param("pattern") {
             node.params.insert("pattern".into(), parameter.default.clone());
         }
@@ -172,13 +188,32 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
     })
 }
 
+fn catalog_value(command: &str, definition: &str, parameter: &materialcraft_nodes::ParameterDefinition, supplied: &J) -> Result<Value> {
+    let name = parameter.id;
+    let value = parameter.default.coerce_json(supplied).ok_or_else(|| bad(command, format!("`{name}` takes a {}", parameter.default.type_name())))?;
+    if definition == "output"
+        && matches!(name, "export_format" | "mipmaps")
+        && let Value::Enum(index) = &value
+        && parameter.options.get(*index as usize).is_none()
+    {
+        let last = parameter.options.len().saturating_sub(1);
+        return Err(bad(command, format!("`{name}` must be a menu index from 0 to {last}, got {index}")));
+    }
+
+    Ok(value)
+}
+
 fn set_node_parameter(node: &mut materialcraft_core::Node, key: String, value: Value) {
+    if key == "resource" && matches!(node.def.as_str(), "bitmap" | "svg") {
+        node.params.remove("unresolved_resource");
+    }
     if key == "usage"
         && let Value::Enum(index) = &value
-        && let Some(metadata) = &mut node.port_metadata
     {
-        std::sync::Arc::make_mut(metadata).set_first_usage(*index);
+        node.set_primary_usage(*index);
+        return;
     }
+
     node.params.insert(key, value);
 }
 
@@ -204,7 +239,7 @@ fn move_nodes(s: &mut Session, p: &J) -> Result<J> {
     })
 }
 
-fn targeted_node(session: &Session, command: &str, parameters: &J) -> Result<(crate::GraphTarget, NodeId)> {
+pub(crate) fn targeted_node(session: &Session, command: &str, parameters: &J) -> Result<(crate::GraphTarget, NodeId)> {
     let target = crate::GraphTarget::resolve(session, parameters)?;
     let id = match parameters.get("id") {
         Some(value) if !value.is_null() => NodeId(value.as_u64().ok_or_else(|| bad(command, "invalid node id"))?),
@@ -220,7 +255,10 @@ fn rename(s: &mut Session, p: &J) -> Result<J> {
     let (target, id) = targeted_node(s, "graph.node.rename", p)?;
     let label = strp(p, "label").unwrap_or("").trim().to_string();
     target.edit_merged(s, &format!("rename:{}:{}", target.graph, id.0), "Rename node", |pkg| {
-        pkg.graph_mut(target.graph)?.node_mut(id)?.label = label;
+        let node = pkg.graph_mut(target.graph)?.node_mut(id)?;
+        node.label = label;
+        node.automatic_output_label = false;
+
         Ok(J::Null)
     })
 }
@@ -451,6 +489,7 @@ fn edit_port_settings(session: &mut Session, parameters: &J, command: &'static s
                 metadata.visible_if = condition.into();
             }
             if let Some(entries) = entries {
+                crate::linked_files::edit_metadata(&mut node.dependency_aliases, &metadata.entries, &entries);
                 metadata.entries = entries;
             }
         }
@@ -570,6 +609,36 @@ fn input_setting(session: &mut Session, parameters: &J) -> Result<J> {
     })
 }
 
+fn instance_input(source: &materialcraft_core::Graph, name: &str, supplied: &J) -> Result<Value> {
+    const COMMAND: &str = "graph.node.param";
+    let bridge_input;
+    let input = if let Some(input) = source.exposed.iter().find(|input| input.id == name) {
+        input
+    } else {
+        let bridge = source
+            .nodes
+            .iter()
+            .find(|node| node.def == "input_value" && materialcraft_eval::identifier(node) == name)
+            .ok_or_else(|| bad(COMMAND, format!("the graph has no value input `{name}`")))?;
+        let default = bridge.params.get("default").unwrap_or(&Value::Float(0.0));
+        bridge_input = bridge
+            .port_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.widget.as_ref())
+            .and_then(|widget| widget.parameter(name, default))
+            .unwrap_or_else(|| materialcraft_core::ExposedParameter::new(name, default.clone()));
+        &bridge_input
+    };
+
+    let mut value = input.default.coerce_json(supplied).ok_or_else(|| bad(COMMAND, format!("`{name}` takes a {}", input.default.type_name())))?;
+    if input.has_integer_list() && !value.as_i32().is_some_and(|number| input.option_values.contains(&number)) {
+        return Err(bad(COMMAND, "select a stored value from the choice list"));
+    }
+
+    input.clamp_value(&mut value);
+    Ok(value)
+}
+
 fn set_param(session: &mut Session, parameters: &J) -> Result<J> {
     let (target, id) = targeted_node(session, "graph.node.param", parameters)?;
     let parameter = strp(parameters, "param").ok_or_else(|| bad("graph.node.param", "`param` is required"))?.to_string();
@@ -583,30 +652,18 @@ fn set_param(session: &mut Session, parameters: &J) -> Result<J> {
             .filter(|value| materialcraft_core::ValueType::of(value).is_some())
             .ok_or_else(|| bad("graph.node.param", "default must be a scalar or vector value"))?
     } else if node.def == "graph_instance" {
-        // Instance parameters come from the source graph's exposed inputs
         if parameter == "graph" {
             Value::Text(supplied.as_str().ok_or_else(|| bad("graph.node.param", "`graph` is a graph name"))?.into())
         } else {
             let source = materialcraft_eval::instance_graph(target.package(session)?, node)
                 .map(|(_, g)| g)
                 .ok_or_else(|| bad("graph.node.param", "the instanced graph is missing"))?;
-            let input = source
-                .exposed
-                .iter()
-                .find(|input| input.id == parameter)
-                .ok_or_else(|| bad("graph.node.param", format!("the graph has no input `{parameter}`")))?;
-            let mut value =
-                input.default.coerce_json(supplied).ok_or_else(|| bad("graph.node.param", format!("`{parameter}` takes a {}", input.default.type_name())))?;
-            input.clamp_value(&mut value);
-            value
+            instance_input(source, &parameter, supplied)?
         }
     } else {
         let definition = materialcraft_nodes::find(&node.def).ok_or_else(|| bad("graph.node.param", format!("unknown node `{}`", node.def)))?;
         let descriptor = definition.param(&parameter).ok_or_else(|| bad("graph.node.param", format!("`{}` has no parameter `{parameter}`", node.def)))?;
-        let mut value = descriptor
-            .default
-            .coerce_json(supplied)
-            .ok_or_else(|| bad("graph.node.param", format!("`{parameter}` takes a {}", descriptor.default.type_name())))?;
+        let mut value = catalog_value("graph.node.param", &node.def, descriptor, supplied)?;
         if let Value::Enum(i) = &mut value
             && !descriptor.options.is_empty()
         {
@@ -642,6 +699,18 @@ fn set_param(session: &mut Session, parameters: &J) -> Result<J> {
     }
 
     crate::graph_validation::value(&value).map_err(|error| bad("graph.node.param", error))?;
+    if node.def == "input_value"
+        && parameter == "default"
+        && let Some(kind) = ValueType::of(&value)
+    {
+        crate::graph_property_commands::check_value_type(session, target, node, kind, "graph.node.param")?;
+    }
+    if parameter == "identifier"
+        && node.is_graph_port()
+        && let Value::Text(name) = &value
+    {
+        return crate::graph_property_commands::rename_port(session, target, id, name);
+    }
 
     target.edit_merged(session, &format!("param:{}:{}:{parameter}", target.graph, id.0), "Set parameter", |pkg| {
         let node = pkg.graph_mut(target.graph)?.node_mut(id)?;
@@ -660,10 +729,10 @@ fn set_param(session: &mut Session, parameters: &J) -> Result<J> {
 }
 
 fn base(session: &mut Session, parameters: &J) -> Result<J> {
-    let id = node_param(session, "graph.node.base", parameters, "id")?;
+    let (target, id) = targeted_node(session, "graph.node.base", parameters)?;
     if let Some(identifier) = strp(parameters, "param") {
         let parameter = materialcraft_core::BaseParameter::named(identifier).ok_or_else(|| bad("graph.node.base", "unknown base parameter"))?;
-        let mut base = session.graph()?.node(id)?.base.clone();
+        let mut base = target.get(session)?.node(id)?.base.clone();
         let inheritance = parameter.inheritance(&base);
         if let Some(value) = parameters.get("value") {
             let value = parameter.value(&base).coerce_json(value).ok_or_else(|| bad("graph.node.base", "incorrect base parameter type"))?;
@@ -676,8 +745,8 @@ fn base(session: &mut Session, parameters: &J) -> Result<J> {
             parameter.set_inheritance(&mut base, inheritance);
         }
 
-        return session.edit_merged(&format!("base:{}:{identifier}", id.0), "Set base parameter", |session| {
-            session.graph_mut()?.node_mut(id)?.base = base;
+        return target.edit_merged(session, &format!("base:{}:{}:{identifier}", target.graph, id.0), "Set base parameter", |package| {
+            package.graph_mut(target.graph)?.node_mut(id)?.base = base;
             Ok(J::Null)
         });
     }
@@ -727,8 +796,8 @@ fn base(session: &mut Session, parameters: &J) -> Result<J> {
         return Err(bad("graph.node.base", "pixelRatio must be 0 or 1"));
     }
 
-    session.edit_merged(&format!("base:{}", id.0), "Set base parameters", |session| {
-        let base = &mut session.graph_mut()?.node_mut(id)?.base;
+    target.edit_merged(session, &format!("base:{}:{}", target.graph, id.0), "Set base parameters", |package| {
+        let base = &mut package.graph_mut(target.graph)?.node_mut(id)?.base;
         if let Some(size_mode) = mode {
             base.size_mode = size_mode;
         }

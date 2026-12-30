@@ -4,6 +4,7 @@ mod agent_requests;
 mod canvas_focus;
 mod clipboard_shortcuts;
 mod color_pickers;
+mod dialog_chrome;
 mod export_window;
 mod graph_performance;
 mod graph_properties;

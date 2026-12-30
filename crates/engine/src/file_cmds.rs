@@ -8,7 +8,7 @@ use materialcraft_core::{Graph, Package, Resource, ResourceBytes};
 use materialcraft_formats::{Depth, encode, output_name};
 
 use crate::commands::{CommandSpec, always, bad, boolp, has_graph, has_package, strp, u64p};
-use crate::samples::{TEMPLATES, template};
+use crate::samples::{catalog, instantiate, resolve, template_package};
 use crate::{ExportRequest, Result, Session, cmd};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -18,28 +18,44 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Graph...",
             ["File", "New"],
             Some("Ctrl+N"),
-            "{name?, folder?, kind? (material|function), template? (see graph.templates), size? (px, power of two), height? (px, power of two; default size), document? (open package id), newPackage?} adds a graph and opens it",
+            "{name?, folder?, kind? (material|function|package), template? (see graph.templates), size? (px, power of two), height? (px, power of two; default template aspect), document? (open package id), newPackage?} adds a graph and opens it",
             always,
             new_graph
         ),
-        cmd!("file.newPackage", "Empty package", ["File", "New"], None, "{name?} opens a new package alongside the existing packages", always, new_package),
+        cmd!(
+            "file.newPackage",
+            "New package",
+            ["File", "New"],
+            None,
+            "{name?, empty?} opens a package with material outputs by default or zero graphs with empty: true",
+            always,
+            new_package
+        ),
         cmd!(
             "file.open",
             "Open...",
             ["File"],
             Some("Ctrl+O"),
-            "{path} opens an SBS or MaterialCraft package; returns `warnings` and `path` (null when unsupported content requires Save As)",
+            "{path} opens a MaterialCraft or SBS package and returns `warnings` and `path` (null when unsupported content requires Save As)",
             always,
             open
         ),
-        cmd!("file.save", "Save", ["File"], Some("Ctrl+S"), "{path?} saves .sbs with adjacent resources or an independent .mcraft archive", has_package, save),
-        cmd!("file.saveAs", "Save as...", ["File"], None, "{path} saves the package under a new name", has_package, save),
+        cmd!(
+            "file.save",
+            "Save",
+            ["File"],
+            Some("Ctrl+S"),
+            "{path?} saves to the current file when omitted. New paths default to .mcraft with resources inside. Use .sbs for adjacent resources. Both keep package links",
+            has_package,
+            save
+        ),
+        cmd!("file.saveAs", "Save as...", ["File"], None, "{path} saves under a new name as .mcraft (default) or .sbs", has_package, save),
         cmd!(
             "file.export",
             "Export outputs...",
             ["File"],
             None,
-            "{dir, format? (png|jpg|tga|bmp|webp|exr|hdr), pattern? ($(graph)_$(identifier)), depth? (8|16|32), size? (px of the larger side, or [width, height]; rounded down to powers of two, 16..8192; default the graph's size, keeping its proportions), outputs? ([identifier]: default every connected output), colorSpaces? ({identifier: srgb|linear|raw}: default sRGB for color usages, raw for data; linear and raw write values unchanged), graph?, profile? (maps|materialx), preset?, values? {parameter: value}, inputs? {identifier: image path}, normalFormat? (opengl|directx), displacementScale?} cooks the selected outputs and writes the requested export",
+            "{dir, format? (png|jpg|tga|bmp|webp|exr|hdr|dds), pattern? ($(graph)_$(identifier)), depth? (8|16|32), size? (px of the larger side, or [width, height]; rounded down to powers of two, 16..8192; default the graph's size, keeping its proportions), outputs? ([identifier]: default every connected output), colorSpaces? ({identifier: srgb|linear|raw}: default sRGB for color usages, raw for data; linear and raw write values unchanged), graph?, profile? (maps|materialx), preset?, values? {parameter: value}, inputs? {identifier: image path}, normalFormat? (opengl|directx), displacementScale?} cooks the selected outputs and writes the requested export. DDS uses each node's format and mipmaps. Depth applies to DDS nodes set to Default",
             has_graph,
             export
         ),
@@ -52,30 +68,50 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             has_package,
             import_bitmap
         ),
-        cmd!("graph.templates", "Graph templates", [], None, "{} lists the templates for file.new", always, |_, _| Ok(json!(
-            TEMPLATES.iter().map(|(id, l)| json!({"id": id, "label": l})).collect::<Vec<_>>()
-        ))),
+        cmd!(
+            "graph.templates",
+            "Graph templates",
+            [],
+            None,
+            "{} lists all file.new starters with kinds, categories, aspect and capabilities",
+            always,
+            |session, _| Ok(json!(catalog(session)))
+        ),
     ]
 }
 
 fn new_graph(session: &mut Session, parameters: &J) -> Result<J> {
-    let kind = match strp(parameters, "kind").unwrap_or("material") {
-        "material" => materialcraft_core::GraphKind::Material,
-        "function" => materialcraft_core::GraphKind::Function,
-        _ => return Err(bad("file.new", "kind must be material or function")),
+    let requested = strp(parameters, "kind");
+    let default_id = match requested {
+        Some("function") => "function",
+        Some("package") => "package",
+        _ => "pbr",
     };
-
-    let template_id = strp(parameters, "template").unwrap_or("pbr");
-    let label = if kind == materialcraft_core::GraphKind::Function {
-        "Function Graph"
-    } else {
-        TEMPLATES.iter().find(|entry| entry.0 == template_id).map_or("Graph", |entry| entry.1)
+    // Legacy callers used the empty template with an explicit function kind.
+    let template_id = match (requested, strp(parameters, "template")) {
+        (Some("function"), Some("empty")) => "function",
+        (_, template) => template.unwrap_or(default_id),
     };
+    let (card, source) = resolve(session, template_id)?;
+    if requested.is_some_and(|kind| kind != card.kind) {
+        return Err(bad("file.new", "kind must match the selected template"));
+    }
 
-    let width = u64p(parameters, "size").unwrap_or(u64::from(materialcraft_core::DEFAULT_PARENT_SIZE));
-    let height = u64p(parameters, "height").unwrap_or(width);
-    let [width_log2, height_log2] = [width, height].map(Graph::parent_size_log2);
-    let base = strp(parameters, "name").map(str::to_string).unwrap_or_else(|| label.replace(' ', "_"));
+    let kind = card.kind;
+    let label = if kind == "function" && source.is_none() { "Function Graph" } else { card.label.as_str() };
+    let default_width = card.source.as_ref().and_then(|s| s.size).map_or(materialcraft_core::DEFAULT_PARENT_SIZE, |size| size[0]);
+    let width = u64p(parameters, "size").unwrap_or(u64::from(default_width));
+    let width_log2 = Graph::parent_size_log2(width);
+    let height = u64p(parameters, "height").unwrap_or_else(|| u64::from(card.linked_height(1 << width_log2)));
+    let height_log2 = Graph::parent_size_log2(height);
+    let base = match strp(parameters, "name") {
+        Some(given) => given.into(),
+        None => match source {
+            Some(target) => format!("{}_copy", target.get(session)?.name),
+            // Display labels can contain path separators (for example "w/").
+            None => label.split([' ', '/', '\\']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("_"),
+        },
+    };
     let folder = strp(parameters, "folder").unwrap_or("");
     let in_new_package = boolp(parameters, "newPackage").unwrap_or(false);
     let target_document = parameters
@@ -85,6 +121,14 @@ fn new_graph(session: &mut Session, parameters: &J) -> Result<J> {
         .transpose()?;
     if in_new_package && target_document.is_some() {
         return Err(bad("file.new", "`document` and `newPackage` cannot be used together"));
+    }
+
+    if kind == "package" {
+        if target_document.is_some() || !folder.is_empty() {
+            return Err(bad("file.new", "an empty package cannot go in another package or folder"));
+        }
+
+        return new_package(session, &json!({"empty":true, "name":strp(parameters,"name")}));
     }
 
     let target = target_document.map(|document| session.package(document)).transpose()?;
@@ -101,15 +145,12 @@ fn new_graph(session: &mut Session, parameters: &J) -> Result<J> {
     let destination = target.unwrap_or_else(|| new_package.insert(Package::new("Untitled package")));
     let name = crate::folder_path::unique(destination, folder, base);
 
-    let mut graph = if kind == materialcraft_core::GraphKind::Function {
-        let mut graph = materialcraft_core::Graph::new(&name);
-        graph.function = Some(materialcraft_core::FunctionGraph::default());
-        graph
-    } else {
-        template(template_id, &name, width_log2)?
+    let mut copied = match source {
+        Some(target) => instantiate(session, target, destination, folder, &name)?,
+        None => template_package(&card.id, &name, width_log2)?,
     };
-
-    if kind == materialcraft_core::GraphKind::Material {
+    let mut graph = copied.graphs.pop().ok_or_else(|| bad("file.new", "The source template has no graph"))?;
+    if kind == "material" {
         graph.size = [width_log2, height_log2];
     }
     graph.folder = folder.into();
@@ -123,21 +164,34 @@ fn new_graph(session: &mut Session, parameters: &J) -> Result<J> {
     }
 
     session.edit("New graph", |session| {
+        for (path, source) in copied.dependencies {
+            let source = session.linked_sources.entry(path.clone()).or_insert(source);
+            session.pkg.dependencies.insert(path, source.clone());
+        }
+        session.pkg.resources.extend(copied.resources);
+        session.pkg.graphs.extend(copied.graphs);
         session.pkg.graphs.push(graph);
         session.graph = session.pkg.graphs.len() - 1;
         session.open_material_preview();
         session.selection.clear();
         session.annotation_selection = None;
         session.view2d.node = None;
-        Ok(json!({"graph": session.graph, "name": name, "kind": kind}))
+        Ok(json!({"graph": session.graph, "name": name, "kind": kind, "template":template_id, "document":session.document_id}))
     })
 }
 
 fn new_package(s: &mut Session, p: &J) -> Result<J> {
-    let mut pkg = Package::new(strp(p, "name").unwrap_or("Untitled package"));
-    pkg.graphs.push(template("pbr", "New_graph", materialcraft_core::DEFAULT_PARENT_SIZE.ilog2())?);
+    let name = strp(p, "name").unwrap_or("Untitled package");
+    let pkg = if boolp(p, "empty").unwrap_or(false) {
+        Package::new(crate::folder_path::name(name)?)
+    } else {
+        let mut starter = template_package("pbr", "New_graph", materialcraft_core::DEFAULT_PARENT_SIZE.ilog2())?;
+        starter.name = name.into();
+        starter
+    };
+
     s.open_package(pkg, None)?;
-    Ok(json!({"name": s.pkg.name}))
+    Ok(json!({"name": s.pkg.name, "kind":"package","document":s.document_id, "graphs":s.pkg.graphs.len()}))
 }
 
 /// Replace the active document explicitly, resetting its history and views
@@ -155,6 +209,7 @@ pub(crate) fn reset_package(session: &mut Session, package: Package, path: Optio
     session.pkg = package;
     session.library_installed();
     session.path = path;
+    session.resolved_path = None;
     session.recovery_origin = None;
     session.graph = 0;
 
@@ -179,7 +234,11 @@ fn has_extension(path: &str, ext: &str) -> bool {
 }
 
 pub fn package_path(path: &str) -> String {
-    if has_extension(path, materialcraft_formats::sbs::SBS_EXT) || is_mcraft(path) { path.to_string() } else { format!("{path}.sbs") }
+    if is_mcraft(path) || has_extension(path, materialcraft_formats::sbs::SBS_EXT) {
+        path.to_string()
+    } else {
+        format!("{path}.{}", materialcraft_formats::project::EXT)
+    }
 }
 
 pub fn is_mcraft(path: &str) -> bool {
@@ -191,10 +250,12 @@ pub fn open_bytes(session: &mut Session, bytes: &[u8], name: Option<String>) -> 
 }
 
 pub fn open_bytes_linked(session: &mut Session, bytes: &[u8], name: Option<String>, linked: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<()> {
+    let name = name.map(|path| crate::document_path::normalize(&path));
     open_resolved(session, bytes, name, linked, Session::load_file_links)
 }
 
 /// Resolve every external graph and its assets through the caller's read capability.
+/// The caller supplies the package path resolved under that same capability.
 pub fn open_bytes_scoped(session: &mut Session, bytes: &[u8], path: &str, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<()> {
     let assets = |reference: &str| read(&crate::document_path::resolve(path, reference));
     open_resolved(session, bytes, Some(path.into()), &assets, |_, pkg, owner| crate::linked_files::load_scoped(pkg, owner, read))
@@ -220,18 +281,21 @@ fn open_package_bytes(
     linked: &dyn Fn(&str) -> Option<Vec<u8>>,
     load: impl FnOnce(&mut Session, &mut Package, Option<&str>) -> Vec<String>,
 ) -> Result<()> {
-    let name = name.map(|path| crate::document_path::normalize(&path));
     if let Some(name) = &name
-        && let Some((id, ..)) = session.open_packages().into_iter().find(|entry| entry.2 == Some(name.as_str()))
+        && let Some((id, ..)) = session.open_packages().into_iter().find(|entry| session.file_identity(entry.0) == Some(name.as_str()))
     {
         return session.switch_document(id);
     }
 
     if name.as_deref().is_some_and(|path| has_extension(path, "mcmat")) || materialcraft_formats::material::is_material(bytes) {
-        let (package, entry) = materialcraft_formats::material::read_material(bytes)?;
-        session.open_package(package, None)?;
+        let (read, entry) = materialcraft_formats::material::read_material_with_warnings(bytes)?;
+        session.open_package(read.pkg, None)?;
         session.graph = entry;
         session.open_material_preview();
+        for warning in &read.warnings {
+            session.warn(warning.clone());
+        }
+        session.load_warnings = read.warnings;
         return Ok(());
     }
 
@@ -257,11 +321,12 @@ fn open_package_bytes(
 
 pub(crate) fn read_package_bytes(bytes: &[u8], name: &str, linked: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<materialcraft_formats::sbs::SbsRead> {
     // Linked-material cooks can pass SBS XML under a .mcraft name
-    if materialcraft_formats::project::is_archive(bytes) {
-        return Ok(materialcraft_formats::project::read(bytes, name)?);
-    }
+    let mut read = if materialcraft_formats::project::is_archive(bytes) {
+        materialcraft_formats::project::read(bytes, name)?
+    } else {
+        crate::linked_resource::read_with_recovery(bytes, name, linked)?
+    };
 
-    let mut read = crate::linked_resource::read_with_recovery(bytes, name, linked)?;
     if !name.is_empty() {
         crate::linked_files::normalize_references(&mut read.pkg, name);
     }
@@ -300,6 +365,8 @@ pub(crate) fn save_bytes_at(session: &Session, path: Option<&str>) -> Result<Vec
 
 fn package_for_save(session: &Session, path: Option<&str>) -> Package {
     let mut package = session.pkg.clone();
+    // A local override changes which file is cooked, not the portable link in the source
+    crate::linked_files::restore_aliases(&mut package);
     if let Some(path) = path {
         for resource in &mut package.resources {
             if !resource.source.is_empty() {
@@ -322,23 +389,21 @@ fn package_for_save(session: &Session, path: Option<&str>) -> Package {
             instance.package.clone_from(reference);
         }
 
-        for node in package.graphs.iter_mut().flat_map(|graph| graph.nodes.iter_mut()) {
-            node.remap_metadata_dependencies(|source| {
-                if in_place && source.starts_with("sbs://") {
-                    return None;
-                }
+        let mut remap = |source: &str| {
+            if in_place && source.starts_with("sbs://") {
+                return None;
+            }
 
-                Some(
-                    packages
-                        .entry(source.to_owned())
-                        .or_insert_with_key(
-                            |source| {
-                                if in_place { crate::document_path::relative(path, source) } else { package_reference(session, path, source) }
-                            },
-                        )
-                        .clone(),
-                )
-            });
+            Some(
+                packages
+                    .entry(source.to_owned())
+                    .or_insert_with_key(|source| if in_place { crate::document_path::relative(path, source) } else { package_reference(session, path, source) })
+                    .clone(),
+            )
+        };
+        package.remap_header_dependencies(&mut remap);
+        for node in package.graphs.iter_mut().flat_map(|graph| graph.nodes.iter_mut()) {
+            node.remap_metadata_dependencies(&mut remap);
         }
     }
 
@@ -422,25 +487,30 @@ pub fn save_files_at(session: &Session, path: &str) -> Result<materialcraft_form
 pub fn save_files_with_dependency_paths_at(session: &Session, path: &str) -> Result<(materialcraft_formats::project::ProjectFiles, BTreeMap<String, String>)> {
     use materialcraft_formats::project::ProjectFiles;
 
-    let active_package = session.package(session.document_id)?;
+    session.package(session.document_id)?;
+    let mut package = package_for_save(session, Some(path));
+    crate::linked_files::restore_private_aliases(&mut package)?;
     let filename = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("package.sbs");
+    #[cfg(not(target_arch = "wasm32"))]
+    let workers = session.cook_resources.save_workers();
+    #[cfg(target_arch = "wasm32")]
+    let workers = 1;
     if is_mcraft(path) {
-        return Ok(ProjectFiles::build_with_dependency_paths(active_package, filename, true, false)?);
+        return Ok(ProjectFiles::build_with_workers(&package, filename, true, false, workers)?);
     }
 
-    let package = package_for_save(session, Some(path));
     #[cfg(not(target_arch = "wasm32"))]
     if materialcraft_formats::sbs::library::contains_file(std::path::Path::new(path)) {
-        return Ok(ProjectFiles::build_with_dependency_paths(&package, filename, false, true)?);
+        return Ok(ProjectFiles::build_with_workers(&package, filename, false, true, workers)?);
     }
 
-    Ok(ProjectFiles::build_with_dependency_paths(&package, filename, false, false)?)
+    Ok(ProjectFiles::build_with_workers(&package, filename, false, false, workers)?)
 }
 
 /// Check the resolved package destination before writing the document or its sidecars.
 pub fn check_save_path(path: &str) -> Result<()> {
     if path.contains("://") {
-        return Err(bad("file.save", "Library aliases are read-only. Save to a local .sbs or .mcraft file."));
+        return Err(bad("file.save", "Library aliases are read-only. Save to a local .mcraft project or a local .sbs file."));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -514,18 +584,31 @@ fn save(s: &mut Session, p: &J) -> Result<J> {
     Ok(reply)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn save_to_path(s: &mut Session, path: &str) -> Result<J> {
-    let path = crate::document_path::normalize(path);
-    if s.open_packages().into_iter().any(|entry| entry.0 != s.document_id && entry.2 == Some(path.as_str())) {
+/// Reject a destination owned by a different document. The writer compares paths under its own file access rules.
+pub fn check_save_owner(session: &Session, matches_destination: impl Fn(&str) -> bool) -> Result<()> {
+    if session.open_packages().into_iter().any(|(id, ..)| id != session.document_id && session.file_identity(id).is_some_and(&matches_destination)) {
         return Err(bad("file.save", "another open package already uses this file"));
     }
 
+    Ok(())
+}
+
+/// Resolve a native destination, including relative paths retained by trusted local callers.
+/// Confined writers must use [`check_save_owner`] with their own directory capabilities.
+pub fn checked_local_save_path(session: &Session, path: &str) -> Result<String> {
+    let path = crate::document_path::normalize(path);
+    check_save_owner(session, |open| open == path || crate::document_path::normalize(open) == path)?;
+    Ok(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_to_path(s: &mut Session, path: &str) -> Result<J> {
+    let path = checked_local_save_path(s, path)?;
     let (bytes, dependency_paths) = write_package_with_dependency_paths_at(s, &path)?;
     let reply = save_result(s, &path, bytes);
-    s.path = Some(path.clone());
+    s.adopt_saved_path(&path, None);
     s.refresh_saved_links(&path, dependency_paths);
-    s.modified = false;
+    s.mark_saved();
 
     Ok(reply)
 }
@@ -538,7 +621,7 @@ pub fn save_warning(package: &Package, path: &str) -> Option<&'static str> {
 
     let uses_builtin_font = |package: &Package| package.graphs.iter().flat_map(|graph| &graph.nodes).any(materialcraft_nodes::atomic::uses_builtin_font);
     let uses_font = uses_builtin_font(package)
-        || materialcraft_formats::project::ProjectFiles::bundled_dependency_paths(package, false)
+        || materialcraft_formats::project::ProjectFiles::bundled_dependency_paths(package)
             .is_ok_and(|paths| paths.iter().filter_map(|path| package.dependencies.get(path)).any(|source| uses_builtin_font(source)));
 
     uses_font.then_some("The built-in stroke font renders only in MaterialCraft. Assign a package font to share this Text node with other applications.")
@@ -580,8 +663,14 @@ pub(crate) fn encode_outputs(
 ) -> Result<()> {
     let mut names = std::collections::HashMap::new();
     let mut planned = Vec::new();
+    let dds = (request.format == "dds").then(|| materialcraft_core::GraphIndex::new(graph));
     for (id, usage, identifier, image) in materialcraft_eval::outputs(graph, cooked) {
         let Some(image) = image else { continue };
+
+        // An unwired bridge can still supply a blank canvas preview
+        if dds.as_ref().is_some_and(|index| index.incoming(id).is_empty()) {
+            continue;
+        }
 
         let file = format!("{}.{}", output_name(&request.pattern, &graph.name, &identifier, usage), request.format);
         let selected = request.includes(&identifier);
@@ -604,14 +693,20 @@ pub(crate) fn encode_outputs(
     }
 
     for (id, usage, identifier, image, file) in planned {
-        let depth = request.depth.unwrap_or_else(|| Depth::from_format(cooked.nodes.get(&id).map_or(graph.format, |result| result.base.format)));
-
-        // Keep grayscale float exports scene-linear unless the caller picks a color space
-        let srgb = request.color_space(&identifier, usage).encodes_srgb()
-            && !(image.kind() == craft_texture::Kind::Gray
-                && matches!(request.format.as_str(), "exr" | "hdr")
-                && !request.color_spaces.contains_key(&identifier));
-        let bytes = encode(image, &request.format, depth, srgb)?;
+        let precision = cooked.nodes.get(&id).map_or(graph.format, |result| result.base.format);
+        let srgb = request.color_space(&identifier, usage).encodes_srgb();
+        let explicit_space = request.color_spaces.contains_key(&identifier);
+        let bytes = if let Some(index) = &dds {
+            let output = index.node(id).ok_or_else(|| bad("file.export", format!("missing output `{identifier}`")))?;
+            let fallback = request.depth.map_or(precision, Depth::output_format);
+            let texture = materialcraft_formats::DdsExport::new(image, fallback).with_output(output)?;
+            texture.encode(srgb && (explicit_space || !texture.is_float()))?
+        } else {
+            // Keep grayscale float exports scene-linear unless the caller picks a color space
+            let gray_float = image.kind() == craft_texture::Kind::Gray && matches!(request.format.as_str(), "exr" | "hdr");
+            let depth = request.depth.unwrap_or_else(|| Depth::from_format(precision));
+            encode(image, &request.format, depth, srgb && (explicit_space || !gray_float))?
+        };
         emit(Exported { file, bytes })?;
     }
 

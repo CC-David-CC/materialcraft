@@ -1,10 +1,33 @@
+use crate::toolbar::dropdown::Picker as _;
 use crate::{MaterialCraftApp, graph::node_selection, i18n::tr};
 use craft_ui::contract::{Props as _, Show as _};
 use egui::Ui;
 use materialcraft_engine::{
-    core::{FunctionGraph, Value},
+    FunctionGraphTarget, GraphTarget,
+    core::{BaseParameter, FunctionGraph, Graph, Value},
     nodes::function::node_label,
 };
+
+/// Show the editable settings of the function's owner. Output diagnostics belong on the canvas.
+pub(crate) fn body(app: &mut MaterialCraftApp, ui: &mut Ui, host: GraphTarget, document: &Graph, target: &FunctionGraphTarget) {
+    if target.in_graph(document).is_err() {
+        return;
+    }
+
+    if let FunctionGraphTarget::GraphBase { parameter } = target {
+        crate::properties::plain_page(ui, |ui| {
+            let fallback = if *parameter == BaseParameter::RandomSeed { Value::Int(document.seed) } else { Value::Int2(document.output_size_setting().1) };
+            crate::properties::display_value(ui, "Stored value", &fallback);
+            let active =
+                host == GraphTarget::active(&app.session) && app.function_editor.as_ref().and_then(|editor| editor.command_target()).as_ref() == Some(target);
+            if !active && crate::properties::action_button(ui, tr("Edit function graph...")).show(ui).clicked() {
+                crate::graph::subgraph_navigation::open_graph_base(app, host, *parameter);
+            }
+        });
+    } else if let Some(owner) = target.owner().and_then(|id| document.node(id).ok()) {
+        crate::value_input_editor::show_at(app, ui, host, owner);
+    }
+}
 
 fn current(app: &MaterialCraftApp) -> Option<(&FunctionGraph, u32)> {
     let editor = app.function_editor.as_ref()?;
@@ -15,9 +38,11 @@ fn current(app: &MaterialCraftApp) -> Option<(&FunctionGraph, u32)> {
 }
 
 pub(crate) fn title(app: &MaterialCraftApp) -> Option<String> {
-    let (graph, id) = current(app)?;
-    let label = node_label(graph.node(id)?);
-    Some(format!("{label} - {}", tr("Properties")))
+    if let Some((graph, id)) = current(app) {
+        return Some(format!("{} - {}", node_label(graph.node(id)?), tr("Properties")));
+    }
+    let crate::function::FunctionTarget::GraphBase(parameter) = &app.function_editor.as_ref()?.target else { return None };
+    Some(format!("{} · {} - {}", app.session.graph().ok()?.display_name(), tr(parameter.label()), tr("Properties")))
 }
 
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) -> bool {
@@ -33,13 +58,14 @@ pub(crate) fn show_at(
     target: &materialcraft_engine::FunctionGraphTarget,
     id: u32,
 ) -> bool {
-    let Ok(graph) = document_graph.get(&app.session).and_then(|graph| target.in_graph(graph)) else { return false };
+    let Ok(snapshot) = document_graph.get(&app.session).cloned() else { return false };
+    let Ok(graph) = target.in_graph(&snapshot) else { return false };
     let Some(node) = graph.node(id) else { return false };
-    let op = node.op.clone();
-    let value = node.value.clone();
-    let instance = node.instance.clone();
-    let source = node.source.clone();
-    let missing = node.missing.is_some();
+    let op = &node.op;
+    if node.missing.is_some() {
+        return true;
+    }
+
     let portal = (op == "passthrough").then(|| {
         let peers = graph
             .nodes
@@ -50,31 +76,11 @@ pub(crate) fn show_at(
         (node.portal.clone(), node.inputs.first().copied().flatten().map(u64::from), peers)
     });
 
-    // Match the material panel inset and leave the node name to the title
     let salt = (document_graph, target, "function-node", id);
-    crate::properties::inspect(app, ui, salt, |app, ui| {
-        if let Some(instance) = &instance {
-            let package = if instance.package.is_empty() { tr("This package") } else { tr(&instance.package) };
-            let _ = craft_ui::display::Text::new(format!("{}: {package}", tr("Source"))).show(ui);
-            let _ = craft_ui::display::Text::new(tr(&instance.graph).to_owned()).show(ui);
-            if let Some(Err(error)) = &source {
-                let _ = craft_ui::display::Text::new(error.clone()).tone(craft_theme::variant::Tone::Bad).show(ui);
-            }
-        }
-
-        if missing {
-            let _ = craft_ui::display::Text::new(tr("Missing function operation")).tone(craft_theme::variant::Tone::Bad).show(ui);
-            return;
-        }
-
+    let fields = |app: &mut MaterialCraftApp, ui: &mut Ui| {
         if let Some((settings, source, peers)) = &portal {
             crate::properties::section(ui, "function-dot", tr("Specific parameters"), |ui| {
-                let enabled = document_graph == materialcraft_engine::GraphTarget::active(&app.session);
-                let (name, link) =
-                    ui.add_enabled_ui(enabled, |ui| crate::properties::portal::fields(ui, settings.as_deref(), *source, peers.iter().cloned())).inner;
-                if !enabled {
-                    return;
-                }
+                let (name, link) = crate::properties::portal::fields(ui, settings.as_deref(), *source, peers.iter().cloned());
 
                 let _ = crate::edit_commit::send(
                     app,
@@ -93,21 +99,16 @@ pub(crate) fn show_at(
         }
 
         // Ignore legacy constants on operations without parameters
-        if materialcraft_engine::nodes::function::default_value(&op).is_none() {
+        if materialcraft_engine::nodes::function::default_value(op).is_none() {
             return;
         }
 
-        let Some(value) = &value else { return };
-        if document_graph != materialcraft_engine::GraphTarget::active(&app.session) {
-            crate::properties::caption::caption(ui, tr("Value"), false);
-            let _ = craft_ui::display::Text::new(crate::graph::value_text::value_text(value)).show(ui);
-            return;
-        }
+        let Some(value) = &node.value else { return };
 
         let variable = op.starts_with("get_") || matches!(op.as_str(), "set" | "isdefined");
 
         // A standalone function can run inside a processor, so its samplers keep their addressing choice
-        let scope = match (&target, target.scope(&app.session)) {
+        let scope = match (&target, target.scope_in(&snapshot)) {
             (materialcraft_engine::FunctionGraphTarget::Graph, materialcraft_engine::nodes::function::FunctionScope::Node) => {
                 materialcraft_engine::nodes::function::FunctionScope::PixelProcessor
             }
@@ -122,28 +123,29 @@ pub(crate) fn show_at(
                     Value::Int2([index, _]) => Some(*index),
                     _ => None,
                 };
-                Some(image_slots(package, graph, owner, matches!(target, materialcraft_engine::FunctionGraphTarget::Pattern { .. }), current))
+                let pattern = matches!(target, materialcraft_engine::FunctionGraphTarget::Pattern { .. });
+                Some(image_slots(package, graph, owner, pattern, current))
             })
         } else {
             None
         };
-        let events = if let Some(events) = super::node_setting::show(ui, &op, value, scope, images.as_deref()) {
+        let events = if let Some(events) = super::node_setting::show(ui, op, value, scope, images.as_deref()) {
             events
         } else if variable && let Value::Text(name) = value {
-            crate::properties::caption::caption(ui, tr("Variable name"), false);
+            crate::properties::caption::variable(ui, tr("Variable name"), false);
             let mut entries = vec![craft_ui::contract::Entry::new(String::new(), String::new())];
-            entries.extend(
-                target.variables(&app.session, id).ok().unwrap_or_default().into_iter().map(|v| craft_ui::contract::Entry::new(v.name.clone(), v.name)),
-            );
+            if let Ok(variables) = target.variables_in(&snapshot, id) {
+                entries.extend(variables.into_iter().map(|v| craft_ui::contract::Entry::new(v.name.clone(), v.name)));
+            }
             let mut shown = name.clone();
             let output = craft_ui::pickers::ComboBox::new(tr("Variable name"), craft_ui::contract::Bind::bound(&mut shown), &entries)
                 .placeholder(tr("Variable name"))
                 .sizing(craft_ui::contract::Sizing::FillWidth)
-                .show(ui);
+                .show_picker(ui);
             output.edit.events.map(Value::Text)
         } else {
             if !matches!(value, Value::Bool(_)) {
-                crate::properties::caption::caption(ui, tr("Value"), false);
+                crate::properties::caption::variable(ui, tr("Value"), false);
             }
             if let Value::Color(rgba) = value {
                 crate::view3d::property_colors::graph_input(
@@ -167,13 +169,20 @@ pub(crate) fn show_at(
             app,
             &events,
             "graph.function.edit",
-            |value| serde_json::json!({"target":target, "edit":{"action":"value", "id":id, "value":value}, "merge":true}),
+            |value| serde_json::json!({"document":document_graph.document, "graph":document_graph.graph, "target":target, "edit":{"action":"value", "id":id, "value":value}, "merge":true}),
         );
-    });
+    };
+
+    // The portal's disclosure spans the dock and supplies its own field insets
+    if portal.is_some() {
+        crate::properties::inspect(app, ui, salt, fields);
+    } else {
+        crate::properties::inspect_fields(app, ui, salt, fields);
+    }
     true
 }
 
-/// Connected image slots in evaluator order, plus a stored selection that lost its wire.
+/// Connected and explicitly declared indices, plus a stored selection that lost its wire.
 pub(crate) fn image_slots(
     package: &materialcraft_engine::core::Package,
     graph: &materialcraft_engine::core::Graph,
@@ -188,7 +197,16 @@ pub(crate) fn image_slots(
         .filter(|port| port.value_type.is_none())
         .skip(usize::from(pattern))
         .enumerate()
-        .filter_map(|(index, port)| graph.input_of(owner.id, &port.id).and_then(|_| i32::try_from(index).ok()))
+        .filter_map(|(index, port)| {
+            let slot = materialcraft_engine::nodes::image_input_prefix(&owner.def)
+                .and_then(|prefix| port.id.strip_prefix(prefix))
+                .and_then(|suffix| suffix.parse::<u8>().ok());
+            if !slot.is_some_and(|slot| owner.image_inputs.get(&slot) == Some(&true)) && graph.input_of(owner.id, &port.id).is_none() {
+                return None;
+            }
+
+            slot.map(|slot| i32::from(slot) + i32::from(owner.def == "fx_map" && !pattern)).or_else(|| i32::try_from(index).ok())
+        })
         .collect();
     if let Some(stored) = stored
         && !slots.contains(&stored)
@@ -242,13 +260,17 @@ mod tests {
     /// filtering and addressing and a loop's limit instead of showing the raw numbers.
     #[test]
     fn encoded_settings_show_their_names() {
-        let cases: [(&str, Value, &[&str]); 3] = [
+        let cases: [(&str, Value, &[&str]); 4] = [
+            ("get_integer1", Value::Text(String::new()), &["Variable name"]),
             ("iswizzle2", Value::Int2([0, 1]), &["X", "Y"]),
             ("samplecol", Value::Int2([0, 0]), &["Image input", "Filtering", "Addressing"]),
             ("while", Value::Int(32), &["Maximum iterations"]),
         ];
         for (op, value, names) in cases {
             let harness = standalone(op, value);
+            for summary in ["Output type", "Function result", "Unconnected"] {
+                assert!(harness.query(By::new().role(Role::Label).label_contains(summary)).is_none(), "{op} shows {summary}");
+            }
             for name in names {
                 assert!(harness.get_all(By::new().label(name)).next().is_some(), "{op} shows {name}");
             }

@@ -181,6 +181,7 @@ fn offset_accepts_values_past_the_track_and_rejects_invalid_text() {
 
 #[test]
 fn integer_input_and_slider_track_both_update_the_node() {
+    use egui_kittest::kittest::NodeT as _;
     let (mut h, id) = harness(false);
     let input = By::new().role(egui::accesskit::Role::SpinButton).label("Random seed");
     h.get(input).click();
@@ -192,7 +193,12 @@ fn integer_input_and_slider_track_both_update_the_node() {
     h.step();
     h.run_steps(4);
     assert_eq!(h.state().session.graph().unwrap().node(id).unwrap().base.seed, 42);
-    let pos = h.get(By::new().role(egui::accesskit::Role::Slider).label("Random seed")).rect().center();
+    // The seed track spans the nonnegative 15-bit range, while typed values can go beyond it.
+    let track = h.get(By::new().role(egui::accesskit::Role::Slider).label("Random seed"));
+    let low = track.accesskit_node().min_numeric_value().unwrap();
+    let high = track.accesskit_node().max_numeric_value().unwrap();
+    assert_eq!((low, high), (0.0, f64::from(i16::MAX)));
+    let pos = track.rect().center();
     h.event(Event::PointerMoved(pos));
     h.step();
     for pressed in [true, false] {
@@ -200,7 +206,7 @@ fn integer_input_and_slider_track_both_update_the_node() {
         h.step();
     }
     h.run_steps(4);
-    assert_eq!(h.state().session.graph().unwrap().node(id).unwrap().base.seed, 500);
+    assert_eq!(h.state().session.graph().unwrap().node(id).unwrap().base.seed, low.midpoint(high).round() as i32);
 }
 
 #[test]

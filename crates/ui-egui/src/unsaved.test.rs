@@ -49,8 +49,11 @@ fn quitting_asks_about_each_modified_package() {
     assert_eq!(app.session.document_id, 0, "the prompt names the first modified package and makes it active");
 
     let mut harness = prompt(app);
+
+    assert!(harness.query_by_label("Apply to All").is_none());
     answer(&mut harness, "Don't Save");
     let app = harness.state_mut();
+
     assert_eq!(app.session.pkg.name, "Second", "the prompt moves to the next modified package and makes it active");
     assert_eq!(held(app), Some(&Guarded::Quit));
     assert!(!app.quit_confirmed);
@@ -157,5 +160,53 @@ fn close_all_asks_the_close_question() {
         app.session.modified = true;
         guard(&mut app, action);
         assert_eq!(app.unsaved.as_ref().map(|pending| pending.guard.scope()), Some(scope));
+        if scope == craft_quit::CloseScope::Close {
+            assert_eq!(close_requested(&mut app), CloseDecision::Hold);
+            assert_eq!(app.unsaved.as_ref().map(|pending| pending.guard.scope()), Some(scope));
+            super::answer_prompt(&mut app, craft_quit::CloseAnswer::DontSave);
+            assert!(!app.quit_confirmed);
+        }
+    }
+}
+
+#[test]
+fn unsaved_keyboard_answers_agree_across_themes() {
+    use craft_quit::{CloseAnswer, CloseScope};
+    use craft_ui::runtime::{env::RootEnv, frame::FrameInput};
+    use egui::{Key, Modifiers};
+
+    for graphite in [true, false] {
+        for scope in [CloseScope::Close, CloseScope::Quit, CloseScope::Revert] {
+            let can_save = scope != CloseScope::Revert;
+            for (key, expected) in [
+                (Key::Enter, can_save.then_some(CloseAnswer::Save)),
+                (Key::Escape, Some(CloseAnswer::Cancel)),
+                (Key::D, can_save.then_some(CloseAnswer::DontSave)),
+            ] {
+                let mut harness = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(700.0, 350.0))
+                    .with_context_setup(move |ctx| {
+                        MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+                        craft_ui::shell::embed::before_input(ctx, move |_| {
+                            FrameInput::new(if graphite { crate::appearance::root_env(&Default::default()) } else { RootEnv::new() })
+                        });
+                    })
+                    .build_ui_state(
+                        move |ui, answer: &mut Option<CloseAnswer>| {
+                            if answer.is_none() {
+                                *answer = super::question(ui, scope, "Test", None);
+                            }
+                        },
+                        None,
+                    );
+                harness.run();
+
+                let modifiers = if key == Key::D { Modifiers::COMMAND | Modifiers::CTRL } else { Modifiers::NONE };
+                harness.key_press_modifiers(modifiers, key);
+                harness.run();
+
+                assert_eq!(*harness.state(), expected, "graphite={graphite}, {scope:?} {key:?}");
+            }
+        }
     }
 }

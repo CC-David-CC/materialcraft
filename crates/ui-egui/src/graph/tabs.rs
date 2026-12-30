@@ -6,11 +6,11 @@ use crate::docking::{
     title_controls,
 };
 use crate::{MaterialCraftApp, i18n::tr};
-use craft_behavior::IconId;
-use craft_ui::contract::Show as _;
-use craft_ui::primitives::IconSpec;
+use craft_ui::contract::{ShowContainer as _, ThemeScope};
+use craft_ui::layout_components::Stack;
+use craft_ui::primitives::{ContentPainterCx, TextRun};
 use craft_ui::runtime::env::Env;
-use craft_ui::tabs::{Tab, TabKind};
+use craft_ui::style::{Ink, TypeRole};
 use egui::{Align, Id, Key, Layout, Ui, UiBuilder};
 
 pub(crate) fn title(name: &str) -> String {
@@ -18,13 +18,13 @@ pub(crate) fn title(name: &str) -> String {
 }
 
 fn caption(ui: &mut Ui, id: usize, label: &str, selected: bool, index: usize, max_width: f32) -> egui::Response {
-    // Measure with native tab spacing before painting the shared panel heading
+    // Measure the same bold face and icon spacing the dock heading actually paints.
     let env = Env::of(ui);
-    let mut size = Tab::new(label.to_owned())
-        .kind(TabKind::Ribbon)
-        .icon(IconSpec::svg(IconId::new(title_actions::glyph(PanelTitleTarget::Graph(id)))))
-        .measure_in(ui, craft_behavior::Proposal::Ideal);
-    size.x = size.x.min(max_width.max(0.0));
+    let pad = env.tokens.space.pad.control + env.tokens.space.gap.tight;
+    let text = TextRun::new(title_controls::display_title(label)).role(TypeRole::BodyStrong);
+    let width = ContentPainterCx::new(ui.painter().clone(), &env, Ink::OnPanel).with_draw(|draw| draw.layout(&text, f32::INFINITY).galley.size().x.ceil());
+    let ideal = 2.0 * pad + env.tokens.size.icon.sm + env.tokens.space.pad.control + width;
+    let size = egui::vec2(ideal.min(max_width.max(0.0)), env.tokens.size.panel_header);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, ui.is_enabled(), label));
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -32,10 +32,9 @@ fn caption(ui: &mut Ui, id: usize, label: &str, selected: bool, index: usize, ma
         node.set_author_id(format!("graph.tabs.{id}"));
         node.set_position_in_set(index);
     });
-    let pad = env.tokens.space.gap.item + env.tokens.space.gap.tight;
     title_controls::heading(ui, ui.painter(), PanelTitleTarget::Graph(id), label, rect.shrink2(egui::vec2(pad, 0.0)), selected);
     if response.has_focus() && title_controls::keyboard_navigation(ui.ctx()) {
-        title_controls::focus_ring(ui, ui.painter(), rect);
+        title_controls::focus_ring(&env, ui.painter(), rect, crate::appearance::dock_title_ink(&env, true));
     }
     response.on_hover_text(label)
 }
@@ -46,16 +45,14 @@ pub(crate) fn strip(app: &mut MaterialCraftApp, ui: &mut Ui, views: &[(usize, St
     let env = Env::of(ui);
     let height = env.tokens.size.panel_header;
     let native = ui.ctx().viewport_id() != egui::ViewportId::ROOT && view_tabs::is_floating(app, selected);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), if native { egui::Sense::drag() } else { egui::Sense::hover() });
+    let sense = if native { egui::Sense::focusable_noninteractive() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     let rect = title_controls::pixel_rect(ui, ui.layer_id(), rect);
-    let rail = craft_ui::style::rgba_color(env.tokens.color.surface.background);
+    let rail = craft_ui::style::rgba_color(crate::appearance::dock_title_fill(&env));
 
-    // Match the graph toolbar surface below the breadcrumb
-    let selected_fill = craft_ui::style::rgba_color(env.tokens.color.surface.chrome);
+    // Distinguish the selected document from the graphite rail when multiple graphs share it.
+    let selected_fill = craft_ui::style::rgba_color(crate::appearance::dock_tab_fill(&env, true));
     ui.painter().rect_filled(rect, 0.0, rail);
-    if native && response.drag_started_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
 
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::TabList);
@@ -69,6 +66,11 @@ pub(crate) fn strip(app: &mut MaterialCraftApp, ui: &mut Ui, views: &[(usize, St
     if let [(id, name)] = views {
         let title = title(name);
         let (action, edge) = title_controls::trailing(app, &mut row, PanelTitleTarget::Graph(*id), &title, rect);
+        // An OS drag can consume the release that activates a title button
+        if native && ui.interact(rect.with_max_x(edge), response.id.with("move"), egui::Sense::DRAG).drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+
         let face = caption(&mut row, *id, &title, true, 0, edge - rect.left());
         if let Some(action) = action.or_else(|| face.middle_clicked().then_some(PanelTitleAction::Close)) {
             title_actions::invoke(app, PanelTitleTarget::Graph(*id), action);
@@ -87,7 +89,8 @@ pub(crate) fn strip(app: &mut MaterialCraftApp, ui: &mut Ui, views: &[(usize, St
             let layout = if env.direction.is_rtl() { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
             ui.with_layout(layout, |ui| {
                 ui.set_height(height);
-                ui.spacing_mut().item_spacing.x = env.tokens.space.gap.tight;
+                // The action group provides its own inset before the next tab.
+                ui.spacing_mut().item_spacing.x = 0.0;
                 for (index, (id, label)) in views.iter().enumerate() {
                     let active = *id == selected;
                     let title = title(label);
@@ -115,28 +118,16 @@ pub(crate) fn strip(app: &mut MaterialCraftApp, ui: &mut Ui, views: &[(usize, St
                         }
 
                         let controls = ui.scope_builder(UiBuilder::new().accessibility_parent(tab.id), |ui| {
-                            title_controls::show(app, ui, PanelTitleTarget::Graph(*id), &title, active)
+                            title_controls::show(app, ui, PanelTitleTarget::Graph(*id), &title, active, rect.height())
                         });
                         if let Some(command) = controls.inner.0 {
                             action = Some((PanelTitleTarget::Graph(*id), command));
                         }
 
-                        let mut face = egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), rect.y_range());
-                        if !active {
-                            let close = controls.inner.1;
-                            let inset = ((height - close.height()) / 2.0).max(0.0);
-                            let gap = if index + 1 < views.len() { ui.spacing().item_spacing.x } else { 0.0 };
-                            let x = if env.direction.is_rtl() { close.left() - inset + gap } else { close.right() + inset - gap };
-                            ui.expand_to_include_x(x);
-                            if env.direction.is_rtl() {
-                                face.min.x = close.left() - inset;
-                            } else {
-                                face.max.x = close.right() + inset;
-                            }
-                        }
-
-                        if active || ui.rect_contains_pointer(face) {
-                            let fill = if active { selected_fill } else { craft_ui::style::rgba_color(env.tokens.color.surface.control) };
+                        let face = egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), rect.y_range());
+                        let over_close = crate::appearance::is_graphite(&env) && ui.rect_contains_pointer(controls.inner.1);
+                        if active || (!over_close && ui.rect_contains_pointer(face)) {
+                            let fill = if active { selected_fill } else { craft_ui::style::rgba_color(crate::appearance::dock_tab_fill(&env, false)) };
                             ui.painter().set(background, egui::Shape::rect_filled(face, 0.0, fill));
                         }
                         responses.push(tab);
@@ -182,13 +173,19 @@ pub(crate) fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui, id: usize) {
 
 /// A detached tab uses the same title and actions as its docked presentation. Maximizing uses a separate
 /// window geometry key so restoring the floating view also restores its previous size and position.
-pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui) {
+pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui, body_theme: &ThemeScope) {
+    // Measuring floating windows would register controls twice at different positions
+    if craft_ui::runtime::measure::active(ui.ctx()) || ui.is_sizing_pass() {
+        return;
+    }
+
     let detached = view_tabs::floating_ids(app);
     if detached.is_empty() {
         return;
     }
 
     let views = view_tabs::tabs(app);
+    let panel = craft_ui::style::rgba_color(Env::of(ui).tokens.color.surface.panel);
     const INITIAL_WINDOW_FRACTION: f32 = 0.65;
     let available = ui.max_rect();
     let initial_size = available.size() * INITIAL_WINDOW_FRACTION;
@@ -196,9 +193,13 @@ pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui) {
         let Some((_, label, _)) = views.iter().find(|(candidate, _, _)| *candidate == id) else { continue };
         let maximized = title_actions::is_maximized(app, PanelTitleTarget::Graph(id));
         let contents = |app: &mut MaterialCraftApp, ui: &mut Ui| {
+            // The title meets the graph path directly, even in a window with egui's default item spacing
+            let gap = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 0.0;
             strip(app, ui, &[(id, label.clone())], id);
+            ui.spacing_mut().item_spacing.y = gap;
             if view_tabs::is_floating(app, id) {
-                canvas(app, ui, id);
+                Stack::new().theme(body_theme.clone()).show_at_taking_room(ui, ui.available_rect_before_wrap(), |ui, _| canvas(app, ui, id));
             }
         };
 
@@ -217,8 +218,9 @@ pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui) {
                     if child.input(|input| input.viewport().close_requested()) {
                         title_actions::invoke(app, PanelTitleTarget::Graph(id), PanelTitleAction::Close);
                     } else {
-                        child.painter().rect_filled(child.max_rect(), 0.0, ui.visuals().panel_fill);
+                        child.painter().rect_filled(child.max_rect(), 0.0, panel);
                         contents(app, child);
+                        crate::toolbar::finish(child);
                     }
                 })
                 .is_some()
@@ -232,7 +234,7 @@ pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui) {
             .title_bar(false)
             .default_size(initial_size)
             .constrain_to(available)
-            .frame(egui::Frame::window(ui.style()).inner_margin(0.0));
+            .frame(egui::Frame::window(ui.style()).inner_margin(0.0).fill(panel));
         if maximized {
             window = window.fixed_rect(available).movable(false).resizable(false);
         }

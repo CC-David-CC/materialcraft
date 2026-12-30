@@ -21,6 +21,10 @@ pub(crate) enum Then {
     ImportBitmap(GraphRef),
     /// The SVG quick button's file: an SVG resource and its node in the graph
     ImportVector(GraphRef),
+    ReplaceResource {
+        document: u64,
+        resource: Box<materialcraft_engine::core::Resource>,
+    },
     ImportResource {
         document: u64,
         vector: bool,
@@ -74,8 +78,40 @@ pub(crate) enum Then {
     Download,
 }
 
+impl Then {
+    fn picker_title(&self) -> &'static str {
+        match self {
+            Self::OpenPackage => tr("Open Package"),
+            Self::SavePackage { copy: true, .. } | Self::DownloadPackage { copy: true, .. } => tr("Save A Copy"),
+            Self::SavePackage { .. } | Self::DownloadPackage { .. } => crate::i18n::dialog_title("Save Package", "Save package"),
+            Self::ImportBitmap(_) | Self::ImportResource { vector: false, .. } => tr("Import Bitmap"),
+            Self::ImportVector(_) | Self::ImportResource { vector: true, .. } => tr("Import SVG"),
+            Self::ReplaceResource { .. } => tr("Replace Resource"),
+            Self::ExportDestination(crate::export::ExportTab::Mcmat) => tr("Export Material"),
+            Self::ExportDestination(_) => tr("Choose Export Folder"),
+            Self::LoadMesh { .. } => tr("Load Mesh"),
+            Self::SaveImage(_) => tr("Save Image"),
+            Self::SaveRender(_) => tr("Save Render"),
+            Self::ExportGeometry(_) => tr("Export Tessellated Mesh"),
+            Self::ExportLayers(_) => tr("Export Scene With Layers"),
+            Self::SaveViewState => tr("Save Current State"),
+            Self::LoadViewState { with_mesh: true } => tr("Load State File With Mesh"),
+            Self::LoadViewState { with_mesh: false } => tr("Load State File"),
+            Self::BackgroundImage => tr("Load Background Image"),
+            Self::ExportLog(_) => tr("Export Log"),
+            Self::BindInput(..) => tr("Choose Input Image"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::ExportView(_) => tr("Save Image"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::PsdFile(_) => tr("Export Layered PSD"),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Self::Download => tr("Download"),
+        }
+    }
+}
+
 /// The active graph when a dialog was requested. Its index can pass to another graph when one is deleted, so its folder-qualified path is part of the identity
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GraphRef {
     document: u64,
     generation: u64,
@@ -84,8 +120,36 @@ pub(crate) struct GraphRef {
 }
 
 impl GraphRef {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn inspected(app: &MaterialCraftApp, target: materialcraft_engine::GraphTarget) -> Option<Self> {
+        Some(Self {
+            document: target.document,
+            generation: app.session.package_generation(),
+            graph: target.graph,
+            path: target.get(&app.session).ok()?.sbs_path(),
+        })
+    }
+
     pub(crate) fn document(&self) -> u64 {
         self.document
+    }
+
+    pub(crate) fn for_cards(app: &MaterialCraftApp) -> Self {
+        let mut graph = Self::active(app);
+        graph.generation = app.session.document_generation(graph.document).unwrap_or_default();
+
+        graph
+    }
+
+    pub(crate) fn current_graph<'a>(&self, session: &'a materialcraft_engine::Session) -> Option<&'a materialcraft_engine::core::Graph> {
+        if session.document_generation(self.document)? != self.generation {
+            return None;
+        }
+
+        let target = materialcraft_engine::GraphTarget { document: self.document, graph: self.graph };
+        let graph = target.get(session).ok()?;
+
+        (graph.sbs_path() == self.path).then_some(graph)
     }
 
     pub(crate) fn active(app: &MaterialCraftApp) -> GraphRef {
@@ -105,18 +169,22 @@ pub(crate) fn pending(app: &MaterialCraftApp) -> bool {
 
 /// Asks the host for a file, then does `then` with the answer. While another pick waits, the request is dropped: the
 /// host cannot bring an open picker forward.
-pub(crate) fn ask(app: &mut MaterialCraftApp, request: PickRequest, then: Then) {
+pub(crate) fn ask(app: &mut MaterialCraftApp, mut request: PickRequest, then: Then) {
+    request.title.get_or_insert_with(|| then.picker_title().to_owned());
     start(app, then, |files| files.pick(request));
 }
 
 /// Asks the host to write `bytes` where the user picks (a download in the browser), then does `then` with the answer.
 /// The same one-pick rule as [`ask`] applies.
-pub(crate) fn save(app: &mut MaterialCraftApp, request: PickRequest, bytes: Vec<u8>, then: Then) {
+pub(crate) fn save(app: &mut MaterialCraftApp, mut request: PickRequest, bytes: Vec<u8>, then: Then) {
+    request.title.get_or_insert_with(|| then.picker_title().to_owned());
+
     // A batch export hands over several downloads in one pass: the others wait for the one in flight
     if pending(app) && is_export_download(&then) {
         app.downloads.push_back((request, bytes));
         return;
     }
+
     start(app, then, |files| files.save(request, bytes));
 }
 
@@ -151,14 +219,10 @@ fn start(app: &mut MaterialCraftApp, then: Then, pick: impl FnOnce(&dyn Files) -
     app.picks.insert(id, then);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn save_dialog(app: &MaterialCraftApp) -> PickRequest {
-    let archive = app.session.path.as_deref().is_some_and(materialcraft_engine::file_cmds::is_mcraft);
-    let request = crate::windows::package_dialog(false, archive);
-    let name =
-        format!("{}.{}", materialcraft_engine::formats::safe_file_name(&app.session.pkg.name), request.suggested_extension.as_deref().unwrap_or_default());
+pub(crate) fn save_dialog(app: &MaterialCraftApp) -> PickRequest {
+    let name = materialcraft_engine::formats::safe_file_name(&app.session.pkg.name);
 
-    request.file_name(name)
+    crate::windows::package_dialog(false).file_name(format!("{name}.{}", materialcraft_engine::formats::project::EXT))
 }
 
 /// File ▸ Save as and Save a copy as: choose where to write the active package
@@ -307,6 +371,18 @@ fn chosen_bytes(app: &mut MaterialCraftApp, then: Then, name: &str, bytes: Vec<u
                 not_applied(app);
             }
         }
+        Then::ReplaceResource { document, resource } => {
+            if !same_resource(app, document, &resource) {
+                return not_applied(app);
+            }
+
+            crate::edit_commit::flush_pending_text(app);
+            let before = crate::history::before_pinned_edit(app, &serde_json::json!({"document":document,"resource":resource.name}));
+            match materialcraft_engine::replace_resource_bytes(&mut app.session, document, &resource.name, name, bytes) {
+                Ok(_) => crate::history::after_pinned_edit(app, before),
+                Err(error) => app.toast(error.to_string(), true),
+            }
+        }
         Then::ImportResource { document, vector, folder } => match materialcraft_engine::file_cmds::validate_resource_extension(name, vector) {
             Ok(()) => crate::web_files::import_resource_bytes(app, document, name, bytes, &folder),
             Err(error) => app.toast(error.to_string(), true),
@@ -339,6 +415,13 @@ fn chosen(app: &mut MaterialCraftApp, then: Then, path: &std::path::Path) {
             } else {
                 not_applied(app);
             }
+        }
+        Then::ReplaceResource { document, resource } => {
+            if !same_resource(app, document, &resource) {
+                return not_applied(app);
+            }
+
+            app.run("resource.replace", json!({"document":document, "resource":resource.name, "path":picked}));
         }
         Then::ImportResource { document, vector, folder } => {
             // A resource picker belongs to the package that opened it, even after another package becomes active
@@ -393,15 +476,21 @@ fn chosen(app: &mut MaterialCraftApp, then: Then, path: &std::path::Path) {
         },
         Then::SaveViewState => {
             if app.run("view.3d.saveState", json!({"path": picked})).is_some() {
-                app.toast(format!("{} {picked}", tr("Saved")), false);
+                app.toast(format!("{} {picked}. {}", tr("Saved"), tr("View settings exclude mesh data, graph assignments and selections.")), false);
             }
         }
         Then::LoadViewState { with_mesh } => {
-            app.run("view.3d.loadState", json!({"path": picked, "mesh": with_mesh}));
+            if let Some(result) = app.run("view.3d.loadState", json!({"path": picked, "mesh": with_mesh}))
+                && let Some(warnings) = result["warnings"].as_array()
+            {
+                let text = warnings.iter().filter_map(|warning| warning.as_str()).map(tr).collect::<Vec<_>>().join(" ");
+                app.toast(text, false);
+            }
         }
         Then::BackgroundImage => crate::view2d::pick_background(app, &picked),
         Then::BindInput(mut parameters, target) => {
-            if GraphRef::active(app) != target {
+            let owner = materialcraft_engine::GraphTarget::resolve(&app.session, &parameters).ok();
+            if owner.and_then(|owner| GraphRef::inspected(app, owner)).as_ref() != Some(&target) {
                 not_applied(app);
                 return;
             }
@@ -429,6 +518,11 @@ fn chosen(app: &mut MaterialCraftApp, then: Then, path: &std::path::Path) {
         #[cfg(any(target_arch = "wasm32", test))]
         Then::Download => app.toast(format!("{} {picked}", tr("Saved")), false),
     }
+}
+
+// The same document and identifier can belong to a new resource after reload or undo
+fn same_resource(app: &MaterialCraftApp, document: u64, resource: &materialcraft_engine::core::Resource) -> bool {
+    app.session.package(document).ok().and_then(|package| package.resource(&resource.name)).is_some_and(|current| current.bytes.ptr_eq(&resource.bytes))
 }
 
 /// The commands behind these dialogs act on the active graph, so an answer for a graph that is no longer active, or was renamed or moved, is reported instead of applied

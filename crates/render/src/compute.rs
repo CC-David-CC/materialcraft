@@ -277,7 +277,7 @@ fn initialized_buffer(device: &wgpu::Device, label: &str, usage: wgpu::BufferUsa
     Some(buffer)
 }
 
-fn maximum_level(format: OutputFormat) -> Option<u32> {
+pub(crate) fn maximum_level(format: OutputFormat) -> Option<u32> {
     match format {
         OutputFormat::U8 => Some(255),
         OutputFormat::Inherit | OutputFormat::U16 => Some(65535),

@@ -3,6 +3,7 @@ pub(super) enum SceneItem {
     Root,
     Camera,
     Environment,
+    Ambient,
     Light(usize),
     Object,
     Mesh,

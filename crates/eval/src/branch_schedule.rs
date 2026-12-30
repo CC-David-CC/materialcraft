@@ -19,6 +19,9 @@ pub(crate) fn workers(graph: &PreparedGraph<'_>, options: &Options<'_>) -> usize
         return 1;
     }
     let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // Independent branches can perform serial work outside the pixel pool.
+    #[cfg(not(target_arch = "wasm32"))]
+    let available = available.min(rayon::current_num_threads());
     let requested = std::env::var("MATERIALCRAFT_BRANCH_WORKERS").ok().and_then(|s| s.parse::<std::num::NonZeroUsize>().ok());
     if let Some(requested) = requested {
         return requested.get().min(available).min(graph.order.len());

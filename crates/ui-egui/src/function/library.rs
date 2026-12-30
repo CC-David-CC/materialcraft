@@ -11,37 +11,37 @@ pub(crate) fn add(app: &mut MaterialCraftApp, entry: &FunctionLibraryDrag) {
     }
 }
 
-/// Function operations registered as parameterized quick-add commands, including their optional command icons.
-pub(crate) const QUICK_COMMANDS: &[(&str, Option<&str>)] = &[
-    ("const_float1", None),
-    ("const_float2", None),
-    ("const_float3", None),
-    ("const_float4", None),
-    ("const_int1", None),
-    ("const_bool", None),
-    ("get_float1", None),
-    ("get_float2", None),
-    ("get_float3", None),
-    ("get_float4", None),
-    ("vector2", None),
-    ("vector3", None),
-    ("vector4", None),
-    ("swizzle1", Some("shuffle")),
-    ("add", None),
-    ("sub", None),
-    ("mul", None),
-    ("div", None),
-    ("mulscalar", None),
-    ("dot", None),
-    ("lerp", Some("adjustments")),
-    ("min", Some("arrow_down")),
-    ("max", Some("arrow_up")),
-    ("abs", None),
-    ("ifelse", Some("split")),
-    ("sequence", Some("list_numbered")),
-    ("samplecol", Some("eyedropper")),
-    ("samplelum", Some("sampler")),
-    ("passthrough", Some("dot-outline")),
+/// Function operations registered as parameterized quick-add commands.
+pub(crate) const QUICK_COMMANDS: &[&str] = &[
+    "const_float1",
+    "const_float2",
+    "const_float3",
+    "const_float4",
+    "const_int1",
+    "const_bool",
+    "get_float1",
+    "get_float2",
+    "get_float3",
+    "get_float4",
+    "vector2",
+    "vector3",
+    "vector4",
+    "swizzle1",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "mulscalar",
+    "dot",
+    "lerp",
+    "min",
+    "max",
+    "abs",
+    "ifelse",
+    "sequence",
+    "samplecol",
+    "samplelum",
+    "passthrough",
 ];
 
 /// Add `operation` right of the one selected node, wired from it when the new node has an input;
@@ -102,47 +102,10 @@ pub(crate) fn insert(app: &mut MaterialCraftApp, editor: &mut super::FunctionEdi
     }
 }
 
-/// The icon of a native function operation in the Add node menu:
-/// its own where the icon set has one that fits, else its family's, so every operation has one.
+/// Shared by the function graph, its quick actions, the Add node menu and the Library.
 pub(crate) fn operation_icon(operation: &str) -> &'static str {
-    match operation {
-        "const_bool" => "toggle_right",
-        "const_string" => "text",
-        "swizzle1" | "swizzle2" | "swizzle3" | "swizzle4" | "iswizzle1" | "iswizzle2" | "iswizzle3" | "iswizzle4" => "shuffle",
-        "set" => "pencil",
-        "isdefined" => "check",
-        "samplelum" => "sampler",
-        "samplecol" => "eyedropper",
-        "add" => "plus",
-        "sub" | "neg" => "minus",
-        "mul" => "close",
-        "mulscalar" => "scaling",
-        "div" => "slash",
-        "dot" => "target",
-        "and" => "link",
-        "or" => "split_cross",
-        "not" => "ban",
-        "eq" => "equals",
-        "noteq" => "x_circle",
-        "gt" | "gteq" => "chevron_right",
-        "lr" | "lreq" => "chevron_left",
-        "cos" | "sin" | "tan" | "atan2" => "wave-sine",
-        "cartesian" => "compass",
-        "lerp" => "adjustments",
-        "min" => "arrow_down",
-        "max" => "arrow_up",
-        "rand" => "dice-five",
-        "sequence" => "list_numbered",
-        "ifelse" => "split",
-        "while" => "refresh",
-        "passthrough" => "dot-outline",
-        _ => match materialcraft_engine::nodes::function::definition(operation).map(|definition| definition.category) {
-            Some("Constant") => "hash",
-            Some("Vector") => "vector-three",
-            Some("Variables") => "eye",
-            Some("Cast") => "swap_horizontal",
-            Some("Operator") => "math-operations",
-            _ => "function",
-        },
+    if operation == "passthrough" {
+        return crate::graph::toolbar::DOT.1;
     }
+    crate::app_icons::operation(operation).unwrap_or("function")
 }

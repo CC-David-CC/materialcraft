@@ -25,7 +25,7 @@ fn prompt(app: &mut MaterialCraftApp) {
 
 /// A native file dialog asked for and waiting.
 fn file_dialog(app: &mut MaterialCraftApp) {
-    crate::native_dialogs::ask(app, crate::windows::package_dialog(true, false), crate::native_dialogs::Then::OpenPackage);
+    crate::native_dialogs::ask(app, crate::windows::package_dialog(true), crate::native_dialogs::Then::OpenPackage);
 }
 
 /// A modal alert open on the main window's dialog host of `ctx`.
@@ -44,10 +44,12 @@ fn expose_parameter(app: &mut MaterialCraftApp) {
 }
 
 #[test]
-fn home_and_the_shortcuts_list_leave_input_free() {
+fn home_leaves_input_free() {
     let mut app = app();
+
     assert_eq!(capture(&app), Modality::Free);
     app.ui.windows.home = true;
+
     assert_eq!(capture(&app), Modality::Free, "Home is modeless");
 }
 
@@ -61,7 +63,14 @@ fn every_blocking_source_blocks() {
         ("preferences", |app| app.ui.windows.preferences = true, Blocker::Dialog),
         ("about", |app| app.ui.windows.about = true, Blocker::Dialog),
         ("web save", |app| crate::web_files::PackageSave::request(app, false), Blocker::Dialog),
-        ("the shortcuts list", |app| app.ui.windows.shortcuts = true, Blocker::Dialog),
+        (
+            "shortcut preferences",
+            |app| {
+                app.ui.preferences_page = "shortcuts".into();
+                app.ui.windows.preferences = true;
+            },
+            Blocker::Dialog,
+        ),
         ("unsaved prompt", prompt, Blocker::UnsavedPrompt),
         ("queued file dialog", file_dialog, Blocker::FileDialog),
         ("update prompt", |app| crate::updates_ui::open_prompt_for_test(app), Blocker::Update),

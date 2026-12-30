@@ -221,14 +221,28 @@ pub fn package_locator() -> impl Fn(&std::path::Path, &str) -> Result<std::path:
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn missing_starter_component(root: &std::path::Path, relative: &str) -> bool {
+    if !relative.starts_with("components/starter_") || !relative.ends_with(".sbs") {
+        return false;
+    }
+
+    // Broken links and inaccessible files must still fail through the ordinary library lookup
+    let missing = |file: &std::path::Path| matches!(file.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    let xml = root.join(relative);
+    let archive = xml.with_extension(crate::project::EXT);
+    missing(&archive) && missing(&xml) && mixed_case_archive(&archive).is_none()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_native(uri: &str, locate: impl FnOnce(&std::path::Path, &str) -> Result<std::path::PathBuf, String>) -> Result<Vec<u8>, String> {
     let relative = relative_path(uri)?;
+    let root = root();
 
-    if is_shared_font_asset(relative) {
+    // An installation with a separate library can still use the built-in graph starters
+    if is_shared_font_asset(relative) || missing_starter_component(&root, relative) {
         return read_embedded_alias(relative);
     }
 
-    let root = root();
     if root.exists() || std::env::var_os("MATERIALCRAFT_SBS_DIR").is_some() {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         return std::fs::read(locate(&root, uri)?).map_err(|error| error.to_string());
@@ -316,8 +330,8 @@ const MAX_DEPTH: usize = 6;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FILES: usize = 2048;
 
-/// Every library package as a stable `sbs://` path, sorted: the files under the asset folder
-/// (resource folders skipped), or the bundled packages when there is no folder
+/// Every node library package as a sorted `sbs://` path. The app's graph starters have a
+/// separate catalog. When there is no library folder, use the bundled packages.
 pub fn files() -> Vec<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -355,6 +369,11 @@ fn scan(directory: &std::path::Path, prefix: &str, depth: usize, found: &mut BTr
 
         // Skip symlinks during discovery and validate the canonical target on read
         if kind.is_dir() && depth < MAX_DEPTH && !name.ends_with(".resources") && !name.starts_with('.') {
+            // A user library may have its own folder with this name
+            if depth == 0 && name == "starters" && is_app_asset(&directory.join(name)) {
+                continue;
+            }
+
             scan(&directory.join(name), &format!("{prefix}{name}/"), depth + 1, found);
         } else if kind.is_file()
             && !name.rsplit_once('.').is_some_and(|(stem, extension)| extension.eq_ignore_ascii_case("sbs") && archives.contains(stem))
@@ -427,6 +446,19 @@ mod tests {
         scan(directory.path(), "", 0, &mut aliases);
 
         assert!(aliases.contains("sbs://b.sbs"));
+    }
+
+    #[test]
+    fn a_user_library_can_still_supply_a_package_under_starters() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("starters");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("custom.mcraft"), b"package").unwrap();
+        let mut aliases = BTreeSet::new();
+
+        scan(directory.path(), "", 0, &mut aliases);
+
+        assert!(aliases.contains("sbs://starters/custom.sbs"));
     }
 
     /// The shipped fallback preserves the exact SBS and resource bytes.

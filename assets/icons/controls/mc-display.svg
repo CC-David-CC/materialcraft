@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" stroke-linejoin="round">
+  <path d="M0 1H16V13H10V15H12V16H4V15H6V13H0ZM1 2h14v9h-14Z" fill-rule="evenodd"/>
+  <circle cx="5.5" cy="6" r="2" class="fixed" fill="#ff5050"/>
+  <circle cx="8" cy="6" r="2" class="fixed" fill="#00c75b"/>
+  <circle cx="10.5" cy="6" r="2" class="fixed" fill="#0077ee"/>
+</svg>

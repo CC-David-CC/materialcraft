@@ -466,7 +466,7 @@ impl MaterialPass {
             }
             "gradient_map" => {
                 let gray = !context.b("color_mode");
-                let table = super::gradient_map::lookup_table(context.gradient("gradient"), context.i("interpolation") == 1, context.format, gray).ok()?;
+                let table = super::gradient_map::lookup_table(context, gray).ok()?;
                 Some((Self::Gradient { table, tile: context.tile }, if gray { Kind::Gray } else { Kind::Color }))
             }
 

@@ -17,7 +17,7 @@
 //! - `ui.library.select {entry, menu?}`: select a library entry, and open its context menu.
 //! - `ui.library.filter {open}`: open or close the Library filter popup.
 //! - `ui.graph.openFunction {node, parameter, base?}`: open a parameter's function editor; with the FX-Map editor
-//!   open, `node` is the pattern node.
+//!   open, `node` is the pattern node. Omit the node with `base: true` for a material graph's own function.
 //! - `ui.drag.hold {graph, document?, pos}`: press on the graph's Explorer row and drag to `pos`, held.
 //! - `ui.drag.release {drop?}`: release it there (`drop`, default true) or cancel it with Escape.
 //! - `ui.set` keys: `preferencesPage`, `cookHold`, `view3d {sceneBrowser, tool, navigationTool, selectionTool, displayToolsHidden, selected,
@@ -100,7 +100,11 @@ const NO_ITEM: &str = "no open package has that Explorer item";
 
 const TOOLS: [(Tool, &str); 2] = [(Tool::Camera, "camera"), (Tool::Light, "light")];
 
-const SUBJECTS: [(Subject, &str); 6] = [
+const SUBJECTS: [(Subject, &str); 10] = [
+    (Subject::Scene, "scene"),
+    (Subject::Point(0), "light1"),
+    (Subject::Point(1), "light2"),
+    (Subject::Ambient, "ambient"),
     (Subject::Mesh, "mesh"),
     (Subject::Material, "material"),
     (Subject::Lights, "lights"),
@@ -129,6 +133,7 @@ pub(crate) struct SetKeys {
     display_tools_hidden: Option<bool>,
     selected: Option<bool>,
     inspected: Option<Option<Subject>>,
+    material_index: Option<usize>,
 }
 
 impl SetKeys {
@@ -162,12 +167,17 @@ impl SetKeys {
                     "selected" => keys.selected = Some(flag(value, key)?),
                     "selectionTool" => keys.selection_tool = Some(flag(value, key)?),
                     "navigationTool" => keys.tool = Some(parse_navigation_tool(value).ok_or(format!("unknown navigation tool `{value}` (camera, light)"))?),
+                    "materialIndex" => keys.material_index = Some(value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("invalid materialIndex")?),
                     "inspected" if value.is_null() => keys.inspected = Some(None),
                     "inspected" => {
                         let name = value.as_str().unwrap_or_default();
-                        let subject = SUBJECTS.iter().find(|(_, subject)| *subject == name).map(|(subject, _)| *subject);
+                        let subject = SUBJECTS.iter().find(|(_, subject)| *subject == name).map(|(subject, _)| *subject).or_else(|| {
+                            let id = name.strip_prefix("material.")?;
+                            let parameter = materialcraft_engine::geom::view::MaterialParameter::of(id)?;
+                            Subject::input_label(parameter).map(|_| Subject::MaterialInput(parameter.id))
+                        });
                         keys.inspected = Some(Some(
-                            subject.ok_or(format!("unknown view3d inspected `{value}` (mesh, material, lights, camera, environment, renderer, null)"))?,
+                            subject.ok_or(format!("unknown view3d inspected `{value}` (scene, mesh, material, material.<input>, lights, ambient, light1, light2, camera, environment, renderer, null)"))?,
                         ));
                     }
                     other => return Err(format!("unknown view3d key `{other}`")),
@@ -175,6 +185,18 @@ impl SetKeys {
             }
         }
         Ok(keys)
+    }
+
+    pub(crate) fn validate_view(self, app: &MaterialCraftApp) -> Result<Self, String> {
+        let slot = self.material_index.unwrap_or(app.view3d.material_index);
+        let view = &crate::view3d::material_view(app);
+        if slot > view.materials.len() {
+            return Err("unknown materialIndex".into());
+        }
+        if self.inspected.flatten().is_some_and(|subject| !subject.valid_input(view, slot)) {
+            return Err("material input is not available on this shader".into());
+        }
+        Ok(self)
     }
 
     /// Applies the keys to `app`.
@@ -200,6 +222,10 @@ impl SetKeys {
         }
         if let Some(selected) = self.selected {
             view.set_selected(selected);
+        }
+        if let Some(index) = self.material_index {
+            view.material_index = index;
+            app.reconcile_scene("ui.set", &Value::Null, false);
         }
         match self.inspected {
             Some(Some(subject)) => crate::view3d::inspect(app, subject),
@@ -283,7 +309,10 @@ pub(crate) fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, into: &mu
     );
     into.insert("nodeSearch".into(), json!(crate::graph::search::inspect(app, ctx)));
     let view = &app.view3d;
-    let inspected = crate::view3d::inspected(app).and_then(|subject| SUBJECTS.iter().find(|(s, _)| *s == subject).map(|(_, name)| *name));
+    let inspected = crate::view3d::inspected(app).and_then(|subject| match subject {
+        Subject::MaterialInput(id) => Some(format!("material.{id}")),
+        _ => SUBJECTS.iter().find(|(s, _)| *s == subject).map(|(_, name)| name.to_string()),
+    });
     into.insert(
         "view3d".into(),
         json!({
@@ -294,6 +323,8 @@ pub(crate) fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, into: &mu
             "displayToolsHidden": view.display_tools_hidden,
             "selected": view.selected,
             "inspected": inspected,
+            "materialIndex": app.view3d.material_index,
+            "materialMapLimit": view.material_map_limit,
         }),
     );
     into.insert(
@@ -488,6 +519,18 @@ fn library_tile_name(ctx: &egui::Context, label: &str) -> Result<String, String>
 }
 
 fn open_function(app: &mut MaterialCraftApp, p: &Value) -> Answer {
+    if p.get("node").is_none() && p.get("base").and_then(Value::as_bool) == Some(true) {
+        use materialcraft_engine::{FunctionGraphTarget, GraphTarget, core::BaseParameter};
+        let host = GraphTarget::resolve(&app.session, p).map_err(|error| error.to_string())?;
+        let parameter = p.get("parameter").and_then(Value::as_str).and_then(BaseParameter::named).ok_or("choose randomseed or outputsize")?;
+        let target = FunctionGraphTarget::GraphBase { parameter };
+        host.get(&app.session).and_then(|graph| target.in_graph(graph)).map_err(|error| error.to_string())?;
+        crate::graph::subgraph_navigation::open_graph_base(app, host, parameter);
+        if GraphTarget::active(&app.session) != host || app.function_editor.as_ref().and_then(|editor| editor.command_target()) != Some(target) {
+            return Err("the graph base function editor did not open".into());
+        }
+        return Ok(Some(Value::Null));
+    }
     let (Some(node), Some(parameter)) = (p.get("node").and_then(Value::as_u64), p.get("parameter").and_then(Value::as_str)) else {
         return Err("`node` and `parameter` are required".into());
     };
@@ -764,6 +807,31 @@ mod tests {
         assert!(SetKeys::take(&mut json!(5)).is_ok());
     }
 
+    #[test]
+    fn inspection_follows_a_channel_on_its_material_and_refuses_missing_targets() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+        let ctx = egui::Context::default();
+        let set = |app: &mut MaterialCraftApp, slot: usize, subject: &str| {
+            crate::control::handle(app, &ctx, "ui.set", &json!({"view3d":{"materialIndex":slot,"inspected":subject}}))
+        };
+        app.run("view.3d.material.add", json!({"name":"Paint"})).unwrap();
+        assert_eq!(set(&mut app, 1, "material.geometryNormal")["ok"], true);
+        assert_eq!(crate::view3d::inspected(&app), Some(Subject::MaterialInput("geometryNormal")));
+        assert_eq!(app.view3d.material_index, 1);
+        refused(&set(&mut app, 2, "material.baseColor"), "unknown materialIndex");
+        assert_eq!(app.view3d.material_index, 1);
+        app.run("view.3d", json!({"materialIndex":1,"shader":"unlit"})).unwrap();
+        assert_eq!(crate::view3d::inspected(&app), Some(Subject::Material));
+        refused(&set(&mut app, 1, "material.geometryNormal"), "material input is not available");
+        assert_eq!(set(&mut app, 0, "material.geometryNormal")["ok"], true);
+        assert_eq!(crate::control::handle(&mut app, &ctx, "ui.set", &json!({"view3d":{"materialIndex":1}}))["ok"], true);
+        assert_eq!(crate::view3d::inspected(&app), Some(Subject::Material));
+        assert_eq!(set(&mut app, 1, "light2")["ok"], true);
+        assert_eq!(crate::view3d::inspected(&app), Some(Subject::Point(1)));
+        app.run("view.3d", json!({"light2":{"enabled":false}})).unwrap();
+        assert_eq!(crate::view3d::inspected(&app), Some(Subject::Point(1)));
+    }
+
     /// A held drag from a graph's Explorer row is reported until it is released or cancelled.
     #[test]
     fn drag_hold_is_reported_until_released() {
@@ -903,6 +971,18 @@ mod tests {
 
         // The tile now has a Favorite badge in its accessible name. It must still be selectable.
         assert_eq!(call(&mut h, "ui.library.select", json!({"entry": "node:blur", "menu": true})), json!("afterInput"));
+    }
+
+    #[test]
+    fn open_graph_base_function_hook_refuses_a_missing_driver_without_leaving_the_previous_canvas() {
+        use materialcraft_engine::core::{BaseParameter, FunctionGraph, Value};
+        let mut h = harness();
+        let function = FunctionGraph::constant(Value::Int(7));
+        h.state_mut().run("graph.baseFunction", json!({"param":"randomseed","function":function})).unwrap();
+        let opened = call(&mut h, "ui.graph.openFunction", json!({"base":true,"parameter":"randomseed"}));
+        assert_eq!(opened["ok"], true);
+        refused(&call(&mut h, "ui.graph.openFunction", json!({"base":true,"parameter":"outputsize"})), "missing graph outputsize function");
+        assert_eq!(h.state().function_editor.as_ref().unwrap().target, crate::function::FunctionTarget::GraphBase(BaseParameter::RandomSeed));
     }
 
     /// The function hook opens a processor's function editor, and refuses a parameter without one.

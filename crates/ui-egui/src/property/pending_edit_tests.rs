@@ -84,7 +84,7 @@ fn unapplied_function_json_is_not_shown_in_another_graph() {
     assert!(!shown.contains("typed in another graph"), "the card shows another graph's draft: {shown}");
 }
 
-/// The function card of parameter `p` of node 1 in the active graph, with its JSON section open.
+/// The function card of parameter `p` of node 1 in the active graph, with its text editor open.
 fn function_card(app: MaterialCraftApp) -> Harness<'static, MaterialCraftApp> {
     let function = FunctionGraph::default();
     let mut harness = Harness::builder()
@@ -94,8 +94,8 @@ fn function_card(app: MaterialCraftApp) -> Harness<'static, MaterialCraftApp> {
         })
         .build_ui_state(move |ui, app: &mut MaterialCraftApp| super::function_card::show(app, ui, NodeId(1), "p", &function), app);
     harness.run();
-    // The section heading and its button both carry the title: open the section through the button.
-    harness.get_all(By::new().label("As JSON")).find(|node| node.accesskit_node().role() == Role::Button).expect("the As JSON button").click();
+    assert!(harness.query_by_label("Function JSON").is_none());
+    harness.get_by_role_and_label(Role::Button, "Edit function as text").click();
     harness.run();
     harness
 }

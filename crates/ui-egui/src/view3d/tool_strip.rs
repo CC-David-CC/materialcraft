@@ -4,10 +4,7 @@ use std::num::NonZeroU8;
 use std::ops::RangeInclusive;
 
 use craft_behavior::IconId;
-use craft_ui::bars::{Bar, BarKind};
-use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, BodyCx, Gap, PadEdges, PopupKind, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Gap, MemoProps, MemoView, PopupKind, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::Divider;
 use craft_ui::form::SliderField;
 use craft_ui::layout::RowAlign;
@@ -15,7 +12,6 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Env;
-use craft_ui::style::GlyphRole;
 use egui::Ui;
 use materialcraft_engine::View3d;
 use materialcraft_engine::geom::view::Background;
@@ -23,12 +19,11 @@ use serde_json::json;
 
 use super::{Subject, Tool};
 use crate::MaterialCraftApp;
+use crate::appearance::dialog;
 use crate::i18n::tr;
 use crate::viewport_toolbar::Toolbar;
 
-const BUTTON_GAP_POINTS: f32 = 1.0;
-const DIVIDER_SPAN_POINTS: f32 = 3.0;
-const DIVIDER_STROKE_POINTS: f32 = 1.0;
+const DIVIDER_SPAN_POINTS: f32 = 8.0;
 const TOOL_BUTTON_COUNT: usize = 10;
 const TOOL_DIVIDER_COUNT: usize = 2;
 const HELPER_BUTTON_COUNT: usize = 6;
@@ -45,29 +40,29 @@ fn group_gap(length_points: f32, button_pitch_points: f32, grip_side: f32) -> f3
     (length_points - used).max(MIN_GROUP_GAP_POINTS)
 }
 
-pub(super) fn floating_width(side: f32) -> f32 {
-    (TOOL_BUTTON_COUNT + HELPER_BUTTON_COUNT + 2) as f32 * (side + BUTTON_GAP_POINTS)
+pub(super) fn floating_width(pitch: f32) -> f32 {
+    (TOOL_BUTTON_COUNT + HELPER_BUTTON_COUNT + 2) as f32 * pitch
 }
 
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, vertical: bool) -> bool {
     let mut moving = false;
-    let bar = Bar::new(tr("3D view tools"), BarKind::Tool).gap(Gap::None).pad_edges(PadEdges::Inline);
-    let env = Env::of(ui);
-    let pitch = env.tokens.size.control.md + BUTTON_GAP_POINTS;
-    let length = if vertical { ui.available_height() } else { ui.available_width() - 2.0 * env.tokens.space.pad.control };
-    let gap = group_gap(length, pitch, craft_ui::style::StyleCx::of_env(ui.ctx(), &env).control_of(craft_theme::ControlSize::Md).icon);
+    let bar = crate::toolbar::tools("3D view tools").gap(Gap::None);
     if !vertical {
         let _ = bar.show(ui, |ui, body| {
             moving = Toolbar::Tools.grip(ui, &mut app.ui.view_toolbars);
             tools(app, ui, body);
             if !app.view3d.display_tools_hidden {
-                ui.add_space(gap);
+                rule(ui);
                 helpers(app, ui);
             }
         });
         return moving;
     }
 
+    let env = Env::of(ui);
+    let pitch = env.tokens.size.control.sm + env.tokens.space.gap.tight;
+    let grip = craft_ui::style::StyleCx::of_env(ui.ctx(), &env).control_of(craft_theme::ControlSize::Sm).icon;
+    let gap = group_gap(ui.available_height(), pitch, grip);
     // A stacked bar keeps arrow-key focus moving between buttons in the column
     let bar = bar.rows(STACKED_BAR_ROWS).sizing(Sizing::FillHeight);
     let _ = bar.show(ui, |ui, _| {
@@ -85,21 +80,50 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, vertical: bool) -> b
     moving
 }
 
-/// The upper group: the scene browser, the tools, and what lights and raises the mesh
+/// Orbiting the mesh and publishing another rendered frame leave the toolbar
+/// unchanged. Keep the drag grip and the displacement popover live separately.
+#[derive(MemoProps)]
+struct ToolButtons<'a, const N: usize> {
+    states: [bool; N],
+    #[memo_props(covered_by = "states", reason = "the controls read only these toggle, label and availability flags until activated")]
+    app: &'a mut MaterialCraftApp,
+}
+
 fn tools(app: &mut MaterialCraftApp, ui: &mut Ui, body: &mut BodyCx<'_>) {
+    let view = &app.session.view3d;
+    let states = [
+        app.view3d.scene_browser,
+        app.view3d.selection_tool,
+        app.view3d.tool == Tool::Camera,
+        view.background == Background::Environment,
+        app.view3d.active_light() == 1,
+        path_tracer_available(app),
+        view.path_tracer,
+        view.shadows,
+        view.ground_plane,
+    ];
+    MemoView::new("scene-tools", ToolButtons { states, app }, |buttons, ui| scene_tools(buttons.app, ui)).shown_out_of_view().show(ui);
+    displacement(app, ui, body);
+}
+
+fn path_tracer_available(app: &MaterialCraftApp) -> bool {
+    app.viewport_gpu_available() && !app.view3d.material_map_limit
+}
+
+fn scene_tools(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let browser = app.view3d.scene_browser;
-    if toggle(ui, "tree-view-fill", "Scene browser", browser) {
+    if toggle(ui, "mc-tree", "Scene browser", browser) {
         app.view3d.scene_browser = !browser;
     }
 
     rule(ui);
 
-    if toggle(ui, "cursor-fill", "Select: click the mesh (Shift+click with any tool)", app.view3d.selection_tool) {
+    if toggle(ui, "mc-selection", "Select: click the mesh (Shift+click with any tool)", app.view3d.selection_tool) {
         super::fired(app, ui.ctx(), "view3d.tool.select");
     }
-    tool(app, ui, "video-camera-fill", "Camera: drag to orbit, pan and zoom", Tool::Camera);
+    tool(app, ui, "mc-camera-c", "Camera: drag to orbit, pan and zoom", Tool::Camera);
     let environment_shown = app.session.view3d.background == Background::Environment;
-    if toggle(ui, "image-fill", "Show environment as background", environment_shown) {
+    if toggle(ui, "mc-background", "Show environment as background", environment_shown) {
         let background = if environment_shown {
             app.view3d.previous_background
         } else {
@@ -110,30 +134,35 @@ fn tools(app: &mut MaterialCraftApp, ui: &mut Ui, body: &mut BodyCx<'_>) {
     }
 
     let light_tool = if app.view3d.active_light() == 1 { "Light: drag to move Point Light 2" } else { "Light: drag to move Point Light 1 once created" };
-    tool(app, ui, "lightbulb-fill", light_tool, Tool::Light);
+    tool(app, ui, "mc-light", light_tool, Tool::Light);
 
     rule(ui);
-    if action(ui, "gear-bold", "Edit the Renderer properties", None).clicked() {
+    if action(ui, "mc-gear", "Edit the Renderer properties", None).clicked() {
         super::inspect(app, Subject::Renderer);
     }
 
-    let gpu = app.viewport_gpu_available();
+    let gpu = path_tracer_available(app);
     if toggle_available(ui, "gradient-fill", "Enable path tracer", gpu && app.session.view3d.path_tracer, gpu) {
         app.run("view.3d", json!({"pathTracer": !app.session.view3d.path_tracer}));
     }
     setting(app, ui, "subtract-fill", "Enable shadows", "shadows", |view| view.shadows);
     setting(app, ui, "ball-on-ground", "Enable ground plane", "groundPlane", |view| view.ground_plane);
-    displacement(app, ui, body);
 }
 
 /// The lower group: the helpers drawn over the mesh
 fn helpers(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    setting(app, ui, "wire-quad", "Wireframe", "wireframe", |view| view.wireframe);
-    setting(app, ui, "boxed-cube", "Bounding box", "boundingBox", |view| view.bounding_box);
+    let view = &app.session.view3d;
+    let states = [view.wireframe, view.bounding_box, view.backface_culling, view.show_grid, view.show_axis, view.scene_stats];
+    MemoView::new("scene-helpers", ToolButtons { states, app }, |buttons, ui| helper_buttons(buttons.app, ui)).shown_out_of_view().show(ui);
+}
+
+fn helper_buttons(app: &mut MaterialCraftApp, ui: &mut Ui) {
+    setting(app, ui, "mc-wireframe", "Wireframe", "wireframe", |view| view.wireframe);
+    setting(app, ui, "mc-cube", "Bounding box", "boundingBox", |view| view.bounding_box);
     setting(app, ui, "clear-cube", "Backface culling", "backfaceCulling", |view| view.backface_culling);
-    setting(app, ui, "floor-grid", "Grid", "grid", |view| view.show_grid);
-    setting(app, ui, "vector-three-bold", "Axis", "axis", |view| view.show_axis);
-    setting(app, ui, "chart-bar-fill", "Scene stats", "sceneStats", |view| view.scene_stats);
+    setting(app, ui, "mc-grid", "Grid", "grid", |view| view.show_grid);
+    setting(app, ui, "mc-axis", "Axis", "axis", |view| view.show_axis);
+    setting(app, ui, "mc-histogram", "Scene stats", "sceneStats", |view| view.scene_stats);
 }
 
 fn icon(name: &'static str) -> IconSpec<'static> {
@@ -144,17 +173,16 @@ fn icon(name: &'static str) -> IconSpec<'static> {
 fn rule(ui: &mut Ui) {
     let divider = if ui.layout().main_dir().is_horizontal() { Divider::vertical() } else { Divider::horizontal() };
     divider.show(ui);
-    ui.add_space(DIVIDER_SPAN_POINTS - DIVIDER_STROKE_POINTS);
 }
 
 /// A button that acts or opens a popup, named and tooltipped `name`
 fn action(ui: &mut Ui, glyph: &'static str, name: &'static str, dialog_open: Option<bool>) -> egui::Response {
-    let mut button = IconButton::new(icon(glyph)).label(tr(name)).tooltip(tr(name)).glyphs(GlyphRole::ToolRail);
+    let mut button = crate::toolbar::option_button(icon(glyph)).label(tr(name)).tooltip(tr(name));
     if let Some(open) = dialog_open {
         button = button.popup(PopupKind::Dialog).expanded(open);
     }
     let response = button.show(ui).response;
-    ui.add_space(BUTTON_GAP_POINTS);
+    ui.add_space(Env::of(ui).tokens.space.gap.tight);
     response
 }
 
@@ -165,15 +193,11 @@ fn toggle(ui: &mut Ui, glyph: &'static str, name: &'static str, on: bool) -> boo
 
 fn toggle_available(ui: &mut Ui, glyph: &'static str, name: &'static str, on: bool, available: bool) -> bool {
     let mut value = on;
-    ToggleButton::new(tr(name), Bind::bound(&mut value))
-        .icon(icon(glyph))
-        .icon_only()
-        .active_look(ActiveLook::Pressed)
+    crate::toolbar::option_toggle(tr(name), &mut value, icon(glyph))
         .enabled(available)
         .tooltip(tr(if available { name } else { "Requires GPU viewport rendering" }))
-        .glyphs(GlyphRole::ToolRail)
         .show(ui);
-    ui.add_space(BUTTON_GAP_POINTS);
+    ui.add_space(Env::of(ui).tokens.space.gap.tight);
     value != on
 }
 
@@ -212,29 +236,34 @@ fn displacement(app: &mut MaterialCraftApp, ui: &mut Ui, body: &mut BodyCx<'_>) 
         }
     });
 
-    let _ = Popover::new(tr("Displacement"), Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| {
-        let view = &app.session.view3d;
-        let raise = Checkbox::new(Bind::given(view.displacement)).label(tr("Raise the mesh by the height output")).show(ui);
-        if let Some(&enabled) = raise.events.value() {
-            app.run("view.3d", json!({"displacement": enabled}));
-        }
+    let popup = Popover::new(tr("Displacement"), Bind::bound(&mut open)).opened_by(&button);
+    let _ = dialog::popover(ui, popup).show(ui, |ui, _| {
+        dialog::fields().show(ui, |ui, _| {
+            let view = &app.session.view3d;
+            let raise = crate::toolbar::checkbox::toggle(ui, tr("Raise the mesh by the height output"), view.displacement);
+            if let Some(&enabled) = raise.value() {
+                app.run("view.3d", json!({"displacement": enabled}));
+            }
 
-        let height_scale = f64::from(app.session.view3d.height_scale_factor());
-        let scale = SliderField::new(tr("Height scale"), Bind::given(height_scale), wide(View3d::HEIGHT_SCALE_FACTOR)).typed_decimals(3).show(ui);
-        if let Some(&value) = scale.events.value() {
-            app.run("view.3d", json!({"heightScaleFactor": value as f32}));
-        }
+            let height_scale = f64::from(app.session.view3d.height_scale_factor());
+            let field = SliderField::new(tr("Height scale"), Bind::given(height_scale), wide(View3d::HEIGHT_SCALE_FACTOR)).typed_decimals(3);
+            let scale = crate::properties::show_slider(ui, field);
+            if let Some(&value) = scale.events.value() {
+                app.run("view.3d", json!({"heightScaleFactor": value as f32}));
+            }
 
-        let height_level = f64::from(app.session.view3d.height_level);
-        let level = SliderField::new(tr("Height level"), Bind::given(height_level), wide(View3d::HEIGHT_LEVEL)).typed_decimals(2).show(ui);
-        if let Some(&value) = level.events.value() {
-            app.run("view.3d", json!({"heightLevel": value as f32}));
-        }
+            let height_level = f64::from(app.session.view3d.height_level);
+            let field = SliderField::new(tr("Height level"), Bind::given(height_level), wide(View3d::HEIGHT_LEVEL)).typed_decimals(2);
+            let level = crate::properties::show_slider(ui, field);
+            if let Some(&value) = level.events.value() {
+                app.run("view.3d", json!({"heightLevel": value as f32}));
+            }
 
-        let tessellation = super::properties::tessellation(ui, app.session.view3d.tessellation);
-        if let Some(&value) = tessellation.value() {
-            app.run("view.3d", json!({"tessellation": value}));
-        }
+            let tessellation = super::properties::tessellation(ui, app.session.view3d.tessellation);
+            if let Some(&value) = tessellation.value() {
+                app.run("view.3d", json!({"tessellation": value}));
+            }
+        });
     });
     *body.memory_at::<bool>("displacement") = open;
 }

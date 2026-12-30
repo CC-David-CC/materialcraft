@@ -1,8 +1,8 @@
-use crate::aligned_node::AlignedNode;
+use crate::aligned_node::{AlignedNode, NODE_CARD_SIDE, node_card_height};
 use crate::commands::{CommandSpec, bad, has_graph, strp};
 use crate::selection_target::SelectionTarget;
 use crate::{Result, Session, cmd};
-use materialcraft_core::{PatternNodeKind, Value};
+use materialcraft_core::{GraphIndex, PatternNodeKind, Value};
 use serde_json::Value as Json;
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -35,7 +35,16 @@ fn align(session: &mut Session, parameters: &Json) -> Result<Json> {
         Some(SelectionTarget::Function(target)) => {
             let mut graph = target.current(session)?.clone();
             align_selected(
-                graph.nodes.iter_mut().map(|node| AlignedNode { id: u64::from(node.id), dot: node.op == "passthrough", position: &mut node.pos }).collect(),
+                graph
+                    .nodes
+                    .iter_mut()
+                    .map(|node| AlignedNode {
+                        id: u64::from(node.id),
+                        dot: node.op == "passthrough",
+                        height: node_card_height(materialcraft_nodes::function::input_identifiers(node).count(), 1),
+                        position: &mut node.pos,
+                    })
+                    .collect(),
                 &ids,
                 mode,
                 grid,
@@ -50,7 +59,12 @@ fn align(session: &mut Session, parameters: &Json) -> Result<Json> {
                 graph
                     .nodes
                     .iter_mut()
-                    .map(|node| AlignedNode { id: u64::from(node.id), dot: node.kind == PatternNodeKind::Dot, position: &mut node.position })
+                    .map(|node| AlignedNode {
+                        id: u64::from(node.id),
+                        dot: node.kind == PatternNodeKind::Dot,
+                        height: NODE_CARD_SIDE,
+                        position: &mut node.position,
+                    })
                     .collect(),
                 &ids,
                 mode,
@@ -64,9 +78,39 @@ fn align(session: &mut Session, parameters: &Json) -> Result<Json> {
             })?;
         }
         None => {
+            // Match the canvas's current instance interfaces and variable input banks
+            let mut heights = std::collections::HashMap::new();
+            if matches!(mode, "bottom" | "vcenter") || stack && matches!(mode, "left" | "right" | "hcenter") {
+                let graph = session.graph()?;
+                let index = GraphIndex::new(graph);
+                let selected: std::collections::HashSet<_> = ids.iter().copied().collect();
+                for node in graph.nodes.iter().filter(|node| selected.contains(&node.id.0)) {
+                    let (mut inputs, mut outputs) = materialcraft_eval::ports_with_connections(&session.pkg, node, index.incoming(node.id).iter().copied());
+                    if node.def == "graph_instance"
+                        && let Some((_, source)) = session.pkg.instance_graph(node)
+                    {
+                        let values = crate::graph_visibility::GraphVisibility::new(source);
+                        values.filter_instance_ports(node, &index, &mut inputs, &mut outputs, |port| {
+                            values.instance_port_visible(session, node, port, !session.dirty)
+                        });
+                    }
+                    heights.insert(node.id, node_card_height(inputs.len(), outputs.len()));
+                }
+            }
+
             session.edit("Align nodes", |session| {
                 align_selected(
-                    session.graph_mut()?.nodes.iter_mut().map(|node| AlignedNode { id: node.id.0, dot: node.def == "dot", position: &mut node.pos }).collect(),
+                    session
+                        .graph_mut()?
+                        .nodes
+                        .iter_mut()
+                        .map(|node| AlignedNode {
+                            id: node.id.0,
+                            dot: node.def == "dot",
+                            height: heights.get(&node.id).copied().unwrap_or(NODE_CARD_SIDE),
+                            position: &mut node.pos,
+                        })
+                        .collect(),
                     &ids,
                     mode,
                     grid,
@@ -94,7 +138,7 @@ fn align_selected(mut nodes: Vec<AlignedNode<'_>>, ids: &[u64], mode: &str, grid
         return Ok(());
     }
 
-    let axis = align_positions(nodes.iter_mut().map(|node| &mut *node.position).collect(), mode)?;
+    let axis = align_positions(&mut nodes, mode)?;
 
     // Stack perpendicular to alignment because distribution already spaces the nodes
     if stack && !mode.ends_with("distribute") {
@@ -105,24 +149,31 @@ fn align_selected(mut nodes: Vec<AlignedNode<'_>>, ids: &[u64], mode: &str, grid
 }
 
 /// Aligns or distributes the positions, and returns the axis they moved along.
-fn align_positions(mut positions: Vec<&mut [f32; 2]>, mode: &str) -> Result<usize> {
+fn align_positions(nodes: &mut [AlignedNode<'_>], mode: &str) -> Result<usize> {
     let axis = match mode {
         "left" | "right" | "hcenter" | "hdistribute" => 0,
         "top" | "bottom" | "vcenter" | "vdistribute" => 1,
         other => return Err(bad("graph.align", format!("unknown mode `{other}`"))),
     };
 
-    if positions.len() < 2 {
+    if nodes.len() < 2 {
         return Ok(axis);
     }
 
-    let minimum = positions.iter().map(|position| position[axis]).fold(f32::MAX, f32::min);
-    let maximum = positions.iter().map(|position| position[axis]).fold(f32::MIN, f32::max);
+    // Align the requested edge without changing the anchors of square cards and dots
+    let offset = |height: f32| match mode {
+        "bottom" => height - NODE_CARD_SIDE,
+        "vcenter" => (height - NODE_CARD_SIDE) * 0.5,
+        _ => 0.0,
+    };
+    let anchor = |node: &AlignedNode<'_>| node.position[axis] + offset(node.height);
+    let minimum = nodes.iter().map(anchor).fold(f32::MAX, f32::min);
+    let maximum = nodes.iter().map(anchor).fold(f32::MIN, f32::max);
     if mode.ends_with("distribute") {
-        positions.sort_by(|left, right| left[axis].total_cmp(&right[axis]));
-        let step = (maximum - minimum) / (positions.len() - 1) as f32;
-        for (index, position) in positions.iter_mut().enumerate() {
-            position[axis] = minimum + step * index as f32;
+        nodes.sort_by(|left, right| left.position[axis].total_cmp(&right.position[axis]));
+        let step = (maximum - minimum) / (nodes.len() - 1) as f32;
+        for (index, node) in nodes.iter_mut().enumerate() {
+            node.position[axis] = minimum + step * index as f32;
         }
     } else {
         let value = match mode {
@@ -131,8 +182,8 @@ fn align_positions(mut positions: Vec<&mut [f32; 2]>, mode: &str) -> Result<usiz
             _ => (minimum + maximum) * 0.5,
         };
 
-        for position in positions {
-            position[axis] = value;
+        for node in nodes {
+            node.position[axis] = value - offset(node.height);
         }
     }
 

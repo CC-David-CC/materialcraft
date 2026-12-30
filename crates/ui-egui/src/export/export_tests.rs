@@ -69,6 +69,52 @@ fn from_graph_writes_only_the_checked_outputs() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
+fn export_tabs_share_the_form_edges_and_keep_the_window_and_footer_in_place() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let mut harness = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+        app()
+    });
+    open(harness.state_mut(), ExportTab::FromGraph);
+    harness.run_steps(4);
+
+    let dialog = harness.get_by_role_and_label(Role::Dialog, "Export Outputs").rect();
+    let save = harness.get_by_role_and_label(Role::Button, "Save settings").rect();
+    let field = harness.get_by_role_and_label(Role::ComboBox, "Format").rect().x_range();
+
+    assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "Pattern").rect().x_range(), field);
+    let outputs = harness.get_by_role_and_label(Role::Label, "Outputs").rect();
+    for name in ["All", "None"] {
+        let button = harness.get_by_role_and_label(Role::Button, name).rect();
+
+        assert!(button.left() > outputs.right() && button.y_range().contains(outputs.center().y));
+    }
+
+    for tab in [ExportTab::Batch, ExportTab::MaterialX, ExportTab::Mcmat] {
+        harness.get_by_role_and_label(Role::Tab, tab.label()).click();
+        harness.run_steps(4);
+
+        assert_eq!(harness.state().ui.export_tab, tab);
+        assert_eq!(harness.get_by_role_and_label(Role::Dialog, "Export Outputs").rect(), dialog);
+        assert_eq!(harness.get_by_role_and_label(Role::Button, "Save settings").rect(), save);
+        assert_eq!(harness.get_by_role_and_label(Role::TextInput, "Destination").rect().left(), field.min);
+        assert_eq!(harness.get_by_role_and_label(Role::Button, "Browse…").rect().right(), field.max);
+        if tab == ExportTab::Batch {
+            let width = harness.get_by_role_and_label(Role::ComboBox, "Output width").rect();
+            let height = harness.get_by_role_and_label(Role::ComboBox, "Output height").rect();
+
+            assert!(width.left() == field.min && height.right() == field.max);
+            assert!((width.width() - height.width()).abs() < 1.0);
+        } else {
+            assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "Root graph").rect().x_range(), field);
+        }
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn a_queued_image_export_finishes_its_submitted_document_after_the_editor_closes_it() {
     use craft_ui::shell::embed::CloseDecision;
     use egui_kittest::{Harness, kittest::Queryable};
@@ -87,11 +133,11 @@ fn a_queued_image_export_finishes_its_submitted_document_after_the_editor_closes
     open(harness.state_mut(), ExportTab::FromGraph);
     harness.run_steps(4);
 
-    // The window's title reads the same: the button is the one to press
     harness.get(egui_kittest::kittest::By::new().role(egui::accesskit::Role::Button).label("Export outputs")).click();
     harness.run_steps(4);
 
     let app = harness.state_mut();
+
     assert!(!app.ui.windows.export && app.material_export.busy());
     assert!(files(directory.path()).is_empty());
     assert!(!export(app, &settings), "an overlapping submission cannot replace the accepted job");
@@ -151,10 +197,36 @@ fn a_batch_reports_written_files_if_a_later_graph_cannot_be_exported() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn dds_export_from_graph_applies_compression_only_to_the_configured_output() {
+    let mut app = app();
+    let id = app.session.graph().unwrap().nodes.iter().find(|node| node.def == "output").unwrap().id;
+    app.run("graph.node.param", json!({"id":id,"param":"export_format","value":5})).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let settings = ExportSettings {
+        destination: directory.path().display().to_string(),
+        format: "dds".into(),
+        pattern: "$(identifier)".into(),
+        ..ExportSettings::default()
+    };
+    app.ui.export_tab = ExportTab::FromGraph;
+
+    assert!(export(&mut app, &settings));
+
+    let compressed = std::fs::read(directory.path().join("base_color.dds")).unwrap();
+    let plain = std::fs::read(directory.path().join("height.dds")).unwrap();
+    assert!(compressed.len() < plain.len());
+    for bytes in [compressed, plain] {
+        let image = materialcraft_engine::formats::decode(&bytes, true).unwrap();
+        assert_eq!((image.width(), image.height()), (16, 16));
+    }
+}
+
+#[test]
 fn unwired_options_say_they_are_not_available_yet() {
     let mut app = app();
     let directory = temp("unwired");
-    let planned = ExportSettings { destination: directory.display().to_string(), format: "dds".into(), ..ExportSettings::default() };
+    let planned = ExportSettings { destination: directory.display().to_string(), format: "tif".into(), ..ExportSettings::default() };
 
     app.ui.export_tab = ExportTab::FromGraph;
     assert!(!export(&mut app, &planned));

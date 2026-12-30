@@ -1,4 +1,5 @@
 mod canvas;
+pub(crate) use canvas::Overview;
 mod context_menu;
 mod function_editor;
 mod function_library_drag;

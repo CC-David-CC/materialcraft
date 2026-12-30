@@ -31,7 +31,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &
         });
     let anchor = requested.unwrap_or(menu_at);
     let opener = &graph.collection.response;
-    let name = if editor.menu_port.is_some() { "Add node" } else { "FX-Map" };
+    let name = if editor.menu_port.is_some() { "Add Node" } else { "FX-Map" };
     let menu = Menu::context(tr(name), opener).opened_by(opener, Trigger::Manual).anchor(Anchor::Point(anchor));
     let mut open = editor.menu_open;
     let _ = menu.open(Bind::bound(&mut open)).show(ui, |ui, _| {
@@ -56,11 +56,11 @@ fn rows(app: &MaterialCraftApp, editor: &PatternEditor) -> Vec<Node> {
 
     let item = |command: &str, params: serde_json::Value, label: &str| Node::Item(Item::new(CommandRef::with_params(command, params), tr(label)));
     let kinds = PatternNodeKind::ALL.into_iter().filter(|kind| *kind != PatternNodeKind::Dot).map(|kind| (kind.native_id(), kind.label(), "FX-Map"));
-    let mut rows = vec![Node::submenu(tr("Add node"), add_node_menu::rows("ui.pattern.add", kinds, |kind| json!({"kind": kind, "at": at})))];
+    let mut rows = vec![Node::submenu(tr("Add Node"), add_node_menu::rows("ui.pattern.add", kinds, |kind| json!({"kind": kind, "at": at})))];
     for (label, entry) in [("Add Comment", "item:comment"), ("Add Frame", "item:frame"), ("Add Navigation pin", "item:pin")] {
         rows.push(item("ui.pattern.add", json!({"entry": entry, "at": at}), label));
     }
-    rows.push(item("ui.pattern.add", json!({"kind": PatternNodeKind::Dot.native_id(), "at": at}), "Add Dot node"));
+    rows.push(item("ui.pattern.add", json!({"kind": PatternNodeKind::Dot.native_id(), "at": at}), "Add Dot Node"));
     if let Some(id) = editor.selection.last().copied() {
         rows.push(item("ui.pattern.setRoot", json!({"id": id}), "Set as root"));
     }

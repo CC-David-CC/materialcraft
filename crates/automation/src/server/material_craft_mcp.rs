@@ -252,7 +252,7 @@ impl MaterialCraftMcp {
         to_result(self.run("library.list", params(&p)).await)
     }
 
-    #[tool(description = "Add a new graph to the package from a template and open it. Returns {graph, name}.")]
+    #[tool(description = "Create a graph using a template from graph.templates, a function or a blank package.")]
     async fn graph_new(&self, Parameters(p): Parameters<NewGraphParams>) -> Result<CallToolResult, McpError> {
         to_result(self.run("file.new", params(&p)).await)
     }
@@ -273,14 +273,14 @@ impl MaterialCraftMcp {
     }
 
     #[tool(
-        description = "Open an .sbs or .mcraft package (path relative to the read root; in the open window, to the agent read folder that agent_folders names). Returns the session; `package.warnings` lists unsupported content (missing nodes are kept as placeholders)."
+        description = "Open a .mcraft or .sbs package (path relative to the read root; in the open window, to the agent read folder that agent_folders names). Returns the session; `package.warnings` lists unsupported content (missing nodes are kept as placeholders)."
     )]
     async fn package_open(&self, Parameters(p): Parameters<PathParams>) -> Result<CallToolResult, McpError> {
         to_result(self.call("package.open", params(&p)).await)
     }
 
     #[tool(
-        description = "Save the package (path relative to the write root; omit to save to its own file). Writes .sbs XML with adjacent resources/ or a self-contained .mcraft ZIP. In the open window, paths are relative to the agent write folder (agent_folders), and saving without a path saves the package's own file only when it is in that folder. With the deprecated bridge, saving without a path runs File > Save and returns an error while a dialog or prompt blocks it."
+        description = "Save the package (path relative to the write root; omit to save to its own file). New paths default to .mcraft. Use .sbs for XML with adjacent resources/. In the open window, paths are relative to the agent write folder (agent_folders), and saving without a path saves the package's own file only when it is in that folder. With the deprecated bridge, saving without a path runs File > Save and returns an error while a dialog or prompt blocks it."
     )]
     async fn package_save(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         to_result(self.call("package.save", params(&p)).await)
@@ -354,7 +354,7 @@ impl MaterialCraftMcp {
     name = "materialcraft",
     instructions = "MaterialCraft procedural material designer. A package holds graphs of nodes; each graph's output nodes \
         (usages baseColor, normal, roughness, metallic, height, ambientOcclusion) make a PBR material. Start with graph_new \
-        (templates: empty, pbr, atomics) or package_open, browse nodes with library_list, build with node_add / node_connect \
+        (discover choices with graph.templates) or package_open, browse nodes with library_list, build with node_add / node_connect \
         / node_param (or command_run/command_batch for anything else: command_list), check your work with session_inspect and \
         view_render (3d, or 2d for one node), then package_save, outputs_export or material_export. Undo: command_run edit.undo. \
         `agent_folders` tells where to put files for MaterialCraft and where it saves; with the open app the `ui_*` and \

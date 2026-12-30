@@ -59,17 +59,12 @@ fn listed(target: &ExplorerTarget) -> Vec<Row> {
     rows
 }
 
-/// The command a row of `target`'s menu fires: its id with the target. A row MaterialCraft does not offer yet keeps
-/// its label as well, which tells such rows apart.
+/// The command a row of `target`'s menu fires, including its target.
 fn command(target: &ExplorerTarget, row: &Row, path: Option<&str>) -> CommandRef {
     let mut params = json!({});
     params[TARGET] = json!(target);
     if let Some(path) = path {
         params[GRAPH] = json!(path);
-    }
-
-    if row.id == menus::EXPLORER_UNAVAILABLE {
-        params["row"] = json!(row.label);
     }
 
     CommandRef::with_params(row.id, params)
@@ -89,11 +84,6 @@ fn node(map: Option<&craft_keymap::Keymap>, target: &ExplorerTarget, row: &Row, 
 
     let mut item = Item::new(command(target, row, path), tr(row.label)).english(row.label);
 
-    if row.id == menus::EXPLORER_UNAVAILABLE {
-        let reason = tr("Not available yet");
-        item = item.enabled(false);
-        item = if row.sub == Some("Link") { item.disabled_reason(reason) } else { item.tooltip(reason) };
-    }
     if bundled && super::requires_writable_package(row.id) {
         item = item.disabled_reason(tr(super::read_only_package::READ_ONLY_HINT));
     }
@@ -180,5 +170,5 @@ pub(super) fn graph_path(params: &Value) -> Option<&str> {
 
 /// True when the target's row menu lists the command and the platform does not hide it, built from the same rows as `show`.
 pub(super) fn offers(target: &ExplorerTarget, command: &str) -> bool {
-    command != menus::EXPLORER_UNAVAILABLE && listed(target).iter().any(|row| row.label != "-" && row.id == command)
+    listed(target).iter().any(|row| row.label != "-" && row.id == command)
 }

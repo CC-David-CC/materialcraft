@@ -79,13 +79,19 @@ mod tests {
         let mut layout = QuickLayout::default();
         layout.land(QuickGroup::Parent, QuickGroupLanding::Floating([25.0, 50.0]));
         layout.land(QuickGroup::Align, QuickGroupLanding::Dock(Some(QuickGroup::Nodes)));
+        let mut function = QuickLayout::default();
+        function.land(QuickGroup::Nodes, QuickGroupLanding::Floating([70.0, 90.0]));
 
         let files = Arc::new(MemoryFiles::new());
         let open = || SettingsStore::<crate::UiState>::open_with(OpenOptions::new(Location::Dir(PathBuf::from("/settings"))).files(files.clone()));
         let (mut store, _) = open();
-        store.update(|ui| ui.graph_toolbars = layout);
+        store.update(|ui| {
+            ui.graph_toolbars = layout;
+            ui.function_toolbars = function;
+        });
         store.flush().unwrap();
         let (reopened, report) = open();
+        assert_eq!(reopened.get().function_toolbars, function);
         let reopened = reopened.get().graph_toolbars;
 
         assert_eq!(report.source, Source::File);

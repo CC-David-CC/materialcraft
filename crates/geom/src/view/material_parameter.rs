@@ -23,6 +23,28 @@ impl MaterialParameter {
     pub fn applies_to(&self, shader: Shader) -> bool {
         self.shaders & shader.bit() != 0
     }
+
+    /// Usages that can supply a connected numeric or boolean value in place of the default.
+    pub fn graph_scalar_usages(&self) -> &'static [&'static str] {
+        match self.id {
+            "specularIor" => &["IOR", "specularIOR"],
+            "transmissionDepth" => &["absorptionDistance", "transmissionDepth"],
+            "transmissionScatterAnisotropy" => &["transmissionScatterAnisotropy"],
+            "transmissionDispersionScale" => &["transmissionDispersionScale"],
+            "transmissionDispersionAbbeNumber" => &["transmissionDispersionAbbeNumber"],
+            "subsurfaceRadius" => &["scatteringDistance", "subsurfaceRadius"],
+            "subsurfaceAnisotropy" => &["subsurfaceScatterAnisotropy", "subsurfaceAnisotropy"],
+            "scatter" => &["scatter"],
+            "scatteringRedShift" => &["scatteringRedShift"],
+            "coatIor" => &["coatIOR"],
+            "coatDarkening" => &["coatDarkening"],
+            "emissionLuminance" => &["emissionLuminance"],
+            "thinFilmIor" => &["thinFilmIOR"],
+            "geometryThinWalled" => &["thinWalled", "geometryThinWalled"],
+            "opacityThreshold" => &["opacityThreshold"],
+            _ => &[],
+        }
+    }
 }
 
 const OPEN_PBR: u16 = Shader::OpenPbr.bit();
@@ -53,6 +75,10 @@ const fn slider(id: &'static str, label: &'static str, group: &'static str, rang
     MaterialParameter { id, label, group, kind: ParameterKind::Slider { min: range[0], max: range[1], default }, usage: None, shaders, rendered: true }
 }
 
+const fn mapped(parameter: MaterialParameter, usage: &'static str) -> MaterialParameter {
+    MaterialParameter { usage: Some(usage), ..parameter }
+}
+
 const fn toggle(id: &'static str, label: &'static str, group: &'static str, default: bool, shaders: u16) -> MaterialParameter {
     MaterialParameter { id, label, group, kind: ParameterKind::Toggle { default }, usage: None, shaders, rendered: true }
 }
@@ -65,43 +91,55 @@ const fn stored(parameter: MaterialParameter) -> MaterialParameter {
 /// Every material parameter, in panel order. The names and defaults follow the public OpenPBR
 /// Surface specification
 pub const PARAMETERS: &[MaterialParameter] = &[
-    level("baseWeight", "Weight", "Base", 1.0, None, OPEN_PBR),
+    level("baseWeight", "Weight", "Base", 1.0, Some("baseWeight"), OPEN_PBR),
     color("baseColor", "Color", "Base", LIGHT_GRAY, Some("baseColor"), SURFACE),
     level("baseMetalness", "Metalness", "Base", 0.0, Some("metallic"), METALLIC),
-    level("baseDiffuseRoughness", "Diffuse roughness", "Base", 0.0, None, OPEN_PBR),
-    level("specularWeight", "Weight", "Specular", 1.0, None, METALLIC),
-    color("specularColor", "Color", "Specular", WHITE, None, OPEN_PBR),
-    color("specular", "Specular", "Specular", [0.04; 3], None, GLOSSY),
-    level("glossiness", "Glossiness", "Specular", 0.7, None, GLOSSY),
+    level("baseDiffuseRoughness", "Diffuse roughness", "Base", 0.0, Some("diffuseRoughness"), OPEN_PBR),
+    level("specularWeight", "Weight", "Specular", 1.0, Some("specularWeight"), METALLIC),
+    color("specularColor", "Color", "Specular", WHITE, Some("specularColor"), OPEN_PBR),
+    color("specular", "Specular", "Specular", [0.04; 3], Some("specular"), GLOSSY),
+    level("glossiness", "Glossiness", "Specular", 0.7, Some("glossiness"), GLOSSY),
     level("specularRoughness", "Roughness", "Specular", 0.3, Some("roughness"), METALLIC),
-    level("specularAnisotropy", "Anisotropy", "Specular", 0.0, None, OPEN_PBR),
-    slider("specularIor", "IOR", "Specular", [1.0, 3.0], 1.5, OPEN_PBR),
-    level("transmissionWeight", "Weight", "Transmission", 0.0, None, OPEN_PBR),
-    color("transmissionColor", "Color", "Transmission", WHITE, None, OPEN_PBR),
-    stored(slider("transmissionDepth", "Depth", "Transmission", [0.0, 10.0], 0.0, OPEN_PBR)),
-    stored(level("transmissionDispersionScale", "Dispersion scale", "Transmission", 0.0, None, OPEN_PBR)),
-    stored(slider("transmissionDispersionAbbeNumber", "Abbe number", "Transmission", [9.0, 91.0], 20.0, OPEN_PBR)),
+    color("specularEdgeColor", "Edge color", "Specular", WHITE, Some("specularEdgeColor"), METALLIC),
+    level("specularAnisotropyAngle", "Anisotropy rotation (turns)", "Specular", 0.0, Some("anisotropyAngle"), OPEN_PBR),
+    level("specularAnisotropy", "Anisotropy", "Specular", 0.0, Some("anisotropyLevel"), OPEN_PBR),
+    color("tangent", "Tangent", "Specular", [1.0, 0.5, 0.5], Some("tangent"), OPEN_PBR),
+    mapped(slider("specularIor", "IOR", "Specular", [1.0, 3.0], 1.5, OPEN_PBR), "IOR"),
+    level("transmissionWeight", "Weight", "Transmission", 0.0, Some("transmissive"), OPEN_PBR),
+    color("transmissionColor", "Color", "Transmission", WHITE, Some("transmissionColor"), OPEN_PBR),
+    color("absorptionColor", "Absorption color", "Transmission", WHITE, Some("absorptionColor"), OPEN_PBR),
+    mapped(slider("transmissionDepth", "Depth", "Transmission", [0.0, 10.0], 0.0, OPEN_PBR), "absorptionDistance"),
+    color("transmissionScatter", "Scatter", "Transmission", [0.0; 3], Some("transmissionScatter"), OPEN_PBR),
+    mapped(slider("transmissionScatterAnisotropy", "Scatter anisotropy", "Transmission", [-1.0, 1.0], 0.0, OPEN_PBR), "transmissionScatterAnisotropy"),
+    level("transmissionDispersionScale", "Dispersion scale", "Transmission", 0.0, Some("transmissionDispersionScale"), OPEN_PBR),
+    mapped(slider("transmissionDispersionAbbeNumber", "Abbe number", "Transmission", [9.0, 91.0], 20.0, OPEN_PBR), "transmissionDispersionAbbeNumber"),
+    toggle("scatter", "Scatter", "Subsurface", true, OPEN_PBR | SUBSURFACE),
+    level("scatteringRedShift", "Red shift", "Subsurface", 0.0, None, OPEN_PBR | SUBSURFACE),
     level("subsurfaceWeight", "Weight", "Subsurface", 0.0, Some("scattering"), OPEN_PBR | SUBSURFACE),
     color("subsurfaceColor", "Color", "Subsurface", LIGHT_GRAY, Some("scatteringColor"), OPEN_PBR | SUBSURFACE),
-    stored(slider("subsurfaceRadius", "Radius", "Subsurface", [0.0, 10.0], 1.0, OPEN_PBR | SUBSURFACE)),
-    color("subsurfaceRadiusScale", "Radius scale", "Subsurface", [1.0, 0.2159, 0.0513], None, OPEN_PBR | SUBSURFACE),
-    stored(slider("subsurfaceAnisotropy", "Anisotropy", "Subsurface", [-1.0, 1.0], 0.0, OPEN_PBR)),
-    level("coatWeight", "Weight", "Coat", 0.0, None, OPEN_PBR | COATED),
-    color("coatColor", "Color", "Coat", WHITE, None, OPEN_PBR | COATED),
-    level("coatRoughness", "Roughness", "Coat", 0.0, None, OPEN_PBR | COATED),
-    stored(level("coatAnisotropy", "Anisotropy", "Coat", 0.0, None, OPEN_PBR)),
-    slider("coatIor", "IOR", "Coat", [1.0, 3.0], 1.6, OPEN_PBR | COATED),
+    mapped(slider("subsurfaceRadius", "Radius", "Subsurface", [0.0, 10.0], 1.0, OPEN_PBR | SUBSURFACE), "scatteringDistance"),
+    color("subsurfaceRadiusScale", "Radius scale", "Subsurface", [1.0, 0.2159, 0.0513], Some("scatteringDistanceScale"), OPEN_PBR | SUBSURFACE),
+    slider("subsurfaceAnisotropy", "Anisotropy", "Subsurface", [-1.0, 1.0], 0.0, OPEN_PBR),
+    level("coatWeight", "Weight", "Coat", 0.0, Some("coatOpacity"), OPEN_PBR | COATED),
+    level("coatSpecularLevel", "Specular level", "Coat", 1.0, Some("coatSpecularLevel"), OPEN_PBR | COATED),
+    color("coatNormal", "Normal", "Coat", [0.5, 0.5, 1.0], Some("coatNormal"), OPEN_PBR | COATED),
+    color("coatColor", "Color", "Coat", WHITE, Some("coatColor"), OPEN_PBR | COATED),
+    level("coatRoughness", "Roughness", "Coat", 0.0, Some("coatRoughness"), OPEN_PBR | COATED),
+    level("coatAnisotropy", "Anisotropy", "Coat", 0.0, Some("coatAnisotropy"), OPEN_PBR),
+    color("coatTangent", "Coat tangent", "Coat", [1.0, 0.5, 0.5], Some("coatTangent"), OPEN_PBR),
+    mapped(slider("coatIor", "IOR", "Coat", [1.0, 3.0], 1.6, OPEN_PBR | COATED), "coatIOR"),
     level("coatDarkening", "Darkening", "Coat", 1.0, None, OPEN_PBR),
-    level("fuzzWeight", "Weight", "Fuzz", 0.0, None, OPEN_PBR),
-    color("fuzzColor", "Color", "Fuzz", WHITE, None, OPEN_PBR),
-    level("fuzzRoughness", "Roughness", "Fuzz", 0.5, None, OPEN_PBR),
+    level("fuzzWeight", "Weight", "Fuzz", 0.0, Some("sheenOpacity"), OPEN_PBR),
+    color("fuzzColor", "Color", "Fuzz", WHITE, Some("sheenColor"), OPEN_PBR),
+    level("fuzzRoughness", "Roughness", "Fuzz", 0.5, Some("sheenRoughness"), OPEN_PBR),
     slider("emissionLuminance", "Luminance", "Emission", [0.0, 10.0], 0.0, SURFACE),
     color("emissionColor", "Color", "Emission", WHITE, Some("emissive"), SURFACE),
-    level("thinFilmWeight", "Weight", "Thin-film", 0.0, None, OPEN_PBR),
-    level("thinFilmThickness", "Thickness", "Thin-film", 0.5, None, OPEN_PBR),
-    slider("thinFilmIor", "IOR", "Thin-film", [1.0, 3.0], 1.4, OPEN_PBR),
+    level("thinFilmWeight", "Weight", "Thin-film", 0.0, Some("thinFilm"), OPEN_PBR),
+    level("thinFilmThickness", "Thickness", "Thin-film", 0.5, Some("thinFilmThickness"), OPEN_PBR),
+    mapped(slider("thinFilmIor", "IOR", "Thin-film", [1.0, 3.0], 1.4, OPEN_PBR), "thinFilmIOR"),
     level("geometryOpacity", "Opacity", "Geometry", 1.0, Some("opacity"), SURFACE),
-    stored(toggle("geometryThinWalled", "Thin walled", "Geometry", false, OPEN_PBR)),
+    level("opacityThreshold", "Opacity threshold", "Geometry", 0.0, None, OPEN_PBR | Shader::MetallicRoughness.bit()),
+    toggle("geometryThinWalled", "Thin walled", "Geometry", false, OPEN_PBR),
     color("geometryNormal", "Normal", "Geometry", [0.5, 0.5, 1.0], Some("normal"), LIT),
     level("ambientOcclusion", "Ambient occlusion", "Geometry", 1.0, Some("ambientOcclusion"), LIT),
     level("height", "Height", "Height", 0.5, Some("height"), RELIEF),
