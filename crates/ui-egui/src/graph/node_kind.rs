@@ -558,7 +558,7 @@ impl<'a> MaterialKind<'a> {
             }
 
             output.image_info()?;
-            let node = app.thumbs.card_key(graph, id).with(&self.card.def);
+            let node = app.thumbs.card_key(&app.session, graph, id).with(&self.card.def);
             let key = CardThumb { node, port: rendered.port };
             let state = app.thumbs.node_face(ctx, store, &key, CardPicture { image: output, cook: rendered.cook });
             state.shown().map(|texture| (texture.id, texture.uv()))
@@ -731,6 +731,21 @@ mod tests {
         store.hold(true);
 
         assert!(draw(&mut app).is_none(), "a reloaded package must not show discarded edits");
+
+        store.hold(false);
+        assert!(draw(&mut app).is_some());
+
+        // Reuse the original path and local node id before the moved graph gives up its index
+        app.run("folder.create", json!({"name":"Archive"})).unwrap();
+        app.run("explorer.move", json!({"graph":0,"parent":"Archive"})).unwrap();
+        app.run("file.new", json!({"name":name,"template":"empty","size":64})).unwrap();
+        app.run("graph.node.add", json!({"def":"uniform"})).unwrap();
+        assert_eq!(app.session.selection, [id]);
+        app.run("graph.delete", json!({"graph":0})).unwrap();
+        assert_eq!(app.session.graph().unwrap().sbs_path(), name);
+        store.hold(true);
+
+        assert!(draw(&mut app).is_none(), "a moved graph must not supply the replacement picture");
     }
 
     #[test]

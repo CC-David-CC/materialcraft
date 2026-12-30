@@ -1,6 +1,7 @@
 //! The app's thumbnail sources: node faces, library previews and template pictures, each over its own framework
 //! `Thumbnails` store kept in the context.
 
+use self::card_keys::CardKeys;
 use crate::native_dialogs::GraphRef;
 use materialcraft_engine::core::NodeId;
 use std::cell::{Cell, RefCell};
@@ -22,7 +23,7 @@ pub struct Thumbs {
     #[cfg(not(target_arch = "wasm32"))]
     persistence: Option<preview_cache_settings::PreviewCacheMaintenance>,
     clear_epoch: u64,
-    node_keys: RefCell<HashMap<GraphRef, HashMap<NodeId, egui::Id>>>,
+    node_keys: RefCell<HashMap<GraphRef, CardKeys>>,
     next_node_key: Cell<u64>,
     last_package_generation: Cell<u64>,
     last_pending_face: std::cell::Cell<Option<u64>>,
@@ -55,6 +56,7 @@ mod preview_disk_cache;
 
 mod node_thumb;
 pub use node_thumb::NodeThumb;
+mod card_keys;
 mod card_thumb;
 pub(crate) use card_thumb::CardThumb;
 mod card_picture;
@@ -228,14 +230,14 @@ impl Thumbs {
         GraphRef::for_cards(app)
     }
 
-    pub(crate) fn card_key(&self, graph: &GraphRef, id: NodeId) -> egui::Id {
+    pub(crate) fn card_key(&self, session: &materialcraft_engine::Session, graph: &GraphRef, id: NodeId) -> egui::Id {
         let mut keys = self.node_keys.borrow_mut();
         let nodes = match keys.get_mut(graph) {
             Some(nodes) => nodes,
             None => keys.entry(graph.clone()).or_default(),
         };
 
-        *nodes.entry(id).or_insert_with(|| {
+        nodes.key(session, id, || {
             let key = self.next_node_key.get();
             self.next_node_key.set(key.wrapping_add(1));
             egui::Id::unique((graph, key))
@@ -250,10 +252,7 @@ impl Thumbs {
             }
 
             let Some(graph) = key.current_graph(session) else { return false };
-            let live: std::collections::HashSet<_> = graph.nodes.iter().map(|node| node.id).collect();
-            nodes.retain(|id, _| live.contains(id));
-
-            !nodes.is_empty()
+            nodes.retain_live(graph)
         });
     }
 
@@ -484,21 +483,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retiring_a_deleted_card_skips_unchanged_graphs() {
+        let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let keep = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
+        let remove = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
+        let active = app.thumbs.card_graph(&app);
+        let original = app.thumbs.card_key(&app.session, &active, keep);
+        app.thumbs.card_key(&app.session, &active, remove);
+
+        for name in ["First", "Second"] {
+            let mut graph = materialcraft_engine::core::Graph::new(name);
+            for _ in 0..1024 {
+                graph.add_node("uniform", [0.0; 2]);
+            }
+
+            let last = graph.nodes.last().unwrap().id;
+            app.session.graph = app.session.pkg.graphs.len();
+            app.session.pkg.graphs.push(graph);
+            app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), last);
+        }
+
+        app.session.graph = 0;
+        app.session.selection = vec![remove];
+        app.run("edit.delete", serde_json::json!({})).unwrap();
+
+        let keys = app.thumbs.node_keys.borrow();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys.values().map(|cards| cards.node_visits).sum::<usize>(), 1);
+        drop(keys);
+        assert_eq!(app.thumbs.card_key(&app.session, &active, keep), original);
+    }
+
+    #[test]
     fn replacing_a_package_retires_only_its_thumbnail_keys() {
         use serde_json::json;
 
         let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
         let original_document = app.session.document_id;
         let id = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
-        let original = app.thumbs.card_key(&app.thumbs.card_graph(&app), id);
+        let original = app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), id);
         app.run("file.new", json!({"newPackage":true, "template":"empty"})).unwrap();
         let other = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
-        let mut previous = app.thumbs.card_key(&app.thumbs.card_graph(&app), other);
+        let mut previous = app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), other);
 
         for _ in 0..4 {
             let replacement = app.session.pkg.clone();
             materialcraft_engine::file_cmds::replace_package(&mut app.session, replacement, None);
-            let current = app.thumbs.card_key(&app.thumbs.card_graph(&app), other);
+            let current = app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), other);
 
             assert_ne!(current, previous);
             previous = current;
@@ -507,7 +538,7 @@ mod tests {
         let retained = app.thumbs.node_keys.borrow().len();
         app.run("package.activate", json!({"document":original_document})).unwrap();
 
-        assert_eq!(app.thumbs.card_key(&app.thumbs.card_graph(&app), id), original);
+        assert_eq!(app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), id), original);
         assert_eq!(retained, 2);
 
         app.run("package.closeAll", json!({"discard":true})).unwrap();
@@ -525,7 +556,7 @@ mod tests {
         let replacement = Image::filled(512, 512, Kind::Gray, [0.75; 4]);
         let draw = |app: &crate::MaterialCraftApp, image: &Image, cook| {
             let graph = app.thumbs.card_graph(app);
-            let key = CardThumb { node: app.thumbs.card_key(&graph, id), port: 0 };
+            let key = CardThumb { node: app.thumbs.card_key(&app.session, &graph, id), port: 0 };
             let mut shown = None;
             let mut frame = ctx.run_ui(Default::default(), |ui| {
                 let picture = CardPicture { image, cook };
@@ -550,7 +581,7 @@ mod tests {
         for command in ["edit.undo", "edit.redo"] {
             app.run(command, serde_json::json!({})).unwrap();
 
-            assert_eq!(app.thumbs.card_key(&app.thumbs.card_graph(&app), id), key.node);
+            assert_eq!(app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), id), key.node);
         }
 
         store.retain(&ctx, |_| false);

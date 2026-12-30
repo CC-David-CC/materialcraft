@@ -216,7 +216,7 @@ pub(crate) fn remember_initial_image(app: &mut MaterialCraftApp) {
     }
 
     let Ok(graph) = app.session.graph() else { return };
-    if app.session.view2d.node.is_some_and(|id| graph.node(id).is_ok()) {
+    if app.session.view2d.node.is_some_and(|id| app.view2d.source_exists(graph, id)) {
         return;
     }
 
@@ -380,6 +380,7 @@ mod tests {
         let output = app.run("graph.node.add", json!({"def":"output"})).unwrap()["id"].clone();
         app.run("graph.connect", json!({"from":source,"to":output})).unwrap();
         app.run("view.2d", json!({"node":source})).unwrap();
+        remember_initial_image(&mut app);
         app.run("graph.select", json!({"ids":[source]})).unwrap();
         let instance = app.run("graph.createFromSelection", json!({"ids":[source]})).unwrap()["instance"].clone();
 

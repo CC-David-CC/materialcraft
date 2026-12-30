@@ -740,6 +740,7 @@ impl MaterialCraftApp {
                 | "graph.port.remove"
                 | "graph.rename"
                 | "folder.rename"
+                | "explorer.move"
                 | "file.reload"
                 | "file.newAtomicSample"
                 | "package.close"
