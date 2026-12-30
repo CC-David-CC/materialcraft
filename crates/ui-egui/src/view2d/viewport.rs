@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CancelReason, CanvasView, PixelSize};
+use craft_behavior::{CancelReason, CanvasView, CursorIcon, CursorPriority, PaintedCursor, PixelSize, PressPhase};
 use craft_ui::canvas::{
     AppPaint, Canvas, CanvasTool, Extent, NavigationOptions, RasterDisplay, ToolAction, ToolContext, ToolHost, ToolHostResponse, ToolPath, ToolPointer,
     ViewTarget, WheelScheme, canvas_space, tool_pass, with_canvas_space,
@@ -15,6 +15,7 @@ use craft_ui::display::Text;
 use craft_ui::fonts::FontRef;
 use craft_ui::primitives::{Checker, ContentPainterCx, DocRun, Draw, Revision};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::pointer::hover_point_in;
 use craft_ui::style::{DataColor, StyleCx, rgba_color};
 use egui::{Align, Align2, Color32, Layout, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use materialcraft_engine::View2d;
@@ -105,7 +106,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
     // Allow panning beyond the image even when fitted
     navigation.overscroll = true;
     let sampling = settings.information && !app.view2d.sampler_paused;
-    let mut sampler = SamplerTool { size, tiled: settings.tiled, picked: None, hover: None };
+    let mut sampler = SamplerTool { size, tiled: settings.tiled, picked: None };
     app.view2d.hand.options = navigation;
     #[cfg(not(target_arch = "wasm32"))]
     let mut device = device_picture(ui.ctx(), app.view2d.gpu.as_mut(), shown, &settings, all_channels, background.as_deref());
@@ -167,6 +168,11 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
     app.view2d.parent_size = parent;
     let hosted = hosted.unwrap_or_default();
 
+    // Keep the arrow over the inspected pixel until a pan begins
+    if app.view2d.sampler_paused && matches!(output.press.phase, PressPhase::Hover) && hosted.cursor == Some(PaintedCursor::Hand.into()) {
+        craft_ui::runtime::cursor::request(ui.ctx(), CursorIcon::Default.into(), CursorPriority::Tool);
+    }
+
     // Both tool panning and canvas navigation end the fit
     let moved = output.navigated || hosted.pan.is_some();
 
@@ -181,8 +187,20 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
         app.run("view.2d", json!({"sampler": fraction}));
     }
 
-    if let Some(fraction) = sampler.hover {
-        app.view2d.hover = Some(super::pixel_readout::PixelReadout::position(size, fraction));
+    // Track the image on screen even when the hand tool moves it under a stationary pointer
+    if settings.information
+        && output.response.contains_pointer()
+        && let Some(space) = output.space
+        && let Some(pointer) = hover_point_in(ui.ctx(), space.view.rect)
+        && let Some(fraction) = fraction_under(pointer, tile(&space.view, size), settings.tiled)
+    {
+        let position = super::pixel_readout::PixelReadout::position(size, fraction);
+        if app.view2d.hover != Some(position) {
+            app.view2d.hover = Some(position);
+
+            // The information dock may paint first or live in another window
+            ui.ctx().request_repaint_of(app.view2d.information_viewport);
+        }
     }
 
     size_line(ui, output.response.rect, shown, settings.information, crate::cook::held_preview_status(app));
@@ -497,26 +515,20 @@ fn stretch_for(physical: [f32; 3], pixels: [u32; 2]) -> f32 {
     if stretch.is_finite() { stretch.clamp(1.0 / MAX_PHYSICAL_STRETCH, MAX_PHYSICAL_STRETCH) } else { 1.0 }
 }
 
-/// The color sampler: while the Information panel is open the primary button places it on the image, and the pointer
-/// over the image is the pixel the readout shows. It keeps nothing between passes; the app reads what it picked.
+/// A primary press or drag places the color sampler independently of the live pointer readout.
 struct SamplerTool {
     size: [u32; 2],
     tiled: bool,
     /// Where a press or drag of this pass placed the sampler, as fractions of the image
     picked: Option<[f32; 2]>,
-    /// Where the pointer rests over the image, as fractions of it
-    hover: Option<[f32; 2]>,
 }
 
 impl SamplerTool {
-    fn fraction(&self, at: Pos2, cx: &ToolContext<'_>) -> Option<[f32; 2]> {
-        fraction_under(at, tile(&cx.space()?.view, self.size), self.tiled)
-    }
-
     fn pick(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
-        if let Some(fraction) = self.fraction(pointer.pos, cx) {
+        if let Some(space) = cx.space()
+            && let Some(fraction) = fraction_under(pointer.pos, tile(&space.view, self.size), self.tiled)
+        {
             self.picked = Some(fraction);
-            self.hover = Some(fraction);
         }
     }
 }
@@ -532,12 +544,6 @@ impl CanvasTool for SamplerTool {
     }
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
-
-    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if let Some(fraction) = self.fraction(pointer.pos, cx) {
-            self.hover = Some(fraction);
-        }
-    }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
 

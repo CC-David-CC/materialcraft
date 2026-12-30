@@ -59,6 +59,8 @@ pub struct View2dState {
     pub(super) parent_size: Option<(u64, usize, [u32; 2])>,
     /// The pixel the pointer was last over, from the top-left corner
     pub(super) hover: Option<[u32; 2]>,
+    /// Window to repaint when the pixel under the pointer changes
+    pub(super) information_viewport: egui::ViewportId,
     /// A user can pan with the primary button without closing Information or losing its sample.
     pub(crate) sampler_paused: bool,
     /// The UV edges of the 3D view's mesh, keyed by the mesh
@@ -180,6 +182,7 @@ impl Default for View2dState {
             image_size: None,
             parent_size: None,
             hover: None,
+            information_viewport: egui::ViewportId::ROOT,
             sampler_paused: false,
             uv_edges: None,
             hand: HandTool::new(NavigationOptions::default()),
