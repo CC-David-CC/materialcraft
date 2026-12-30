@@ -50,6 +50,59 @@ fn search_and_its_actions_share_the_library_results_pane() {
 }
 
 #[test]
+fn compact_library_tools_open_from_the_toolbar_and_close_with_escape() {
+    let mut h = harness_with(UiState::default());
+    h.set_size(vec2(1280.0, 900.0));
+    h.run_steps(5);
+
+    assert!(h.query_by_role_and_label(Role::Button, "Filter").is_none());
+    h.get_by_role_and_label(Role::Button, "More library tools").click();
+    h.run_steps(4);
+    let tools = h.get_by_role_and_label(Role::Dialog, "More Library Tools");
+    for label in ["Filter", "View modes"] {
+        let button = tools.get_by_role_and_label(Role::Button, label);
+
+        assert!(button.rect().is_positive() && tools.rect().contains_rect(button.rect()));
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+
+    assert!(h.query_by_role_and_label(Role::Dialog, "More Library Tools").is_none());
+}
+
+#[test]
+fn library_assets_use_the_button_cursor_only_over_tiles_and_rows() {
+    let mut state = UiState::default();
+    state.library_search = "2 Pi".into();
+    let mut h = harness_with(state);
+    let button = h.get_by_role_and_label(Role::Button, "Filter").rect().center();
+    h.hover_at(button);
+    h.run_steps(3);
+    let hand = h.output().platform_output.cursor_icon;
+
+    assert_ne!(hand, egui::CursorIcon::Default);
+
+    for list in [false, true] {
+        h.state_mut().ui.prefs.library_list = list;
+        h.run_steps(4);
+        let pane = h.get_by_label("Library entries");
+        let item = pane.get_by_role_and_label(Role::ListItem, "2 Pi").rect();
+        let blank = item.center_bottom().lerp(pane.rect().center_bottom(), 0.5);
+
+        assert!(!item.contains(blank));
+
+        h.hover_at(item.center());
+        h.run_steps(3);
+
+        assert_eq!(h.output().platform_output.cursor_icon, hand, "asset hover, list {list}");
+        h.hover_at(blank);
+        h.run_steps(3);
+
+        assert_ne!(h.output().platform_output.cursor_icon, hand, "blank space, list {list}");
+    }
+}
+
+#[test]
 fn a_compact_library_fits_a_preview_beside_the_tree_and_honours_its_divider() {
     let mut state = UiState::default();
     state.library_category = "Atomic nodes".into();

@@ -78,8 +78,40 @@ pub(crate) enum Then {
     Download,
 }
 
+impl Then {
+    fn picker_title(&self) -> &'static str {
+        match self {
+            Self::OpenPackage => tr("Open Package"),
+            Self::SavePackage { copy: true, .. } | Self::DownloadPackage { copy: true, .. } => tr("Save A Copy"),
+            Self::SavePackage { .. } | Self::DownloadPackage { .. } => crate::i18n::dialog_title("Save Package", "Save package"),
+            Self::ImportBitmap(_) | Self::ImportResource { vector: false, .. } => tr("Import Bitmap"),
+            Self::ImportVector(_) | Self::ImportResource { vector: true, .. } => tr("Import SVG"),
+            Self::ReplaceResource { .. } => tr("Replace Resource"),
+            Self::ExportDestination(crate::export::ExportTab::Mcmat) => tr("Export Material"),
+            Self::ExportDestination(_) => tr("Choose Export Folder"),
+            Self::LoadMesh { .. } => tr("Load Mesh"),
+            Self::SaveImage(_) => tr("Save Image"),
+            Self::SaveRender(_) => tr("Save Render"),
+            Self::ExportGeometry(_) => tr("Export Tessellated Mesh"),
+            Self::ExportLayers(_) => tr("Export Scene With Layers"),
+            Self::SaveViewState => tr("Save Current State"),
+            Self::LoadViewState { with_mesh: true } => tr("Load State File With Mesh"),
+            Self::LoadViewState { with_mesh: false } => tr("Load State File"),
+            Self::BackgroundImage => tr("Load Background Image"),
+            Self::ExportLog(_) => tr("Export Log"),
+            Self::BindInput(..) => tr("Choose Input Image"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::ExportView(_) => tr("Save Image"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::PsdFile(_) => tr("Export Layered PSD"),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Self::Download => tr("Download"),
+        }
+    }
+}
+
 /// The active graph when a dialog was requested. Its index can pass to another graph when one is deleted, so its folder-qualified path is part of the identity
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GraphRef {
     document: u64,
     generation: u64,
@@ -102,6 +134,24 @@ impl GraphRef {
         self.document
     }
 
+    pub(crate) fn for_cards(app: &MaterialCraftApp) -> Self {
+        let mut graph = Self::active(app);
+        graph.generation = app.session.document_generation(graph.document).unwrap_or_default();
+
+        graph
+    }
+
+    pub(crate) fn current_graph<'a>(&self, session: &'a materialcraft_engine::Session) -> Option<&'a materialcraft_engine::core::Graph> {
+        if session.document_generation(self.document)? != self.generation {
+            return None;
+        }
+
+        let target = materialcraft_engine::GraphTarget { document: self.document, graph: self.graph };
+        let graph = target.get(session).ok()?;
+
+        (graph.sbs_path() == self.path).then_some(graph)
+    }
+
     pub(crate) fn active(app: &MaterialCraftApp) -> GraphRef {
         GraphRef {
             document: app.session.document_id,
@@ -119,18 +169,22 @@ pub(crate) fn pending(app: &MaterialCraftApp) -> bool {
 
 /// Asks the host for a file, then does `then` with the answer. While another pick waits, the request is dropped: the
 /// host cannot bring an open picker forward.
-pub(crate) fn ask(app: &mut MaterialCraftApp, request: PickRequest, then: Then) {
+pub(crate) fn ask(app: &mut MaterialCraftApp, mut request: PickRequest, then: Then) {
+    request.title.get_or_insert_with(|| then.picker_title().to_owned());
     start(app, then, |files| files.pick(request));
 }
 
 /// Asks the host to write `bytes` where the user picks (a download in the browser), then does `then` with the answer.
 /// The same one-pick rule as [`ask`] applies.
-pub(crate) fn save(app: &mut MaterialCraftApp, request: PickRequest, bytes: Vec<u8>, then: Then) {
+pub(crate) fn save(app: &mut MaterialCraftApp, mut request: PickRequest, bytes: Vec<u8>, then: Then) {
+    request.title.get_or_insert_with(|| then.picker_title().to_owned());
+
     // A batch export hands over several downloads in one pass: the others wait for the one in flight
     if pending(app) && is_export_download(&then) {
         app.downloads.push_back((request, bytes));
         return;
     }
+
     start(app, then, |files| files.save(request, bytes));
 }
 

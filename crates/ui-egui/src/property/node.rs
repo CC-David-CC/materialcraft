@@ -9,8 +9,6 @@ use crate::{MaterialCraftApp, edit_commit, i18n::tr};
 use craft_behavior::IconId;
 use craft_behavior::value::EditEvents;
 use craft_theme::Srgba;
-use craft_theme::variant::Tone;
-use craft_ui::buttons::Button;
 use craft_ui::choice::{Swatch, SwatchShape};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::{Shade, Text};
@@ -108,12 +106,6 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
     let definition = materialcraft_engine::nodes::find(&node.def);
 
     let mut warning = cook_warning(app, node, None);
-    if warning.is_none()
-        && let Some(error) = app.session.cooked.nodes.get(&node.id).and_then(|result| result.error.as_deref())
-    {
-        // The owning section can be collapsed or showing a different view.
-        Text::new(tr(error).to_owned()).tone(Tone::Bad).show(ui);
-    }
     let snapshot = super::caption::saved_graph(app).cloned();
     let saved = snapshot.as_ref().and_then(|graph| graph.node(node.id).ok());
 
@@ -150,7 +142,8 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
         }
 
         let driven = |id: &str| node.functions.contains_key(id) || node.bindings.contains_key(id);
-        // A vector driver overrides all four channel weights during evaluation.
+
+        // A vector driver overrides all four channel weights during evaluation
         let combined_weights = node.def == "grayscale_conversion" && driven("weights");
         let parameters: Vec<_> = inspector_parameters(definition)
             .into_iter()
@@ -168,10 +161,11 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
             |ui| {
                 if node.def == "fx_map" {
                     let literal = !node.functions.contains_key("opacity") && !node.bindings.contains_key("opacity");
-                    auto |= Button::new(tr("Auto level")).enabled(literal).show(ui).clicked();
-                    edit_pattern |= Button::new(tr("Edit")).show(ui).clicked();
+                    auto |= super::action_button(ui, tr("Auto level")).enabled(literal).show(ui).clicked();
+                    edit_pattern |= super::action_button(ui, tr("Edit")).show(ui).clicked();
                 }
-                // Offer the same graph-input dialog as a row, for active literal controls.
+
+                // Offer the same graph-input dialog as a row, for active literal controls
                 let choices: Vec<_> = parameters
                     .iter()
                     .filter(|(p, enabled)| *enabled && !driven(p.id) && !p.resource && materialcraft_engine::core::ValueType::of(&p.default).is_some())

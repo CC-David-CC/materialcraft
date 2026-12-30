@@ -70,6 +70,9 @@ fn a_function_graph_can_go_in_a_new_package() {
     let mut harness = harness();
     let packages = harness.state().session.open_packages().len();
     open(&mut harness, "ui.newFunctionGraph");
+    let dialog = harness.get_by_role_and_label(Role::Dialog, "New Function Graph");
+
+    assert!(dialog.query_by_label("Graph name help").is_none());
     assert!(harness.query_by_label("Size").is_none(), "a function graph has no size");
 
     harness.state_mut().ui.new_graph_package = None;
@@ -77,8 +80,12 @@ fn a_function_graph_can_go_in_a_new_package() {
     harness.run_steps(6);
 
     let session = &harness.state().session;
+
     assert_eq!(session.open_packages().len(), packages + 1);
     assert!(session.graph().unwrap().function.is_some());
+    for label in ["Tools", "Reset"] {
+        assert!(harness.query_by_role_and_label(Role::Button, label).is_none());
+    }
 }
 
 #[test]
@@ -141,6 +148,38 @@ fn closing_the_destination_does_not_retarget_the_creation_form() {
     assert!(!harness.get_by_role_and_label(Role::Button, "Create").accesskit_node().is_disabled());
 }
 
+fn painted_rect(h: &Harness<'_, MaterialCraftApp>, matches: impl Fn(&egui::epaint::RectShape) -> bool) -> Option<egui::epaint::RectShape> {
+    fn find(shape: &egui::Shape, matches: &impl Fn(&egui::epaint::RectShape) -> bool) -> Option<egui::epaint::RectShape> {
+        match shape {
+            egui::Shape::Vec(items) => items.iter().rev().find_map(|part| find(part, matches)),
+            egui::Shape::PaintChunk(items) => items.iter().rev().find_map(|part| find(&part.shape, matches)),
+            egui::Shape::Rect(r) if matches(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+    h.output().shapes.iter().rev().find_map(|part| find(&part.shape, &matches))
+}
+
+fn painted_fill(h: &Harness<'_, MaterialCraftApp>, matches: impl Fn(egui::Rect) -> bool) -> Option<egui::Color32> {
+    painted_rect(h, |r| matches(r.rect) && r.fill.a() > 0).map(|r| r.fill)
+}
+
+#[test]
+fn template_headings_toggle_with_the_pointer_and_keyboard() {
+    let mut h = harness();
+    open(&mut h, "ui.newGraph");
+
+    h.get_by_role_and_label(Role::Button, "OpenPBR").click();
+    h.run_steps(4);
+
+    assert!(h.query_by_role_and_label(Role::ListItem, "Base – OpenPBR").is_none());
+    h.get_by_role_and_label(Role::Button, "OpenPBR").focus();
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+
+    assert!(h.query_by_role_and_label(Role::ListItem, "Base – OpenPBR").is_some());
+}
+
 #[test]
 fn gallery_geometry_and_form_stay_visible_together() {
     let destination = std::env::var_os("MC_SNAPSHOT_DIR").map(std::path::PathBuf::from);
@@ -159,10 +198,18 @@ fn gallery_geometry_and_form_stay_visible_together() {
     let first = tile("Base – OpenPBR");
     let fourth = tile("Subsurface – OpenPBR");
     let fifth = tile("Fuzz – OpenPBR");
+
     assert!(first.width() > 0.0 && first.bottom() > fourth.top() && first.right() < fourth.left());
     assert!(first.bottom() < fifth.top() && fifth.left() < first.right());
-    assert!(fourth.right() < h.get_by_role_and_label(Role::Label, "Graph name help").rect().left());
+    assert!(fourth.right() < h.get_by_role_and_label(Role::Label, "Graph name").rect().left());
     assert!(h.get_by_role_and_label(Role::Button, "Create").rect().top() > first.bottom());
+    let pane = h.get_by_role_and_label(Role::List, "Project templates").rect();
+    let canvas = painted_fill(&h, |r| r == pane).expect("template canvas");
+    let top = painted_fill(&h, |r| r.bottom() == pane.top() && r.x_range() == pane.x_range()).expect("divider below the toolbar");
+    let side = painted_fill(&h, |r| r.left() == pane.right() && r.top() < pane.top() && r.bottom() >= pane.bottom()).expect("divider beside the form");
+
+    assert_ne!(top, canvas);
+    assert_eq!(top, side);
     if destination.is_some() {
         capture(&mut h, "new-graph");
         h.get_by_role_and_label(Role::Label, "About Subsurface – OpenPBR").hover();
@@ -220,27 +267,29 @@ fn smaller_scaled_gallery_keeps_actions_and_popups_inside_the_window() {
 
     let room = h.ctx.content_rect();
     let form = h.get_by_role_and_label(Role::TextInput, "Graph name");
+
     assert!(form.is_focused());
     let left = form.rect().left();
-    for (role, title) in [(Role::Button, "Create"), (Role::Button, "Cancel"), (Role::Label, "Graph name help"), (Role::Button, "Template view")] {
+    for (role, title) in [(Role::Button, "Create"), (Role::Button, "Cancel"), (Role::Label, "Graph name"), (Role::Button, "Template view")] {
         let action = h.get_by_role_and_label(role, title).rect();
+
         assert!(room.contains_rect(action), "{title} {action:?} outside {room:?}");
     }
     let tile = h.get_by_role_and_label(Role::ListItem, "Base – OpenPBR").rect();
+
     assert!(tile.right() < left && room.contains_rect(tile));
     capture(&mut h, "new-graph-compact");
 
-    h.get_by_role_and_label(Role::Label, "Graph name help").hover();
+    h.get_by_role_and_label(Role::Label, "Graph name").hover();
     h.run_steps(5);
-    capture(&mut h, "new-graph-name-help");
-    assert!(room.contains_rect(h.get_by_role_and_label(Role::Button, "Learn more").rect()));
-    h.get_by_role_and_label(Role::Label, "Graph name help").click();
+
+    assert!(h.get_by_role_and_label(Role::TextInput, "Graph name").is_focused());
+    assert!(h.query_by_label("Graph name help").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
+    h.get_by_role_and_label(Role::Label, "Graph name").click();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Learn more").hover();
-    h.run_steps(3);
-    assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_some());
-    h.hover_at(Pos2::ZERO);
-    h.run_steps(3);
+
+    assert!(h.query_by_label_contains("Leave the name empty").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
 
     // Scroll a row into view at the bottom edge and open its details there
@@ -250,6 +299,7 @@ fn smaller_scaled_gallery_keeps_actions_and_popups_inside_the_window() {
     h.run_steps(6);
     capture(&mut h, "new-graph-template-info");
     let outputs = h.get(By::new().role(Role::Label).label_contains("Outputs ·"));
+
     assert!(room.contains_rect(outputs.rect()));
     h.get_by_role_and_label(Role::Button, "Template view").click();
     h.run_steps(5);
@@ -273,6 +323,7 @@ fn project_and_view_menus_find_a_package_template_and_show_its_dependencies() {
     h.run_steps(3);
     h.get_by_label("Personal projects").click();
     h.run_steps(3);
+
     assert!(h.query(By::new().role(Role::ListItem).label_contains("Base – OpenPBR")).is_none());
     h.get(By::new().role(Role::ListItem).label_contains("Personal relief")).click();
     h.run_steps(3);
@@ -282,39 +333,54 @@ fn project_and_view_menus_find_a_package_template_and_show_its_dependencies() {
         h.get_by_label(view).click();
         h.run_steps(4);
         let selected = h.get(By::new().role(Role::ListItem).label_contains("Personal relief"));
+
         assert_eq!(selected.accesskit_node().is_selected(), Some(true), "{view}");
+        if view == "Compact list" {
+            let pane = h.get_by_role_and_label(Role::List, "Project templates").rect();
+
+            assert!((selected.rect().left() - pane.left()).abs() <= 1.0, "the selected row includes the tree guide");
+        }
     }
     let source = h.state().session.document_id;
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(5);
+
     assert_ne!(source, h.state().session.document_id);
     let copy = h.state().session.graph().unwrap();
+
     assert!(!copy.template.enabled);
     assert_eq!(copy.nodes, h.state().session.package(source).unwrap().graphs[0].nodes);
 }
 
 #[test]
-fn name_help_and_card_info_show_the_documentation_action_and_real_outputs() {
+fn graph_name_is_a_plain_caption_and_card_info_still_shows_real_outputs() {
     let mut h = harness();
     open(&mut h, "ui.newGraph");
-    let help = h.get_by_role_and_label(Role::Label, "Graph name help");
-    assert!(!help.accesskit_node().data().supports_action(Action::Click));
-    help.focus();
-    h.run_steps(3);
-    assert!(h.get_by_role_and_label(Role::Label, "Graph name help").is_focused());
-    assert!(h.query_by_label_contains("Leave the name empty").is_some());
-    assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_some());
+    let caption = h.get_by_role_and_label(Role::Label, "Graph name");
+
+    assert!(!caption.accesskit_node().data().supports_action(Action::Click));
+    assert!(!caption.accesskit_node().data().supports_action(Action::Focus));
+    caption.hover();
+    h.run_steps(5);
+
+    assert!(h.get_by_role_and_label(Role::TextInput, "Graph name").is_focused());
+    assert!(h.query_by_label("Graph name help").is_none());
+    assert!(h.query_by_label_contains("Leave the name empty").is_none());
     h.key_press(Key::Tab);
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(Role::Button, "Learn more").is_focused());
+
+    assert!(!h.get_by_role_and_label(Role::Label, "Graph name").is_focused());
+    assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
 
     h.get_by_role_and_label(Role::Label, "About Base – OpenPBR").focus();
     h.run_steps(2);
+
     assert!(h.get_by_role_and_label(Role::Label, "About Base – OpenPBR").is_focused());
     assert!(h.query_by_role_and_label(Role::Button, "Learn more").is_none());
     assert!(h.query_by_label_contains("Outputs ·").is_some());
     h.key_press(Key::Enter);
     h.run_steps(3);
+
     assert!(
         h.query_all_by_label_contains("Outputs")
             .any(|node| { node.accesskit_node().label().is_some_and(|label| label.contains("base_color") && label.contains("ambient_occlusion")) })
@@ -323,6 +389,7 @@ fn name_help_and_card_info_show_the_documentation_action_and_real_outputs() {
 
     h.key_press(Key::Escape);
     h.run_steps(3);
+
     assert!(h.query_by_label_contains("Outputs ·").is_none());
     assert!(h.state().ui.windows.new_graph);
 }
@@ -357,5 +424,28 @@ fn hovering_info_leaves_the_template_alone_even_on_double_click() {
         h.hover_at(Pos2::ZERO);
         h.run_steps(5);
         assert!(h.query_by_label_contains("Outputs ·").is_none());
+    }
+}
+
+#[test]
+fn new_graph_remembers_the_template_view_after_cancel_and_create() {
+    let mut h = harness();
+    open(&mut h, "ui.newGraph");
+    h.get_by_role_and_label(Role::Button, "Template view").click();
+    h.run_steps(3);
+
+    for (view, action) in [("Compact list", "Cancel"), ("Packages", "Create"), ("Directories", "Cancel"), ("Thumbnails", "Cancel")] {
+        h.get_by_label(view).click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, action).click();
+        h.run_steps(6);
+
+        assert!(!h.state().ui.windows.new_graph);
+
+        open(&mut h, "ui.newGraph");
+        h.get_by_role_and_label(Role::Button, "Template view").click();
+        h.run_steps(3);
+
+        assert_eq!(h.get_by_label(view).accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True), "{view} after {action}");
     }
 }

@@ -1,8 +1,7 @@
 //! Whether input is blocked: the shortcuts, the canvas keys, the floating panels, file drops and
 //! `ui.menu.invoke` all ask [`Modality::capture`]
 //!
-//! Home leaves the app usable behind it, so it does not block; the Shortcuts list is a modal dialog on the window's
-//! dialog host and blocks through it
+//! Home leaves the app usable behind it. Preferences blocks input on every page.
 
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::shell::WindowDialogs;
@@ -105,7 +104,6 @@ fn open_blocker(app: &MaterialCraftApp) -> Option<Blocker> {
 
     (app.expose_parameter_dialog.is_some()
         || crate::view3d::material_name_dialog_open(app)
-        || windows.shortcuts
         || windows.new_graph
         || windows.export
         || windows.preferences

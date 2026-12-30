@@ -31,7 +31,7 @@ fn reselected_marker_reveals_its_own_description_and_undo_restores_the_canvas() 
                 app.function_editor = Some(crate::function::FunctionEditor::standalone(app.session.graph));
             }
             _ => {
-                // A marker on the parent may have exactly the same id as its embedded counterpart.
+                // A marker on the parent may have exactly the same id as its embedded counterpart
                 app.run("graph.pin.add", json!({"description":"Parent"})).unwrap();
                 let owner = NodeId(app.run("graph.node.add", json!({"def":kind})).unwrap()["id"].as_u64().unwrap());
                 if kind == "fx_map" {
@@ -44,18 +44,22 @@ fn reselected_marker_reveals_its_own_description_and_undo_restores_the_canvas() 
         }
         let canvas = crate::annotation::target(&app);
         crate::annotation::activate(&mut app, canvas.clone());
-        let id = app.run("graph.pin.add", json!({"description":"Start","at":[41,23]})).unwrap()["id"].clone();
+
+        // Editing the description with snapping on must not reposition an off-grid pin
+        let id = app.run("graph.pin.add", json!({"description":"Start","at":[41,23],"snapToGrid":false})).unwrap()["id"].clone();
         app.run("graph.annotation.select", json!({})).unwrap();
         let select = json!({"kind":"pin","id":id});
         app.run("graph.annotation.select", select.clone()).unwrap();
         crate::view3d::inspect(&mut app, crate::view3d::Subject::Camera);
         app.ui.dock.close(Panel::Properties);
         app.run("graph.annotation.select", select).unwrap();
+
         assert!(app.ui.dock.is_visible(Panel::Properties), "{kind}");
         assert!(crate::view3d::inspected(&app).is_none(), "{kind}");
         let original = app.session.pkg.clone();
         let mut h = panel(app);
         let field = h.get_by_role_and_label(Role::MultilineTextInput, "Description");
+
         assert_eq!(field.value().as_deref(), Some("Start"), "{kind}");
         field.click();
         h.run();
@@ -69,12 +73,14 @@ fn reselected_marker_reveals_its_own_description_and_undo_restores_the_canvas() 
 
         let session = &h.state().session;
         let items = canvas.items(session).unwrap();
+
         assert_eq!(items.pins[0].name, "Review point", "{kind}");
         assert_eq!(items.pins[0].pos, [41.0, 23.0]);
         if canvas != materialcraft_engine::AnnotationTarget::Graph {
             assert_eq!(session.graph().unwrap().pins[0].name, "Parent");
         }
         h.state_mut().run("edit.undo", json!({})).unwrap();
+
         assert_eq!(h.state().session.pkg, original, "{kind}");
     }
 }

@@ -113,7 +113,7 @@ impl NodeKind<()> for FunctionKind<'_> {
 
     fn paint_body(&self, draw: &Draw<'_>, rect: Rect, cx: &StyleCx<'_>) {
         if self.dot() {
-            crate::graph::paint_dot(draw, rect, &self.face, cx);
+            crate::graph::paint_dot(draw, rect, &self.face, cx, self);
             return;
         }
 
@@ -173,9 +173,16 @@ impl NodeKind<()> for FunctionKind<'_> {
 
     fn port_tone(&self, port: usize, cx: &StyleCx<'_>) -> Option<DataColor> {
         let colors = cx.token_group::<NodeColors>();
+        if self.dot()
+            && let Some(tone) = self.face.dot_tone(port)
+        {
+            return Some(tone);
+        }
+
         let output = port == self.output_port();
         let declared = self.node.instance.as_ref().and_then(|instance| if output { instance.outputs.first() } else { instance.inputs.get(port) });
-        // A variable's stored value names it, so only constants get their type from a literal.
+
+        // A variable's stored value names it, so only constants get their type from a literal
         let kind = if let Some(socket) = declared {
             ValueType::from_code(socket.type_code)
         } else if output && self.node.op.starts_with("const_") {
@@ -186,7 +193,7 @@ impl NodeKind<()> for FunctionKind<'_> {
             None
         };
         let tone = colors.value_port(kind, true);
-        Some(DataColor::new(rgba_color(if self.dot() { self.face.dot_port(&colors, tone) } else { tone })))
+        Some(DataColor::new(rgba_color(tone)))
     }
 
     fn shape(&self) -> NodeShape {

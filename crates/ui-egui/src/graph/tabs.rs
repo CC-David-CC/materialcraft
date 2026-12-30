@@ -174,11 +174,11 @@ pub(crate) fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui, id: usize) {
 /// A detached tab uses the same title and actions as its docked presentation. Maximizing uses a separate
 /// window geometry key so restoring the floating view also restores its previous size and position.
 pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui, body_theme: &ThemeScope) {
-    // Floating windows do not contribute to the shell's size. Opening one during measurement
-    // registers its title and controls twice in the same pass, at different positions.
+    // Measuring floating windows would register controls twice at different positions
     if craft_ui::runtime::measure::active(ui.ctx()) || ui.is_sizing_pass() {
         return;
     }
+
     let detached = view_tabs::floating_ids(app);
     if detached.is_empty() {
         return;
@@ -220,6 +220,7 @@ pub(crate) fn floating(app: &mut MaterialCraftApp, ui: &mut Ui, body_theme: &The
                     } else {
                         child.painter().rect_filled(child.max_rect(), 0.0, panel);
                         contents(app, child);
+                        crate::toolbar::finish(child);
                     }
                 })
                 .is_some()

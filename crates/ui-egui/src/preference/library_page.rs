@@ -1,7 +1,8 @@
 //! Preferences ▸ Library: the library's previews, their cache and its layout
 
+use craft_theme::Variant;
 use craft_ui::buttons::Button;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::patterns::preferences::{GroupSpec, PageSpec, PrefValue, RowKind, RowSpec};
 use egui::Ui;
 
@@ -27,12 +28,13 @@ fn previews_range() -> std::ops::RangeInclusive<i64> {
 }
 
 pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
-    let rebuild = RowSpec::new(REBUILD, tr("Rebuild thumbnails"), RowKind::CustomRows).help(tr("Previews rebuild as they come into view."));
+    let rebuild =
+        RowSpec::new(REBUILD, tr("Cache maintenance"), RowKind::Custom).keywords(tr("Rebuild thumbnails")).help(tr("Previews rebuild as they come into view."));
     #[cfg(not(target_arch = "wasm32"))]
     let cache = vec![
-        rebuild,
         RowSpec::new(DISK, tr("Disk limit (MiB, 0 = off)"), RowKind::int(i64::from(prefs.library_cache.disk_mib), disk_range())),
         RowSpec::new(PREVIEWS, tr("Maximum stored previews"), RowKind::int(i64::from(prefs.library_cache.max_previews), previews_range())),
+        rebuild,
     ];
     #[cfg(target_arch = "wasm32")]
     let cache = {
@@ -72,7 +74,8 @@ pub(super) fn custom_row(model: &mut super::PrefsDraft<'_>, ui: &mut Ui, key: &s
     if key == LIST {
         return super::check(ui, tr("Show the library as a list"), &mut model.draft_mut().prefs.library_list);
     }
-    if key == REBUILD && Button::new(tr("Rebuild thumbnails")).show(ui).clicked() {
+
+    if key == REBUILD && Button::new(tr("Rebuild thumbnails")).variant(Variant::PRIMARY).show(ui).clicked() {
         model.app.run("library.cache.clear", serde_json::json!({}));
     }
     false

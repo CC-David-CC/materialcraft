@@ -9,6 +9,7 @@ use crate::i18n::{self, tr};
 use crate::state::Prefs;
 use crate::theme::{Accent, Brightness};
 
+pub(crate) mod dialog;
 pub(crate) mod graphite;
 pub(crate) mod motion;
 pub(crate) use graphite::{graph_theme, is_graphite, is_graphite_style};
@@ -74,12 +75,19 @@ pub(crate) fn brightness_labels() -> [&'static str; Brightness::ALL.len()] {
     [tr("Dark"), tr("Medium dark"), tr("Light")]
 }
 
+/// Internal panel boundaries match the Library even when the dialog title rule is transparent.
+pub(crate) fn panel_divider(env: &craft_ui::runtime::env::Env) -> egui::Color32 {
+    let line = &env.tokens.color.line;
+    craft_ui::style::rgba_color(if is_graphite(env) { line.border } else { line.divider })
+}
+
 /// Raw egui popups sit beside Craft menus and use their panel, edge and radius.
 pub(crate) fn popup_frame(ui: &egui::Ui) -> egui::Frame {
     use craft_ui::style::rgba_color;
     let env = craft_ui::runtime::env::Env::of(ui);
     let tokens = &env.tokens;
     egui::Frame::popup(ui.style())
+        .inner_margin(tokens.space.pad.regular)
         .fill(rgba_color(tokens.color.surface.panel))
         .stroke(egui::Stroke::new(tokens.stroke.thin, rgba_color(tokens.color.line.border)))
         .corner_radius(tokens.shape.radius.surface)
@@ -210,7 +218,8 @@ pub(crate) fn inspector_themes(ui: &egui::Ui, prefs: &Prefs) -> InspectorThemes 
     let divider = colors.line.divider;
     let background = colors.surface.chrome;
     let band = colors.surface.background;
-    // Keep a stronger theme rule, including high-contrast dividers.
+
+    // Keep a stronger theme rule, including high-contrast dividers
     let darken = craft_theme::relative_luminance(canvas) < craft_theme::relative_luminance(divider)
         && craft_theme::contrast_ratio(canvas, background) > craft_theme::contrast_ratio(divider, background);
     let (id, _, _) = selection(prefs);
@@ -223,6 +232,7 @@ pub(crate) fn inspector_themes(ui: &egui::Ui, prefs: &Prefs) -> InspectorThemes 
         if let Some(themes) = data.get_temp::<InspectorThemes>(key) {
             return Some(themes);
         }
+
         let mut theme = app_theme(&id, mode, prefs.accent)?;
         let pins = &mut theme.pins.get_mut(mode).colors;
         if contrast == craft_theme::Contrast::Standard {
@@ -233,10 +243,13 @@ pub(crate) fn inspector_themes(ui: &egui::Ui, prefs: &Prefs) -> InspectorThemes 
         }
         let body = ThemeScope::new().theme(Arc::new(theme.clone()));
         let (choices, choices_pressed) = if graphite {
-            // In a segmented row the buttons already rest on the raised gray.
+            // In a segmented row the buttons already rest on the raised gray
             let mut choices = theme.clone();
             let pins = choices.pins.get_mut(mode);
-            pins.refs.insert(ColorToken::AccentFillPressed, ColorToken::AccentFillHover);
+
+            // Only an unselected option offers a different choice on hover
+            pins.refs.insert(ColorToken::AccentFillHover, ColorToken::AccentFill);
+            pins.refs.insert(ColorToken::AccentFillPressed, ColorToken::AccentFill);
             pins.colors.extend([
                 (ColorToken::StateHover, colors.state.pressed),
                 (ColorToken::LineControlEdge, craft_theme::Rgba::TRANSPARENT),

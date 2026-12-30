@@ -2,11 +2,12 @@
 
 mod button_navigation;
 pub(crate) mod checkbox;
+pub(crate) mod dialog_tabs;
 pub(crate) mod dropdown;
 pub(crate) mod table;
 
 use button_navigation::ButtonNavigation;
-pub(crate) use button_navigation::{finish, navigation, remember_dock_focus};
+pub(crate) use button_navigation::{collection_cursor, finish, navigation, remember_dock_focus, request_hand};
 use craft_theme::{ControlSize, CustomVariant, Variant, variant::Tone};
 use craft_ui::bars::{Bar, BarKind, StatusMessage};
 use craft_ui::buttons::{ActiveLook, Button, IconButton, ToggleButton};
@@ -14,6 +15,7 @@ use craft_ui::contract::{Bind, BodyCx, Component as _, Looks, Meta, Props as _, 
 use craft_ui::display::{Shade, Spinner, Text};
 use craft_ui::primitives::IconSpec;
 use craft_ui::style::{GlyphRole, StyleCx, SurfaceKind, UiTokens};
+use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
 use crate::MaterialCraftApp;
@@ -113,27 +115,27 @@ fn button_style<C: craft_ui::contract::Component>(cx: &StyleCx<'_>, key: C::Styl
             colors.accent.border = craft_theme::Rgba::TRANSPARENT;
             colors.state.hover = colors.state.pressed;
         }
+
         // Keep the label at its regular weight and size the face independently of the text
-        if cx.variant == Variant::SECONDARY || cx.variant == Variant::PRIMARY || cx.variant == Variant::DANGER {
-            tokens.size.dialog.button_height = tokens.size.button;
+        if cx.variant == Variant::SECONDARY || cx.variant == Variant::PRIMARY || cx.variant == ACCENT_TOGGLE || cx.variant == Variant::DANGER {
             tokens.space.pad.control = tokens.size.button * 0.5;
         }
         colors.state.pressed = colors.state.hover;
     }
-    // Keep the pressed color available during release. The animation driver owns the dwell
-    // for action buttons, while a static face needs the clock gate for fast clicks.
+
+    // Only static buttons need a clock gate for quick clicks
     let held = cx.env::<ButtonHeld>();
     if held.down || (held.animated && matches!(face, Face::Action)) {
-        // Neutral buttons keep the panel's ink. Selected buttons keep the accent's ink.
+        // Neutral buttons keep the panel's ink. Selected buttons keep the accent's ink
         colors.state.pressed = colors.surface.title;
         colors.accent.fill_pressed = held_accent_fill(colors);
         colors.surface.primary_pressed = colors.accent.fill_pressed;
         if cx.variant == Variant::DANGER {
-            // Pair the neutral held face with its own ink instead of the status ink.
+            // Pair the neutral held face with its own ink instead of the status ink
             styled = cx.with_variant(HELD_DANGER);
         }
     } else {
-        // A quick click keeps the hover shade until the button commits.
+        // A quick click keeps the hover shade until the button commits
         colors.accent.fill_pressed = colors.accent.fill_hover;
         colors.surface.primary_pressed = colors.surface.primary_hover;
         if cx.variant == Variant::DANGER {
@@ -163,6 +165,10 @@ fn button_style<C: craft_ui::contract::Component>(cx: &StyleCx<'_>, key: C::Styl
     styled.tokens = &tokens;
     C::style(&styled, key)
 }
+
+// The ghost toggle needs the primary palette to retain its idle accent
+pub(crate) const ACCENT_TOGGLE: Variant =
+    Variant::Custom(CustomVariant::new::<<ToggleButton<'static> as Meta>::StyleKey>("materialcraft.accent-toggle", |tokens| Variant::PRIMARY.resolve(tokens)));
 
 const HELD_DANGER: Variant = Variant::Custom(CustomVariant::new::<<Button<'static> as Meta>::StyleKey>("materialcraft.held-danger", |tokens| {
     let mut look = Variant::DANGER.resolve(tokens);
@@ -229,18 +235,63 @@ fn field<C: craft_ui::contract::Component>(looks: &mut Looks) {
     });
 }
 
+/// The shared dial keeps the same muted hub in every state. Brighten it with the pointer
+/// while leaving the native needle, focus ring and circular drag target intact
+pub(crate) fn angle_dial<'a>(ui: &mut Ui, build: impl Fn() -> AngleDial<'a>) -> Option<craft_ui::contract::EditResponse<f64>> {
+    use crate::appearance::motion::{Trigger, fade};
+    use craft_ui::{layout::RowAlign, layout_components::Row};
+
+    // A stacked dial needs a square cell to match its circular hit area
+    let shown = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| build().show(ui)).inner?;
+    let env = craft_ui::runtime::env::Env::of(ui);
+    let response = &shown.response;
+    if !response.enabled() || env.read_only || craft_ui::runtime::measure::active(ui.ctx()) {
+        return Some(shown);
+    }
+
+    // Only the round face takes a press. The corners of the square also receive wheel events
+    let on_face = response.hovered()
+        && ui.ctx().pointer_hover_pos().and_then(|at| craft_ui::runtime::pointer::press_winner_at(ui.ctx(), at)).is_some_and(|(id, _)| id == response.id);
+    if on_face || response.is_pointer_button_down_on() {
+        request_hand(ui.ctx());
+    }
+    if crate::appearance::is_graphite(&env) {
+        let hover = fade(ui.ctx(), &env, response.id.with("dial-hover"), response.hovered(), Trigger::Hover);
+        if hover > 0.0 {
+            let ink = craft_ui::style::rgba_color(ACTIVE_GLYPH).gamma_multiply(hover);
+            ui.painter().circle_filled(response.rect.center(), env.tokens.size.handle.sm * 0.5, ink);
+        }
+    }
+    Some(shown)
+}
+
 pub(crate) fn looks() -> Looks {
     let mut looks = Looks::new();
     crate::widgets::install_slider_looks(&mut looks);
     crate::properties::install_button_choices(&mut looks);
     checkbox::install(&mut looks);
     dropdown::install(&mut looks);
-    // Keycaps use chip padding above and below the caption. Leave a gap between adjacent shortcut rows.
+    looks.style::<AngleDial<'_>>(|cx, key| {
+        if !crate::appearance::is_graphite_style(cx) {
+            return AngleDial::style(cx, key);
+        }
+
+        // The dial takes its hover and press outlines from the normal text ink
+        let mut tokens = cx.tokens.tokens().as_ref().clone();
+        tokens.color.text.normal = tokens.color.line.focus;
+        let tokens = UiTokens::new(tokens.into(), cx.mode(), cx.contrast(), cx.density());
+        let mut dial = *cx;
+        dial.tokens = &tokens;
+        AngleDial::style(&dial, key)
+    });
+
+    // Keycaps use chip padding above and below the caption. Leave a gap between adjacent shortcut rows
     looks.style::<craft_ui::display::Kbd>(|cx, key| {
         use craft_ui::display::Kbd;
         if !crate::appearance::is_graphite_style(cx) {
             return Kbd::style(cx, key);
         }
+
         let mut tokens = cx.tokens.tokens().as_ref().clone();
         tokens.space.pad.chip *= 0.5;
         let tokens = UiTokens::new(tokens.into(), cx.mode(), cx.contrast(), cx.density());
@@ -253,6 +304,7 @@ pub(crate) fn looks() -> Looks {
         if !crate::appearance::is_graphite_style(cx) {
             return Tile::style(cx, key);
         }
+
         let mut tokens = cx.tokens.tokens().as_ref().clone();
         let hover = crate::appearance::graphite::style_palette(cx).asset_hover;
         let tint = craft_ui::list::HoverTint::new(craft_ui::style::rgba_color(hover).into());
@@ -269,12 +321,14 @@ pub(crate) fn looks() -> Looks {
     field::<craft_ui::text::TextField<'_>>(&mut looks);
     field::<craft_ui::pickers::SelectFace<'_>>(&mut looks);
     field::<craft_ui::pickers::ComboBox<'_>>(&mut looks);
-    // An inactive dock tab delegates its close target to the shared panel tab.
+
+    // An inactive dock tab delegates its close target to the shared panel tab
     looks.style::<craft_ui::tabs::Tab<'_>>(|cx, key| {
         use craft_ui::tabs::{Tab, TabKind};
         if key.kind != TabKind::Panel || !crate::appearance::is_graphite_style(cx) {
             return Tab::style(cx, key);
         }
+
         let mut tokens = cx.tokens.tokens().as_ref().clone();
         tokens.size.icon.md = cx.control_of(ControlSize::Sm).height;
         let tokens = craft_ui::style::UiTokens::new(tokens.into(), cx.mode(), cx.contrast(), cx.density());
@@ -289,14 +343,17 @@ pub(crate) fn looks() -> Looks {
         if !crate::appearance::is_graphite_style(cx) {
             return IconButton::style(cx, key);
         }
+
         if cx.variant == MENU_TOOL || cx.variant == SELECTED_MENU_TOOL {
             return button_style::<IconButton<'_>>(cx, key, Face::Menu);
         }
+
         if cx.variant == Variant::GHOST || cx.variant == DOCK_BUTTON {
             let variant = if cx.variant == DOCK_BUTTON { DOCK_BUTTON } else { TOOL_BUTTON };
             return button_style::<IconButton<'_>>(&cx.with_variant(variant), key, Face::Glyph);
         }
-        // Graph insertion buttons and the Search arrow supply their own faces.
+
+        // Graph insertion buttons and the Search arrow supply their own faces
         if !cx.env::<ButtonNavigation>().0 {
             return IconButton::style(cx, key);
         }
@@ -312,10 +369,12 @@ pub(crate) fn looks() -> Looks {
         if !crate::appearance::is_graphite_style(cx) {
             return ToggleButton::style(cx, key);
         }
+
         if !key.icon_only {
             return button_style::<ToggleButton<'_>>(cx, key, Face::Action);
         }
-        // Style as a square tile to avoid the kit's built-in icon hover fill.
+
+        // Style as a square tile to avoid the kit's built-in icon hover fill
         key.icon_only = false;
         key.active_look = Some(ActiveLook::Solid);
         let variant = CustomVariant::new::<<ToggleButton<'static> as Meta>::StyleKey>("materialcraft.toggle", glyph_look);

@@ -69,16 +69,17 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget,
     let value = |id: &str| visibility.instance_condition(&app.session, target, node, id, crate::cook::preview_ready(app));
     let exposed: Vec<&ExposedParameter> = entries().filter(|entry| materialcraft_engine::core::visibility::visible(&entry.visible_if, value)).collect();
 
-    if active && super::section::action_button(ui, tr("Open graph"), IconId::new("mc-edit-graph")) {
+    if active && super::action_button(ui, tr("Open graph")).icon(IconId::new("mc-edit-graph")).show(ui).clicked() {
         app.run("graph.select", json!({"ids":[node.id.0]}));
         crate::menus::invoke(app, ui.ctx(), "graph.node.edit");
         return;
     }
+
     if !active {
         let _ = Text::new(subgraph.display_name().to_owned()).role(TypeRole::BodyStrong).show(ui);
         if !super::is_pinned(app)
             && node.instance.as_ref().is_none_or(|instance| instance.package.is_empty())
-            && super::section::action_button(ui, tr("Inspect source graph"), IconId::new("mc-edit-graph"))
+            && super::action_button(ui, tr("Inspect source graph")).icon(IconId::new("mc-edit-graph")).show(ui).clicked()
         {
             super::inspect_graph(app, GraphTarget { document: target.document, graph: source_index });
             return;
@@ -119,15 +120,14 @@ fn instance_param(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget, 
     let descriptor = target.package(&app.session).ok().and_then(|package| ParameterDescriptor::for_node(package, node, id));
     let stored = node.params.get(id);
     let driven = node.functions.contains_key(id) || node.bindings.contains_key(id);
-    let wire = target.get(&app.session).ok().and_then(|graph| graph.input_of(node.id, id));
-    let wired = wire.is_some();
+    let wired = target.get(&app.session).is_ok_and(|graph| graph.input_of(node.id, id).is_some());
     let supplied = if wired { GraphVisibility::wired_value(&app.session, target, node, id, crate::cook::preview_ready(app)).cloned() } else { None };
     let inherited = descriptor.as_ref().map_or(&entry.default, |descriptor| &descriptor.default);
     let current = stored.or(supplied.as_ref()).unwrap_or(inherited).clone();
-    if let Some(wire) = wire {
+    if wired {
         let status = if driven || stored.is_some() { tr("Wire overridden") } else { tr("Connected") };
         let value = supplied.as_ref().map(crate::graph::value_text::value_text).unwrap_or_else(|| tr("No current preview").to_owned());
-        let _ = Text::new(format!("{status} · #{} / {} · {value}", wire.from.0, wire.from_port)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        let _ = Text::new(format!("{status} · {value}")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         if stored.is_none() && !driven {
             let _ = Text::new(tr("Editing this value overrides the connection.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }

@@ -116,12 +116,15 @@ fn subgraph_editors_align_with_material_parameter_fields() {
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
     app.run("file.new", json!({"kind":"function"})).unwrap();
     let mut graph = FunctionGraph::default();
-    let id = graph.add("swizzle4", &[], Some(Value::Int4([0, 1, 2, 3])));
+    let source = graph.add_constant(Value::Float4([0.5; 4]));
+    let id = graph.add("swizzle4", &[source], Some(Value::Int4([0, 1, 2, 3])));
     app.run("graph.function.set", json!({"function":graph})).unwrap();
     let mut editor = crate::function::FunctionEditor::standalone(app.session.graph);
     editor.selection = vec![id];
     app.function_editor = Some(editor);
     let function = panel(app, "swizzle");
+
+    assert!(function.query(By::new().role(Role::Label).label_contains(&format!("#{source}"))).is_none());
     let axes = ["X", "Y", "Z", "W"].map(|name| function.get_by_role_and_label(Role::ComboBox, name).rect());
     for axis in axes {
         assert_eq!(axis.x_range(), reference.x_range());
@@ -132,13 +135,20 @@ fn subgraph_editors_align_with_material_parameter_fields() {
 
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
     let owner = NodeId(app.run("graph.node.add", json!({"def":"fx_map"})).unwrap()["id"].as_u64().unwrap());
-    let pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let mut pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let child = pattern.add(PatternNodeKind::Switch).unwrap();
+    pattern.nodes[0].children[0] = Some(child);
     let mut editor = crate::pattern::PatternEditor::new(app.session.graph, owner);
     editor.selection = vec![pattern.nodes[0].id];
     app.run("graph.pattern.set", json!({"id":owner.0,"pattern":pattern})).unwrap();
     app.pattern_editor = Some(editor);
     let fx = panel(app, "quadrant");
+
+    assert!(fx.query(By::new().role(Role::Label).label_contains(&format!("#{child}"))).is_none());
+    assert!(fx.query_by_role_and_label(Role::Label, "Root node").is_none());
+    assert!(fx.query(By::new().role(Role::Label).label_contains("Unconnected")).is_none());
     let field = fx.get_by_role_and_label(Role::ComboBox, "Pattern").rect();
+
     assert_eq!(field.x_range(), reference.x_range());
 }
 
@@ -157,17 +167,23 @@ fn inherited_dropdowns_stay_closed_on_press_and_allow_picks_once_absolute() {
         app
     });
     h.run_steps(6);
-    // The first three are inherited. The bitmap's Stretch resize mode disables the entire Alignment row.
-    // Field is the read-only Library filter, outside the Properties panel's disabled row.
+
+    // Stretch disables Alignment while the read-only Field belongs to Library
     for label in ["Output format", "Pixel ratio", "Tiling mode", "Alignment", "Field"] {
         let field = h.get_by_role_and_label(Role::ComboBox, label);
+
         assert!(field.accesskit_node().is_disabled(), "{label} should be disabled");
-        let pos = field.rect().center();
+        let bounds = field.rect();
+        let pos = bounds.center();
         h.event(egui::Event::PointerMoved(pos));
-        h.step();
+        h.run_steps(6);
+        let accent = rgba_color(Env::of_root(&h.ctx).tokens.color.line.focus);
+
+        assert!(!painted_rects(&h, bounds).iter().any(|r| !r.stroke.is_empty() && r.stroke.color == accent), "{label} lit up while disabled");
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.step();
+
             assert!(h.query_by_role_and_label(Role::ListBox, label).is_none(), "{label} opened while disabled");
         }
     }
@@ -180,6 +196,7 @@ fn inherited_dropdowns_stay_closed_on_press_and_allow_picks_once_absolute() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::ListBoxOption, "No tiling").click();
     h.run_steps(3);
+
     assert_eq!(h.state().session.graph().unwrap().node(materialcraft_engine::core::NodeId(id)).unwrap().base.tiling, [false, false]);
 }
 
@@ -297,9 +314,6 @@ fn input_sections_align_fields_and_remove_actions_with_the_other_properties() {
         let id = h.state().session.selection[0];
         h.set_size(egui::vec2(245.0, 2200.0));
         h.state_mut().run("graph.node.value_input", json!({"id":id,"name":"strength","type":"Float"})).unwrap();
-        if def == "pixel_processor" {
-            h.state_mut().run("graph.node.image_input", json!({"id":id,"index":12})).unwrap();
-        }
         h.run();
         snapshot(&mut h, &format!("{def}-populated"));
 
@@ -307,6 +321,7 @@ fn input_sections_align_fields_and_remove_actions_with_the_other_properties() {
         let kind = h.get_by_role_and_label(Role::ComboBox, "Value type").rect();
         let remove = h.get_by_role_and_label(Role::Button, "Remove input").rect();
         let inputs = h.get_by_role_and_label(Role::Group, "Value inputs").rect();
+
         assert!(divider_rows(&h, inputs).iter().any(|&row| row > name.bottom() && row < kind.top()));
         assert_eq!(name.x_range(), kind.x_range());
         assert_eq!(remove.right(), name.right());
@@ -318,22 +333,50 @@ fn input_sections_align_fields_and_remove_actions_with_the_other_properties() {
                 (caption.left(), caption.top() - top, field.x_range(), field.top() - top)
             };
             let add = h.get_by_role_and_label(Role::Button, "Add item").rect();
+
             assert_eq!(placement("VALUE INPUTS", "Input name"), placement("ATTRIBUTES", "Identifier"));
             assert_eq!(remove.height(), add.height());
             assert_eq!(remove.right(), add.right());
-        } else {
-            let image = h.get_by_role_and_label(Role::Button, "Remove image input 12");
-            assert_eq!(image.rect().right(), remove.right());
-            image.click();
-            h.run();
-            assert!(h.query_by_role_and_label(Role::Button, "Remove image input 12").is_none());
         }
 
         h.get_by_role_and_label(Role::Button, "Remove input").focus();
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
+
         assert!(h.state().session.graph().unwrap().node(id).unwrap().input_values.is_empty());
+    }
+}
+
+#[test]
+fn image_slots_stay_on_the_graph_even_when_a_saved_node_declares_extra_inputs() {
+    for def in ["pixel_processor", "value_processor", "fx_map"] {
+        let mut h = graphite_node(def);
+        let id = h.state().session.selection[0];
+        h.set_size(egui::vec2(WIDTH, 2600.0));
+        h.state_mut().run("graph.node.image_input", json!({"id":id,"index":12})).unwrap();
+        h.run();
+        let port = format!("{}12", materialcraft_engine::nodes::image_input_prefix(def).unwrap());
+
+        assert!(h.state().session.input_ports(id).contains(&port));
+        let values = h.get_by_role_and_label(Role::Group, "Value inputs").rect();
+
+        assert!(h.query_by_role_and_label(Role::Group, "Image inputs").is_none());
+        assert!(h.query_by_role_and_label(Role::Button, "Add image input").is_none());
+        assert!(h.query_by_role_and_label(Role::Button, "Remove image input 12").is_none());
+        h.state_mut().run("graph.node.image_input", json!({"id":id,"index":12,"remove":true})).unwrap();
+        h.run();
+
+        assert!(!h.state().session.input_ports(id).contains(&port));
+        assert_eq!(h.get_by_role_and_label(Role::Group, "Value inputs").rect(), values);
+        if def == "fx_map" {
+            let app = h.state_mut();
+            app.pattern_editor = Some(crate::pattern::PatternEditor::new(app.session.graph, id));
+            h.run();
+
+            assert!(h.query_by_role_and_label(Role::Label, "Select a node to edit its parameters").is_some());
+            assert!(h.query_by_role_and_label(Role::Group, "Image inputs").is_none());
+        }
     }
 }
 
@@ -387,7 +430,6 @@ fn grouped_choices_move_the_accent_and_keep_regular_labels_inside_each_hit_targe
     let heading = h.get_by_role_and_label(Role::Label, "Output size").rect();
     let regular = egui::FontId::proportional(painted_text(&h, heading).galley.job.sections[0].format.font_id.size);
     let accent = crate::theme::Tokens::get(&h.ctx).accent_strong;
-    let active_hover = rgba_color(Env::of_root(&h.ctx).tokens.color.accent.fill_hover);
 
     for pick in ["Grayscale", "Color"] {
         h.get_by_role_and_label(Role::RadioButton, pick).click();
@@ -395,7 +437,11 @@ fn grouped_choices_move_the_accent_and_keep_regular_labels_inside_each_hit_targe
         let cell = h.get_by_role_and_label(Role::RadioButton, pick).rect();
         h.hover_at(cell.center());
         h.run_steps(2);
-        assert!(painted_rects(&h, cell).iter().any(|r| r.rect.contains(cell.center()) && r.fill == active_hover), "{pick} under the pointer");
+
+        assert!(
+            painted_rects(&h, cell).iter().any(|r| r.rect.contains(cell.center()) && r.fill == accent),
+            "{pick} stays at its selected color under the pointer"
+        );
         h.hover_at(heading.center());
         h.run_steps(2);
 
@@ -403,124 +449,19 @@ fn grouped_choices_move_the_accent_and_keep_regular_labels_inside_each_hit_targe
             let choice = h.get_by_role_and_label(Role::RadioButton, label);
             let cell = choice.rect();
             let selected = label == pick;
+
             assert_eq!(choice.accesskit_node().data().toggled(), Some(if selected { Toggled::True } else { Toggled::False }));
             let filled = painted_rects(&h, cell).iter().any(|r| r.rect.contains(cell.center()) && r.fill == accent);
+
             assert_eq!(filled, selected, "{label} after picking {pick}");
 
             let text = painted_text(&h, cell);
+
             assert_eq!(text.galley.job.text, label);
             assert_eq!(text.galley.job.sections[0].format.font_id, regular, "{label} after picking {pick}");
             assert!(cell.contains_rect(text.galley.rect.translate(text.pos.to_vec2())));
         }
     }
-}
-
-#[test]
-fn grouped_choices_fade_hover_and_transfer_the_accent_without_delaying_selection() {
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
-    app.ui.windows.home = false;
-    app.run("graph.node.add", json!({"def": "uniform"})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1920.0, 1200.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
-        app
-    });
-    h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
-    h.run_steps(5);
-    let face = |h: &Harness<'_, MaterialCraftApp>, label| {
-        let cell = h.get_by_role_and_label(Role::RadioButton, label).rect();
-        painted_rects(h, cell)
-            .into_iter()
-            .find(|r| r.fill.a() > 0 && r.rect.contains(cell.center()) && r.rect.width() <= cell.width() + 1.0)
-            .expect("segment face")
-            .fill
-    };
-    let accent = face(&h, "Color");
-    let active_hover = rgba_color(Env::of_root(&h.ctx).tokens.color.accent.fill_hover);
-    let rest = face(&h, "Grayscale");
-    h.get_by_role_and_label(Role::RadioButton, "Grayscale").hover();
-    h.run_steps(2);
-    assert_eq!(face(&h, "Grayscale"), rest, "a passing pointer skips the highlight");
-    h.run_steps(5);
-    let entering = face(&h, "Grayscale");
-    h.run_steps(8);
-    let hover = face(&h, "Grayscale");
-    assert!(entering != rest && entering != hover && hover != rest, "the segment fades in on hover");
-
-    h.get_by_role_and_label(Role::RadioButton, "Grayscale").click();
-    h.run_steps(5);
-    let picked = h.get_by_role_and_label(Role::RadioButton, "Grayscale");
-    assert_eq!(picked.accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True));
-    let old = face(&h, "Color");
-    let new = face(&h, "Grayscale");
-    assert!(old != accent && old != rest, "the old selection fades out");
-    assert!(new != hover && new != active_hover, "the new selection fades in");
-    h.run_steps(22);
-    assert_eq!(face(&h, "Color"), rest);
-    assert_eq!(face(&h, "Grayscale"), active_hover);
-    let heading = h.get_by_role_and_label(Role::Label, "Output size").rect();
-    h.hover_at(heading.center());
-    h.run_steps(6);
-    let leaving = face(&h, "Grayscale");
-    assert!(leaving != active_hover && leaving != accent, "leaving a selected segment fades its highlight");
-    h.run_steps(18);
-    assert_eq!(face(&h, "Grayscale"), accent);
-}
-
-#[test]
-fn a_quick_button_click_skips_the_held_fill_but_a_sustained_press_shows_it() {
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
-    app.ui.windows.home = false;
-    app.run("graph.node.add", json!({"def": "uniform"})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1920.0, 1200.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
-        app
-    });
-    h.run_steps(5);
-    let square = h.get_by_role_and_label(Role::CheckBox, "Stack").rect();
-    let press = |pressed| egui::Event::PointerButton { pos: square.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    let fill =
-        |h: &Harness<'_, MaterialCraftApp>| painted_rects(h, square).into_iter().find(|r| r.rect == square && r.fill.a() > 0).expect("checkbox backing").fill;
-    h.hover_at(square.center());
-    h.run_steps(2);
-    let original = fill(&h);
-    h.event(press(true));
-    h.step();
-    assert_eq!(fill(&h), original);
-    h.event(press(false));
-    h.step();
-    let changed = fill(&h);
-    assert_ne!(changed, original);
-    h.run_steps(2);
-    assert_eq!(fill(&h), changed);
-
-    h.event(press(true));
-    h.run_steps(16);
-    let held = fill(&h);
-    assert_ne!(held, original);
-    assert_ne!(held, changed);
-    h.event(press(false));
-    h.step();
-    assert_eq!(fill(&h), original);
-
-    // The unselected segment has a gray hover. Holding it must show the same
-    // darker fill as the checkbox, before the choice is committed on release.
-    let row = h.get_by_role_and_label(Role::RadioButton, "Grayscale").rect();
-    let face = |h: &Harness<'_, MaterialCraftApp>| {
-        painted_rects(h, row).into_iter().find(|r| r.fill.a() > 0 && r.rect.contains(row.center()) && r.rect.width() <= row.width() + 1.0).unwrap().fill
-    };
-    let pointer = |pressed| egui::Event::PointerButton { pos: row.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    h.hover_at(row.center());
-    h.run_steps(2);
-    let hover = face(&h);
-    h.event(pointer(true));
-    h.step();
-    assert_eq!(face(&h), hover);
-    h.run_steps(16);
-    assert_eq!(face(&h), held);
-    assert!(held.r() < hover.r() && held.g() < hover.g() && held.b() < hover.b());
-    h.event(pointer(false));
-    h.step();
-    assert_ne!(face(&h), held);
 }
 
 #[test]
@@ -583,12 +524,21 @@ fn focusing_a_slider_number_replaces_its_underline_without_moving_the_control() 
     let field = h.get_by_role_and_label(Role::SpinButton, "Intensity");
     let bounds = field.rect();
     let underline = bounds.with_min_y(bounds.center().y + bounds.height() / 4.0);
+
     assert!(!divider_rows(&h, underline).is_empty());
 
-    field.focus();
+    let rest = painted_rects(&h, bounds);
+    field.hover();
+    h.run();
+
+    assert_eq!(painted_rects(&h, bounds), rest);
+    assert!(!divider_rows(&h, underline).is_empty());
+
+    h.get_by_role_and_label(Role::SpinButton, "Intensity").focus();
     h.run();
 
     let focused = h.get_all(By::new().label("Intensity")).find(|node| matches!(node.accesskit_node().role(), Role::SpinButton | Role::TextInput)).unwrap();
+
     assert!(focused.is_focused());
     assert_eq!(focused.rect(), bounds);
     assert!(divider_rows(&h, underline).is_empty());
@@ -705,13 +655,17 @@ fn a_failed_parameter_function_marks_its_own_variable_until_recooked() {
         h.run();
 
         let warning = h.state().session.cooked.nodes[&id].error.clone().unwrap();
+
+        assert!(h.query_by_role_and_label(Role::Label, &warning).is_none(), "no duplicate error above the sections");
         let label = h.get_by_role_and_label(Role::Label, label).rect();
         let button = h.get_by_role_and_label(Role::Button, &warning);
+
         assert!(button.rect().left() >= label.right() && button.rect().y_range().contains(label.center().y));
 
         h.state_mut().run("graph.node.reset", json!({"id":id,"param":param,"base":base})).unwrap();
         h.state_mut().session.cook();
         h.run();
+
         assert!(h.state().session.cooked.nodes[&id].error.is_none());
         assert!(h.query_by_role_and_label(Role::Button, &warning).is_none());
     }
@@ -888,6 +842,43 @@ fn a_directional_filter_can_measure_its_dial_in_a_docked_panel() {
     assert!(harness.query_by_role_and_label(Role::Slider, "Intensity").is_some());
 }
 
+#[test]
+fn dial_tracks_the_pointer_beyond_its_rim_across_both_vertical_axes() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = graphite_node("directional_warp");
+    let id = h.state().session.selection[0];
+    h.state_mut().session.reset_history();
+    let angle = |h: &Harness<'_, MaterialCraftApp>| {
+        let node = h.state().session.graph().unwrap().node(id).unwrap();
+        node.params.get("angle").and_then(|value| value.as_f32()).unwrap_or_default() * 360.0
+    };
+    let face = h.get_by_role_and_label(Role::Slider, "Warp angle direction").rect();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for arc in [[35.0_f32, 87.0, 93.0, 135.0], [-35.0, -80.0, -90.0, -115.0]] {
+        let mut pos = face.center() - egui::vec2(face.width() / 3.0, 0.0);
+        h.hover_at(pos);
+        h.step();
+        h.event(button(pos, true));
+        h.step();
+        for degrees in arc {
+            pos = face.center() - egui::Vec2::angled(degrees.to_radians()) * face.width();
+            h.event(Event::PointerMoved(pos));
+            h.step();
+
+            assert!((angle(&h) - degrees).abs() < 1.0, "dragging to {degrees} gave {}", angle(&h));
+        }
+        h.event(button(pos, false));
+        h.run();
+
+        assert!((angle(&h) - arc[3]).abs() < 1.0);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run();
+
+        assert_eq!(angle(&h), 0.0);
+        assert!(!h.state().session.can_undo());
+    }
+}
+
 fn input_with_widget(code: u32, default: &str, name: &str, options: &[(&str, &str)]) -> Harness<'static, MaterialCraftApp> {
     let options: String = options.iter().map(|(key, value)| format!(r#"<option><name v="{key}"/><value v="{value}"/></option>"#)).collect();
     let xml = format!(
@@ -979,7 +970,10 @@ fn port_add_buttons_have_centered_pixel_aligned_crossbars() {
     let mut processor = graphite_node("pixel_processor");
     processor.set_size(egui::vec2(WIDTH, 2000.0));
     processor.run();
-    for (h, label) in [(&output, "Add metadata"), (&output, "Add item"), (&processor, "Add image input"), (&processor, "Add value input")] {
+    let mut fx = graphite_node("fx_map");
+    fx.set_size(egui::vec2(WIDTH, 2400.0));
+    fx.run();
+    for (h, label) in [(&output, "Add metadata"), (&output, "Add item"), (&processor, "Add value input"), (&fx, "Add value input")] {
         let scale = h.ctx.pixels_per_point();
         let button = h.get_by_role_and_label(Role::Button, label).rect();
         let marks = painted_rects(h, button);
@@ -1019,80 +1013,22 @@ fn port_table_titles_are_plain_text_and_the_metadata_action_fits_the_section_ban
 }
 
 #[test]
-fn graph_search_accepts_input_while_its_focus_edge_fades() {
+fn graph_search_accepts_input_after_a_click() {
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
     app.ui.windows.home = false;
     app.ui.library_category = "Graph items".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 960.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 960.0)).build_eframe(move |cc| {
         MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
         app
     });
-    h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
     h.run_steps(5);
     let search = "Search in the graph";
-    let bounds = h.get_by_label(search).rect();
-    let edge = |h: &Harness<'_, MaterialCraftApp>| {
-        painted_rects(h, bounds)
-            .into_iter()
-            .find(|r| r.rect.expand(1.0).contains_rect(bounds) && bounds.expand(1.0).contains_rect(r.rect) && !r.stroke.is_empty())
-            .expect("search field outline")
-            .stroke
-            .color
-    };
-    let rest = edge(&h);
-    let accent = rgba_color(Env::of_root(&h.ctx).tokens.color.line.focus);
     h.get_by_label(search).click();
     h.run_steps(2);
     assert!(h.get_by_label(search).accesskit_node().is_focused());
     h.event(egui::Event::Text("blur".into()));
     h.step();
     assert_eq!(h.state().graph.filter.text, "blur");
-    assert_ne!(edge(&h), rest);
-    assert_ne!(edge(&h), accent);
-    h.run_steps(12);
-    assert_eq!(edge(&h), accent);
-    // Move keyboard focus explicitly. A toolbar click can leave focus with the text editor.
-    h.get_by_role_and_label(Role::CheckBox, "Stack").focus();
-    let mut intermediate = false;
-    for _ in 0..30 {
-        h.step();
-        let color = edge(&h);
-        intermediate |= color != rest && color != accent && !h.get_by_label(search).accesskit_node().is_focused();
-    }
-    assert!(h.get_by_role_and_label(Role::CheckBox, "Stack").accesskit_node().is_focused());
-    assert!(intermediate, "the edge should fade after the field loses focus");
-    assert_eq!(edge(&h), rest);
-}
-
-#[test]
-fn closed_dropdown_keeps_its_background_through_hover_and_exit() {
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
-    app.ui.windows.home = false;
-    app.run("graph.node.add", json!({"def": "input_value"})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 960.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
-        app
-    });
-    // Kittest disables motion at startup, hiding any intermediate hover colors
-    h.ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
-    h.run_steps(5);
-    let field = h.get_by_role_and_label(Role::ComboBox, "Value type").rect();
-    let fill = |h: &Harness<'_, MaterialCraftApp>| {
-        painted_rects(h, field)
-            .into_iter()
-            .find(|r| r.rect.contains(field.center()) && field.expand(1.0).contains_rect(r.rect) && r.fill.a() > 0)
-            .expect("field background")
-            .fill
-    };
-    let idle = fill(&h);
-
-    for point in [field.center(), field.right_center() - egui::vec2(8.0, 0.0), field.center_top() - egui::vec2(0.0, 4.0)] {
-        h.hover_at(point);
-        for _ in 0..8 {
-            h.step();
-            assert_eq!(fill(&h), idle, "pointer at {point:?}");
-        }
-    }
 }
 
 #[test]

@@ -189,7 +189,7 @@ pub(crate) async fn cook_node<'a>(
         gpu: None,
     };
 
-    if let Some(error) = prepared.base_error.as_ref().or(base_error.as_ref()) {
+    if let Some(error) = prepared.base_error.as_ref().map(|(_, message)| message).or(base_error.as_ref()) {
         return fail(error.clone(), 0);
     }
 
@@ -852,8 +852,7 @@ pub(crate) async fn cook_node<'a>(
             _ => false,
         };
         if store_inputs {
-            // A single parameter-controlled size requires normalized inputs at working precision
-            // Images stamped by a pattern keep their sampling precision
+            // Normalize sized inputs at working precision but preserve pattern sampling precision
             for ((image, format), port) in inputs.iter_mut().zip(&mut input_formats).zip(catalog_ports) {
                 if (node.def != "fx_map" || port.id == "background")
                     && matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
@@ -1085,6 +1084,7 @@ pub(crate) async fn cook_node<'a>(
         Ok(outputs) => fail(format!("`{}` made {} images for {} outputs", node.def, outputs.len(), output_ports.len()), key),
         Err(error) => fail(error, key),
     };
+
     reuse.record(&result);
     result
 }

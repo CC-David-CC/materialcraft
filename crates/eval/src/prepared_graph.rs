@@ -1,5 +1,5 @@
 use crate::{Port, ports::cook_ports};
-use materialcraft_core::{Connection, Graph, GraphIndex, NodeId, Package};
+use materialcraft_core::{BaseParameter, Connection, Graph, GraphIndex, NodeId, Package};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Port definitions resolved once for a cook, alongside borrowed graph lookups
@@ -7,7 +7,7 @@ pub(crate) struct PreparedGraph<'a> {
     pub index: GraphIndex<'a>,
     pub order: Vec<NodeId>,
     pub parent_base: crate::resolved_base_parameters::ResolvedBaseParameters,
-    pub base_error: Option<String>,
+    pub base_error: Option<(BaseParameter, String)>,
     pub probed_switches: bool,
     // An inactive picture can still supply the primary input's drawing properties
     pub inactive: BTreeMap<NodeId, (&'a Connection, crate::ResolvedBaseParameters)>,
@@ -70,8 +70,12 @@ impl<'a> PreparedGraph<'a> {
         }
 
         let mut parent_base = crate::resolved_base_parameters::ResolvedBaseParameters::graph(graph, options);
-        let base_error =
-            parent_base.evaluate_graph_size(graph, options, variables).and_then(|()| parent_base.evaluate_graph_seed(graph, options, variables)).err();
+        let base_error = parent_base
+            .evaluate_graph_size(graph, options, variables)
+            .map_err(|error| (BaseParameter::OutputSize, error))
+            .and_then(|()| parent_base.evaluate_graph_seed(graph, options, variables).map_err(|error| (BaseParameter::RandomSeed, error)))
+            .err();
+
         Self { index, order, ports, instance_primaries, parent_base, base_error, probed_switches: false, inactive: BTreeMap::new() }
     }
 

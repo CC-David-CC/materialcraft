@@ -5,11 +5,11 @@ use super::TrackpadCapture;
 use super::shortcut_edit::ShortcutEdit as Edit;
 use super::shortcut_response::ShortcutResponse as Response;
 use super::shortcut_slots::ShortcutSlots as Slots;
-use craft_behavior::ColumnWidth;
+use super::shortcut_tab::ShortcutTab;
+use super::shortcuts_page::{empty_row, grid};
 use craft_keymap::{Key, Platform};
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
-use craft_ui::display::{Elide, Shade, Text};
-use craft_ui::layout_components::Grid;
+use craft_ui::display::{Elide, Text};
 use craft_ui::style::TypeRole;
 use egui::Ui;
 
@@ -20,7 +20,6 @@ use crate::i18n::tr;
 pub(super) type Capture = (String, usize);
 
 pub(super) fn rows(ui: &mut Ui, state: &mut State, platform: Platform) -> bool {
-    const COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(3.6), ColumnWidth::fill(2.0), ColumnWidth::fill(1.1)];
     if let Some(edit) = TrackpadCapture::take(ui.ctx(), state) {
         state.recorded = Some(edit);
     }
@@ -42,10 +41,14 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State, platform: Platform) -> bool {
             {
                 continue;
             }
+
             if first {
                 first = false;
+                if found {
+                    crate::appearance::dialog::separator(ui);
+                }
                 found = true;
-                Grid::new(&COLUMNS).fill_width().id_salt(group).show(ui, |ui, _| {
+                grid(ShortcutTab::Mouse).id_salt(group).show(ui, |ui, _| {
                     for title in [tr(group).to_uppercase(), tr("SHORTCUT").into()] {
                         let _ = Text::new(title).role(TypeRole::BodyStrong).show(ui);
                     }
@@ -55,7 +58,7 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State, platform: Platform) -> bool {
             let slots = Slots { label: name, keys: &keys, customized: prefs.gestures.contains_key(&action), waiting, recorded: state.recorded, mouse: true };
             let mut response = Response::default();
             for slot in 0..slots.count() {
-                Grid::new(&COLUMNS).fill_width().id_salt((action, slot)).show(ui, |ui, _| {
+                grid(ShortcutTab::Mouse).id_salt((action, slot)).show(ui, |ui, _| {
                     let _ = Text::new(if slot == 0 { name } else { "" }).elide(Elide::End).tooltip(name).show(ui);
                     slots.draw(ui, slot, &mut response);
                 });
@@ -72,6 +75,7 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State, platform: Platform) -> bool {
                         state.recorded = None;
                         continue;
                     }
+
                     Edit::Key(_) | Edit::Clear => action.assign(prefs, platform, slot, None),
                     Edit::Pointer(input) => action.assign(prefs, platform, slot, Some(input)),
                     Edit::TooMany => {
@@ -86,7 +90,7 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State, platform: Platform) -> bool {
         }
     }
     if !found {
-        let _ = Text::new(tr("No matching shortcuts")).shade(Shade::Muted).show(ui);
+        empty_row(ui);
     }
     TrackpadCapture::listen(ui.ctx(), state);
     changed
@@ -97,7 +101,7 @@ mod tests {
     use super::*;
     use crate::MaterialCraftApp;
     use crate::gesture::{Button, Pointer};
-    use crate::preferences::{Draft, shortcut_tab::ShortcutTab};
+    use crate::preferences::Draft;
     use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, RawInput, TouchPhase, ViewportId, ViewportInfo, pos2, vec2};
 
     #[test]

@@ -89,8 +89,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
 
     let ppp = ui.ctx().pixels_per_point();
 
-    // Canvas fits an unplaced view to this pass's actual viewport before handling input
-    // A manual view keeps its zoom and centre across viewport changes
+    // Fit unplaced views before input while preserving manual zoom and centre
     let area = if camera.fit { Rect::ZERO } else { Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)) };
     let given = camera.view(area).aspect(f64::from(physical_stretch(app, size)));
 
@@ -105,7 +104,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
 
     // Allow panning beyond the image even when fitted
     navigation.overscroll = true;
-    let sampling = settings.information;
+    let sampling = settings.information && !app.view2d.sampler_paused;
     let mut sampler = SamplerTool { size, tiled: settings.tiled, picked: None, hover: None };
     app.view2d.hand.options = navigation;
     #[cfg(not(target_arch = "wasm32"))]
@@ -124,8 +123,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
             hosted = Some(ToolHost::new().run(ui, &pass, tool));
         }
 
-        // RasterDisplay clamps tiled pictures to 31 copies per axis
-        // Repeat one textured quad over the checkerboard instead
+        // A repeating quad avoids RasterDisplay's limit of 31 copies per axis
         let wrapped = host_source.is_none() && settings.tiled;
         let display = match &host_source {
             Some(source) => RasterDisplay::new(tr("Image"), source),
@@ -192,7 +190,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
 
 /// The view with no image: the dark surround and the hint, and nothing kept of the last image
 fn empty(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    let text = tr("Click a node to show it here");
+    let text = tr("Double-click a node to show it here");
     let given = CanvasView::new(ui.available_rect_before_wrap(), Point::ZERO, 1.0);
     Canvas::new(tr("2D view")).pasteboard(pasteboard(ui)).view(Bind::given(given)).show(ui, |ui, body| {
         let paint = AppPaint::new(|painter, view: CanvasView| {

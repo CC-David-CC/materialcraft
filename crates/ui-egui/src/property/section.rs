@@ -1,5 +1,6 @@
 use super::caption;
 use crate::appearance::InspectorThemes;
+use crate::appearance::motion::{Trigger, blend, fade};
 use crate::toolbar::dropdown::{Picker as _, block_disabled_press};
 use craft_behavior::value::EditEvents;
 use craft_ui::contract::{Gap, Pad, PadEdges, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing};
@@ -10,7 +11,7 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::sections::{HeaderStrength, Section};
-use craft_ui::style::SurfaceKind;
+use craft_ui::style::{SurfaceKind, rgba_color};
 use craft_ui::text::{NumberLook, NumberOutput, NumberValue};
 use egui::Ui;
 
@@ -24,16 +25,26 @@ struct InspectorStyle {
 }
 
 pub(super) fn themed(ui: &mut Ui, themes: InspectorThemes, mut body: impl FnMut(&mut Ui)) {
-    let style = InspectorStyle { tokens: Env::of(ui).tokens.key(), themes: Some(themes.clone()) };
+    with_choice_style(ui, &themes, |ui| {
+        Stack::new().fill().theme(themes.body.clone()).show(ui, |ui, _| body(ui));
+    });
+}
+
+/// Dialogs with segmented fields use the same pressed, selected and disabled faces as Properties.
+pub(crate) fn with_choice_style<R>(ui: &mut Ui, themes: &InspectorThemes, body: impl FnOnce(&mut Ui) -> R) -> R {
+    use craft_ui::buttons::{ActiveLook, TextToggleLook};
+    let env = Env::of(ui);
+    let style = InspectorStyle { tokens: env.tokens.key(), themes: Some(themes.clone()) };
     craft_ui::runtime::env::with_values(
         ui,
         |values| {
             values.set(style);
+            if crate::appearance::is_graphite(&env) {
+                values.set(TextToggleLook::new(ActiveLook::Solid).filled());
+            }
         },
-        |ui| {
-            Stack::new().fill().theme(themes.body).show(ui, |ui, _| body(ui));
-        },
-    );
+        body,
+    )
 }
 
 pub(super) fn themes(ui: &Ui) -> Option<InspectorThemes> {
@@ -41,10 +52,9 @@ pub(super) fn themes(ui: &Ui) -> Option<InspectorThemes> {
 }
 
 /// A primary action in a Properties section.
-pub(super) fn action_button(ui: &mut Ui, label: impl Into<Label>, icon: impl Into<IconSpec<'static>>) -> bool {
-    let button = craft_ui::buttons::Button::new(label).icon(icon);
-    let button = if crate::appearance::is_graphite(&Env::of(ui)) { button.variant(craft_theme::Variant::PRIMARY) } else { button };
-    button.show(ui).clicked()
+pub(crate) fn action_button(ui: &Ui, label: impl Into<Label>) -> craft_ui::buttons::Button<'static> {
+    let button = craft_ui::buttons::Button::new(label);
+    if crate::appearance::is_graphite(&Env::of(ui)) { button.variant(craft_theme::Variant::PRIMARY) } else { button }
 }
 
 /// Right-align an action below its editor, mirroring the bottom inset above it.
@@ -55,7 +65,12 @@ fn end_action(ui: &mut Ui, label: impl Into<Label>, icon: impl Into<IconSpec<'st
     }
     let label = label.into();
     let icon = icon.into();
-    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| action_button(ui, label.clone(), icon.clone())).inner.unwrap_or_default()
+    Row::new()
+        .fill_width()
+        .align(RowAlign::End)
+        .show(ui, |ui, _| action_button(ui, label.clone()).icon(icon.clone()).show(ui).clicked())
+        .inner
+        .unwrap_or_default()
 }
 
 pub(crate) fn add_action(ui: &mut Ui, label: impl Into<Label>) -> bool {
@@ -240,27 +255,37 @@ pub(crate) fn section_closed(ui: &mut Ui, id: &str, title: &str, body: impl FnMu
 }
 
 fn shown(ui: &mut Ui, id: &str, title: &str, open: bool, mut body: impl FnMut(&mut Ui)) {
-    frame(ui, title, |ui| {
+    frame(ui, id, title, |ui| {
         let _ = band(id, title, open).show(ui, |ui, _| contents(ui, id, &mut body));
     });
 }
 
 // Keep the translated group name in the accessibility tree. Only the disclosure uses display capitals.
-fn frame(ui: &mut Ui, title: &str, mut show: impl FnMut(&mut Ui)) {
+fn frame(ui: &mut Ui, id: impl egui::AsIdSalt, title: &str, mut show: impl FnMut(&mut Ui)) {
     caption::break_group(ui);
     let env = Env::of(ui);
-    // Top-level sections touch. A nested heading needs room above it after a field editor.
+
+    // Top-level sections touch. A nested heading needs room above it after a field editor
     let gap = ui.cursor().top() - ui.min_rect().bottom();
     if ui.min_rect().height() > 0.0 {
         let inset = if caption::in_section(ui) { env.tokens.space.pad.control } else { 0.0 };
         ui.add_space(inset - gap.max(0.0));
     }
 
-    // Inset the disclosure and title controls while the fill spans the full dock width.
+    // Inset the disclosure and title controls while the fill spans the full dock width
     let room = ui.available_rect_before_wrap();
     let height = env.tokens.size.panel_header.max(env.tokens.size.bar.options);
     let band = room.with_max_y(room.top() + height);
-    ui.painter().rect_filled(band, 0.0, craft_ui::style::rgba_color(env.tokens.color.surface.background));
+    let colors = &env.tokens.color;
+    let mut fill = rgba_color(colors.surface.background);
+    if crate::appearance::is_graphite(&env) && env.enabled {
+        // Brighten the full band without taking clicks from the disclosure or its trailing controls
+        let hovered = ui.rect_contains_pointer(band);
+        let hover = fade(ui.ctx(), &env, ui.make_persistent_id(("section-hover", id)), hovered, Trigger::Hover);
+        let brighter = if env.view().mode() == craft_theme::Mode::Light { colors.surface.panel } else { colors.state.pressed };
+        fill = blend(fill, rgba_color(brighter), hover);
+    }
+    ui.painter().rect_filled(band, 0.0, fill);
     let header = themes(ui).map(|themes| themes.header).unwrap_or_default();
     Stack::new().label(title.to_owned()).fill_width().theme(header).pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         ui.set_min_height(height);
@@ -305,7 +330,7 @@ fn band<'a>(id: &str, title: &str, open: bool) -> Section<'a> {
 
 /// Graph ports keep their own disclosure state and the authored case of each identifier.
 pub(super) fn port(ui: &mut Ui, title: &str, id: impl egui::AsIdSalt + Copy, mut body: impl FnMut(&mut Ui)) {
-    frame(ui, title, |ui| {
+    frame(ui, id, title, |ui| {
         let _ = Section::new(title.to_owned())
             .id_salt(id)
             .quiet_header()
@@ -317,7 +342,7 @@ pub(super) fn port(ui: &mut Ui, title: &str, id: impl egui::AsIdSalt + Copy, mut
 
 /// Use the same section header and saved state for sections with trailing actions.
 pub(crate) fn with_controls(ui: &mut Ui, id: &str, title: &str, mut controls: impl FnMut(&mut Ui), mut body: impl FnMut(&mut Ui)) {
-    frame(ui, title, |ui| {
+    frame(ui, id, title, |ui| {
         let _ = band(id, title, true).controls(|ui, _| controls(ui)).show(ui, |ui, _| contents(ui, id, &mut body));
     });
 }
@@ -326,13 +351,12 @@ pub(super) fn with_add(ui: &mut Ui, id: &str, title: &str, action: &str, mut bod
     use craft_ui::contract::Bind;
     use craft_ui::runtime::memory::{saved_value, set_saved_value};
 
-    // A header action is available even when the section is folded. Reveal the
-    // new entry in that case, and keep the user's disclosure choice otherwise.
+    // Reveal new items added from a folded header without changing other sections
     let key = SaveKey::named(format!("materialcraft.properties.{id}"));
     let before = saved_value::<Option<bool>>(ui.ctx(), &key).unwrap_or(true);
     let mut open = before;
     let mut add = false;
-    frame(ui, title, |ui| {
+    frame(ui, id, title, |ui| {
         let _ = band(id, title, true)
             .open(Bind::bound(&mut open))
             .controls(|ui, _| {

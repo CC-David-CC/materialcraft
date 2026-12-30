@@ -22,7 +22,6 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, node: &Node) {
 }
 
 pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget, node: &Node) {
-    crate::image_input_editor::show(app, ui, target, node);
     // Match graph.node.value_input's capacity, including when the list is collapsed
     const MAX_VALUE_INPUTS: usize = 64;
     let mut picked = None;
@@ -67,11 +66,13 @@ pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarg
                             if target != GraphTarget::active(&app.session) || !crate::cook::preview_ready(app) {
                                 return None;
                             }
+
                             let result = app.session.cooked.nodes.get(&wire.from)?;
                             let port = app.session.output_ports(wire.from).iter().position(|id| *id == wire.from_port)?;
                             if result.error.is_some() {
                                 return None;
                             }
+
                             result.outputs.get(port)?.as_value().map(crate::graph::value_text::value_text)
                         };
                         Text::new(resolved().unwrap_or_else(|| tr("Current value unavailable").to_owned())).show(ui);

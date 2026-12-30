@@ -1108,20 +1108,33 @@ mod tests {
         assert!(app.ui.windows.export);
     }
 
-    /// The Shortcuts list blocks while it is open and stops blocking as soon as `ui.set` closes it, as production's
-    /// `windows.shortcuts` did.
     #[test]
-    fn closing_the_shortcuts_list_frees_the_menus() {
+    fn shortcuts_open_only_in_preferences_and_closing_it_frees_the_menus() {
         let mut app = app();
         let ctx = egui::Context::default();
-        let open = handle(&mut app, &ctx, "ui.menu.invoke", &json!({"id": "ui.help.shortcuts"}));
+        let list = handle(&mut app, &ctx, "ui.menu.list", &json!({}));
+
+        assert!(list["result"].as_array().unwrap().iter().all(|item| item["id"] != "ui.help.shortcuts"));
+        let removed = handle(&mut app, &ctx, "ui.menu.invoke", &json!({"id": "ui.help.shortcuts"}));
+
+        assert_eq!(removed["ok"], json!(false), "{removed}");
+
+        let page = handle(&mut app, &ctx, "ui.set", &json!({"preferencesPage": "shortcuts"}));
+
+        assert_eq!(page["ok"], json!(true), "{page}");
+        let open = handle(&mut app, &ctx, "ui.menu.invoke", &json!({"id": "ui.preferences"}));
+
         assert_eq!(open["ok"], json!(true), "{open}");
+        assert_eq!(app.ui.preferences_page, "shortcuts");
+        assert!(app.ui.windows.preferences);
         let reply = handle(&mut app, &ctx, "ui.menu.invoke", &json!({"id": "ui.export"}));
         assert_refused_behind(&reply, crate::shell::modality::Blocker::Dialog, &app, &ctx);
 
-        let close = handle(&mut app, &ctx, "ui.set", &json!({"windows": {"shortcuts": false}}));
+        let close = handle(&mut app, &ctx, "ui.set", &json!({"windows": {"preferences": false}}));
+
         assert_eq!(close["ok"], json!(true), "{close}");
         let reply = handle(&mut app, &ctx, "ui.menu.invoke", &json!({"id": "ui.export"}));
+
         assert_eq!(reply["ok"], json!(true), "{reply}");
     }
 

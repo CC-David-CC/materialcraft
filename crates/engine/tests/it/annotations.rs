@@ -98,6 +98,24 @@ fn invalid_frame_colors_leave_the_graph_unchanged() {
     }
 }
 
+#[test]
+fn annotation_positions_snap_only_when_requested() {
+    let mut session = new_session();
+    execute(&mut session, "graph.grid.size", &json!({"size": 20})).unwrap();
+    for (add, edit) in [("graph.pin.add", "graph.pin.edit"), ("graph.comment.add", "graph.comment.edit")] {
+        let id = execute(&mut session, add, &json!({"at": [12, -27], "snapToGrid": true})).unwrap()["id"].clone();
+        let position = |session: &materialcraft_engine::Session| {
+            let graph = session.graph().unwrap();
+            if add == "graph.pin.add" { graph.pins[0].pos } else { graph.comments[0].pos }
+        };
+        assert_eq!(position(&session), [20.0, -20.0], "{add}");
+        execute(&mut session, edit, &json!({"id": id, "at": [17, -12]})).unwrap();
+        assert_eq!(position(&session), [17.0, -12.0], "no implicit grid in {edit}");
+        execute(&mut session, edit, &json!({"id": id, "at": [33, -15], "snapToGrid": true})).unwrap();
+        assert_eq!(position(&session), [40.0, -20.0], "{edit}");
+    }
+}
+
 /// Pins share annotation selection, properties, deletion and undo.
 #[test]
 fn navigation_pins_select_edit_delete_and_save() {
@@ -216,18 +234,23 @@ fn library_graph_items_work_in_material_function_and_embedded_canvases() {
             }
         };
         let mut parameters = target.parameters();
-        parameters["at"] = json!([64, 128]);
         for entry in ["item:comment", "item:frame", "item:pin", "node:dot"] {
+            let snap = matches!(entry, "item:comment" | "item:pin");
+            parameters["at"] = if snap { json!([57, 135]) } else { json!([64, 128]) };
+            parameters["snapToGrid"] = json!(snap);
             parameters["entry"] = json!(entry);
             let before = session.pkg.clone();
             execute(&mut session, "library.add", &parameters).unwrap();
             let after = session.pkg.clone();
             session.undo().unwrap();
+
             assert_eq!(session.pkg, before, "{kind}: {entry} undo");
             session.redo().unwrap();
+
             assert_eq!(session.pkg, after, "{kind}: {entry} redo");
         }
         let items = target.items(&session).unwrap();
+
         assert_eq!((items.comments.len(), items.frames.len(), items.pins.len()), (1, 1, 1), "{kind}");
         let mut pin_parameters = target.parameters();
         pin_parameters["id"] = json!(items.pins[0].id);
@@ -255,12 +278,14 @@ fn library_graph_items_work_in_material_function_and_embedded_canvases() {
         assert_eq!((saved.comments.len(), saved.frames.len(), saved.pins.len()), (1, 1, 1), "{kind}");
         assert_eq!(saved.pins[0].name, "Checkpoint & <finish>", "{kind}");
         assert_eq!(saved.pins[0].pos, [64.0, 128.0], "{kind}");
+        assert_eq!(saved.comments[0].pos, [64.0, 128.0], "{kind}");
         if target != AnnotationTarget::Graph {
             assert!(graph.frames.is_empty() && graph.comments.is_empty() && graph.pins.is_empty(), "{kind}: parent must stay untouched");
         }
         execute(&mut session, "edit.delete", &json!({})).unwrap();
         assert!(target.items(&session).unwrap().pins.is_empty(), "{kind}");
         session.undo().unwrap();
+
         assert_eq!(target.items(&session).unwrap().pins[0].name, "Checkpoint & <finish>");
     }
 }

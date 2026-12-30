@@ -1,7 +1,7 @@
 //! The body of a function parameter in the Properties panel: a button to the function graph editor and the function
 //! as JSON for copy and paste.
 
-use crate::{MaterialCraftApp, i18n::tr};
+use crate::{MaterialCraftApp, appearance::dialog, i18n::tr};
 use craft_behavior::IconId;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Gap, PopupKind, Props as _, RowAlign, Show as _, ShowContainer as _};
@@ -54,40 +54,46 @@ pub(super) fn editor(
     });
     Text::new(format!("{} {}", function.nodes.len(), tr("function nodes"))).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     let Some(button) = anchor else { return };
-    let _ = Popover::new(title, Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| {
-        let shown = app.function_json.get(&key).cloned().unwrap_or_else(|| serde_json::to_string_pretty(function).unwrap_or_default());
-        let mut text = shown.clone();
-        TextField::new(tr("Function JSON"), Bind::bound(&mut text)).lines(8).mono().show(ui);
-        if text != shown {
-            app.function_json.insert(key.clone(), text.clone());
-        }
-        let (mut apply, mut revert) = (false, false);
-        Row::new().fill_width().gap(Gap::Item).align(RowAlign::End).show(ui, |ui, _| {
-            revert = Button::new(tr("Revert")).show(ui).clicked();
-            apply = Button::new(tr("Apply")).variant(Variant::PRIMARY).show(ui).clicked();
-        });
-        if apply {
-            match serde_json::from_str::<FunctionGraph>(&text) {
-                Ok(graph) => {
-                    let applied = if let Some(base) = driver {
-                        app.run(
-                            "graph.node.function",
-                            json!({"document":target.document,"graph":target.graph,"id":node,"param":param,"base":base,"function":graph}),
-                        )
-                    } else {
-                        let value = Value::Function(Box::new(graph));
-                        app.run("graph.node.param", json!({"document":target.document,"graph":target.graph,"id": node.0, "param": param, "value": value}))
-                    };
-                    if applied.is_some() {
-                        app.function_json.remove(&key);
-                    }
-                }
-                Err(error) => app.toast(format!("{}: {error}", tr("Bad function")), true),
+    let popup = Popover::new(tr("Edit Function As Text"), Bind::bound(&mut open)).opened_by(&button);
+    let _ = dialog::popover(ui, popup).show(ui, |ui, _| {
+        dialog::sections().show(ui, |ui, _| {
+            let shown = app.function_json.get(&key).cloned().unwrap_or_else(|| serde_json::to_string_pretty(function).unwrap_or_default());
+            let mut text = shown.clone();
+
+            // Scroll longer functions inside the editor so both actions stay visible
+            const EDITOR_LINES: usize = 8;
+            TextField::new(tr("Function JSON"), Bind::bound(&mut text)).lines(EDITOR_LINES).max_lines(EDITOR_LINES).mono().show(ui);
+            if text != shown {
+                app.function_json.insert(key.clone(), text.clone());
             }
-        }
-        if revert {
-            app.function_json.remove(&key);
-        }
+            let (mut apply, mut revert) = (false, false);
+            Row::new().fill_width().gap(Gap::Section).align(RowAlign::End).show(ui, |ui, _| {
+                revert = Button::new(tr("Revert")).show(ui).clicked();
+                apply = Button::new(tr("Apply")).variant(Variant::PRIMARY).show(ui).clicked();
+            });
+            if apply {
+                match serde_json::from_str::<FunctionGraph>(&text) {
+                    Ok(graph) => {
+                        let applied = if let Some(base) = driver {
+                            app.run(
+                                "graph.node.function",
+                                json!({"document":target.document,"graph":target.graph,"id":node,"param":param,"base":base,"function":graph}),
+                            )
+                        } else {
+                            let value = Value::Function(Box::new(graph));
+                            app.run("graph.node.param", json!({"document":target.document,"graph":target.graph,"id": node.0, "param": param, "value": value}))
+                        };
+                        if applied.is_some() {
+                            app.function_json.remove(&key);
+                        }
+                    }
+                    Err(error) => app.toast(format!("{}: {error}", tr("Bad function")), true),
+                }
+            }
+            if revert {
+                app.function_json.remove(&key);
+            }
+        });
     });
     ui.data_mut(|d| d.insert_temp(editor, open));
 }

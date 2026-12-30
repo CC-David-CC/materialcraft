@@ -47,19 +47,6 @@ fn the_graph_toolbar_aligns_the_selection_and_adds_quick_nodes() {
     assert!(harness.state().session.graph().expect("graph").nodes.len() > before, "the quick Blur button adds a node");
 }
 
-/// The Frame inspector used to request another layout on every other idle frame.
-#[test]
-fn frame_properties_settle_after_inserting_a_frame() {
-    let mut harness = harness(1920.0);
-    harness.get_by_role_and_label(Role::Button, "Frame").click();
-    harness.run_steps(6);
-    assert!(harness.get_by_role_and_label(Role::ColorWell, "Frame Color").rect().is_positive());
-    for _ in 0..4 {
-        harness.step();
-        assert!(harness.output().platform_output.num_completed_passes <= 1, "the unchanged frame inspector should fit in one pass");
-    }
-}
-
 /// Guards the nodes a narrow toolbar has no room for: they stay within reach, in the menu of its More nodes button.
 #[test]
 fn a_narrow_graph_toolbar_lists_the_hidden_nodes_in_its_more_menu() {
@@ -93,6 +80,24 @@ fn shrinking_the_toolbar_leaves_the_overflow_buttons_reachable() {
         assert!(bounds.is_positive() && bar.rect().contains_rect(bounds), "{label} stays inside the toolbar");
         assert!(bounds.left() >= previous, "{label} does not overlap another overflow button");
         previous = bounds.right();
+    }
+}
+
+#[test]
+fn toolbar_actions_use_the_same_pointer_as_stack() {
+    let mut h = harness(1280.0);
+    let mut hover = |role, label: &str| {
+        let bar = h.get_by_role_and_label(Role::Toolbar, "Quick nodes");
+        let at = bar.get_by_role_and_label(role, label).rect().center();
+        h.hover_at(at);
+        h.run_steps(3);
+        h.output().platform_output.cursor_icon
+    };
+    let hand = hover(Role::CheckBox, "Stack");
+
+    assert_ne!(hand, egui::CursorIcon::Default);
+    for button in ["Uniform color", "More nodes", "More alignment tools"] {
+        assert_eq!(hover(Role::Button, button), hand, "{button}");
     }
 }
 

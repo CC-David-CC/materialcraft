@@ -7,20 +7,27 @@ use egui::{Shape, Stroke, Ui, Vec2};
 
 /// Craft uses the text colour as the sole selection cue for a note. Move that cue to an underline
 /// and choose the ink against the canvas, including a theme's override of the graph ground.
-pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: &[Note<'_>], selected: Option<AnnotationKey>) {
+pub(crate) fn style_text(
+    ui: &Ui,
+    origin: Vec2,
+    frames: &[Backdrop<'_>],
+    notes: &[Note<'_>],
+    selected: Option<AnnotationKey>,
+    press: Option<egui::Pos2>,
+) -> Option<u64> {
     if notes.is_empty() && frames.is_empty() {
-        return;
+        return None;
     }
+
     let env = Env::of(ui);
     let cx = StyleCx::of_env(ui.ctx(), &env);
     let ink = cx.ink_on(crate::graph::canvas::ground(ui)).egui();
     let line = Stroke::new(cx.tokens.stroke.thin, rgba_color(cx.tokens.color.accent.indicator));
     let mut pending: Vec<_> = notes.iter().filter(|note| !note.text.trim().is_empty()).collect();
-    let mut titles: Vec<_> = frames.iter().filter_map(|frame| frame.title.map(|title| (title, frame.rect.translate(origin)))).collect();
+    let mut titles: Vec<_> = frames.iter().filter_map(|frame| frame.title.map(|title| (frame.id, title, frame.rect.translate(origin)))).collect();
     let mut headings = Vec::new();
 
-    // Notes are document runs over the cards. Walk back from the top, consuming each note once
-    // so an identical label underneath it keeps its own ink. Coordinates are local to the graph layer.
+    // Consume notes in reverse paint order so identical labels underneath keep their ink
     let layers: Vec<_> = ui.ctx().memory(|memory| memory.areas().child_layers(ui.layer_id()).collect());
     ui.ctx().graphics_mut(|graphics| {
         for layer in layers {
@@ -29,6 +36,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
                 if pending.is_empty() && titles.is_empty() {
                     return;
                 }
+
                 list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
                     let Shape::Text(text) = &mut clipped.shape else { return };
                     if let Some(found) = pending.iter().rposition(|note| {
@@ -42,7 +50,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
                         if selected == Some(AnnotationKey::Note(note.id)) {
                             text.underline = line;
                         }
-                    } else if let Some(found) = titles.iter().rposition(|&(title, rect)| {
+                    } else if let Some(found) = titles.iter().rposition(|&(_, title, rect)| {
                         let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
                         let edge = if env.direction.is_rtl() { bounds.right() - rect.right() } else { bounds.left() - rect.left() };
 
@@ -54,17 +62,20 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
                             && height > 0.0
                             && height <= cx.tokens.typography.heading.size * 2.0
                     }) {
-                        let (_, rect) = titles.swap_remove(found);
-                        headings.push((layer, egui::layers::ShapeIdx(index), rect, text.galley.job.clone()));
+                        let (id, _, rect) = titles.swap_remove(found);
+                        headings.push((id, layer, egui::layers::ShapeIdx(index), rect, text.galley.job.clone()));
                     }
                 });
             }
         }
     });
 
-    // Lay out at display scale for sharp glyphs. Keep the frame's one-line ellipsis and paragraph direction.
-    for (layer, index, rect, job) in headings {
-        let scale = ui.ctx().layer_transform_to_global(layer).unwrap_or_default().scaling;
+    // Lay out at display scale for sharp glyphs. Keep the frame's one-line ellipsis and paragraph direction
+    let pointer = ui.input(|input| if input.pointer.primary_pressed() { press } else { input.pointer.interact_pos() });
+    let mut pointed = None;
+    for (id, layer, index, rect, job) in headings {
+        let transform = ui.ctx().layer_transform_to_global(layer).unwrap_or_default();
+        let scale = transform.scaling;
         let mut job = (*job).clone();
         for section in &mut job.sections {
             section.format.font_id = super::label_font(scale);
@@ -78,6 +89,12 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
 
         let inset = if env.direction.is_rtl() { (rect.width() * scale - galley.size().x).max(0.0) } else { 0.0 };
         let at = rect.min * scale + egui::vec2(inset, -galley.size().y);
+
+        // A title is above the backdrop's hit box. Use the displayed, ellipsized line, in paint order
+        let bounds = egui::Rect::from_min_size(at + transform.translation, galley.size());
+        if pointed.is_none() && pointer.is_some_and(|at| bounds.contains(at)) {
+            pointed = Some(id);
+        }
         ui.ctx().graphics_mut(|graphics| {
             if let Some(list) = graphics.get_mut(layer) {
                 list.mutate_shape(index, |clipped| {
@@ -91,6 +108,7 @@ pub(crate) fn style_text(ui: &Ui, origin: Vec2, frames: &[Backdrop<'_>], notes: 
             }
         });
     }
+    pointed
 }
 
 #[cfg(test)]

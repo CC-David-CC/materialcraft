@@ -71,6 +71,17 @@ pub fn tr(text: &str) -> &str {
     I18N.t(lang(), text)
 }
 
+/// Use an existing sentence-case translation until the catalog has the new window title.
+pub(crate) fn dialog_title(title: &'static str, sentence: &'static str) -> &'static str {
+    let translated = tr(title);
+    if translated != title || lang() == Lang::EN {
+        return translated;
+    }
+
+    let existing = tr(sentence);
+    if existing == sentence { title } else { existing }
+}
+
 /// `template` translated, with each `{name}` replaced by its value in `args`. Values are isolated in right-to-left
 /// text, so a Latin name in an Arabic sentence stays where the translator put it.
 pub fn trf(template: &str, args: &[(&str, &dyn Display)]) -> String {

@@ -6,7 +6,7 @@ use super::{NodeBadge, NodePalette, NodeType};
 use super::{quick_group::QuickGroup, quick_group_target::QuickGroupTarget};
 use super::{quick_node_tile::QuickNodeTile, quick_strip_plan::QuickStripPlan};
 use crate::toolbar::option_button;
-use crate::{MaterialCraftApp, i18n::tr};
+use crate::{MaterialCraftApp, appearance::dialog, i18n::tr};
 use craft_behavior::IconId;
 use craft_i18n::Direction;
 use craft_theme::{ControlSize, CustomVariant, Variant};
@@ -360,7 +360,8 @@ fn folded_parent_size(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
 
     let mut open = app.graph.parent_size_open;
-    let _ = Popover::new(tr("Parent size"), Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| parent_size(app, ui));
+    let popup = Popover::new(tr("Parent Size"), Bind::bound(&mut open)).opened_by(&button);
+    let _ = dialog::popover(ui, popup).show(ui, |ui, _| parent_size(app, ui));
     app.graph.parent_size_open = open;
 }
 
@@ -373,7 +374,8 @@ fn folded_alignment_tools(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
 
     let mut open = app.graph.alignment_open;
-    let _ = Popover::new(tr("Node alignment tools"), Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| alignment_panel(app, ui));
+    let popup = Popover::new(tr("Node Alignment Tools"), Bind::bound(&mut open)).opened_by(&button);
+    let _ = dialog::popover(ui, popup).show(ui, |ui, _| alignment_panel(app, ui));
     app.graph.alignment_open = open;
 }
 

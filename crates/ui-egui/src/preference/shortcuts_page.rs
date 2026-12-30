@@ -1,29 +1,29 @@
 //! Preferences ▸ Shortcuts. App and node bindings stay in the draft until Apply.
 
-use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use super::shortcut_edit::ShortcutEdit as Edit;
 use super::shortcut_response::ShortcutResponse as Response;
 use super::shortcut_slots::ShortcutSlots as Slots;
 use super::shortcut_tab::ShortcutTab;
-use craft_behavior::{ColumnWidth, IconId, SelectionChange, keyed};
-use craft_keymap::{AssignError, Binding, Chord, CommandRef, Key, Overrides, Platform, Policy, Trigger};
-use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, CollectionEvent, Lazy, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
-use craft_ui::display::{Divider, Elide, Icon, Picture, Shade, Text};
+use craft_behavior::{ColumnWidth, IconId};
+use craft_keymap::{AssignError, Binding, Chord, CommandDef, CommandRef, Key, Overrides, Platform, Policy, Trigger};
+use craft_ui::contract::{Bind, Gap, Lazy, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::{Elide, Icon, Picture, Shade, Text};
 use craft_ui::layout_components::{Grid, Row};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::preferences::{PageSpec, RowKind, RowSpec};
 use craft_ui::primitives::{IconSpec, Priority, ThumbPaint, ThumbRequest, Thumbnails};
 use craft_ui::runtime::env::Env;
 use craft_ui::style::{StyleCx, TypeRole};
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
 use craft_ui::text::TextField;
 use egui::Ui;
 use materialcraft_engine::node_library::LibraryItem;
 
 use super::preferences_page::{SHORTCUTS, SHORTCUTS_TITLE};
 use crate::MaterialCraftApp;
+use crate::appearance::dialog;
 use crate::commands::{EXPLORER_SCOPE, GRAPH_SCOPE, VIEW2D_SCOPE, VIEW3D_SCOPE};
 use crate::gesture::{Gesture, Pointer};
 use crate::graph::editor_target::EditorTarget;
@@ -35,8 +35,6 @@ use crate::thumbs::{LibrarySource, LibraryThumb};
 const NODES: &str = "shortcuts.nodes";
 /// The side of a row's node picture, in points
 const ICON_SIDE: f32 = 22.0;
-/// The clear-all button's icon.
-const CLEAR_GLYPH: &str = "rotate_ccw";
 
 // Some font stacks lack Mac key symbols. Keep the keymap's names and press count in that case
 fn shortcut_label(ctx: &egui::Context, platform: Platform, trigger: &Trigger) -> String {
@@ -60,14 +58,12 @@ fn assigned(overrides: &Overrides, key: &str, defaults: &[Binding], label: impl 
     }
 }
 
-pub(super) fn page(tab: ShortcutTab) -> PageSpec<'static> {
+pub(super) fn page() -> PageSpec<'static> {
     PageSpec::new(
         SHORTCUTS,
         tr(SHORTCUTS_TITLE),
         vec![RowSpec::new(NODES, tr("Shortcuts"), RowKind::CustomRows).keywords("shortcut keys commands node creation search")],
     )
-    // The node tab has a graph-specific clear button. Reference contains no settings
-    .resettable(matches!(tab, ShortcutTab::Application | ShortcutTab::Mouse))
 }
 
 /// Remove the shortcuts for this graph type while keeping the other two sets.
@@ -101,33 +97,13 @@ pub(super) fn reset(state: &mut super::preferences_state::State, platform: Platf
     }
 }
 
-fn select_tab<T: Copy + Eq + std::hash::Hash + std::fmt::Debug + Send + Sync + 'static>(
-    ui: &mut Ui,
-    name: &'static str,
-    tabs: &[T],
-    label: fn(T) -> &'static str,
-    current: &mut T,
-) -> bool {
-    let source = keyed(tabs, |tab: &T| *tab).with_text(|tab| Cow::Borrowed(tr(label(*tab))));
-    let out = TabStrip::new(tr(name)).kind(TabKind::Text).shown(*current).natural_height(true).show_items(ui, &source, &mut |tab, _| Tab::new(tr(label(*tab))));
-    for event in out.response.events {
-        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-            && let Some(&chosen) = keys.last()
-            && chosen != *current
-        {
-            *current = chosen;
-            return true;
-        }
-    }
-    false
-}
-
-fn tabs(ui: &mut Ui, state: &mut super::preferences_state::State) {
-    let mut switched = select_tab(ui, "Shortcut categories", &ShortcutTab::ALL, ShortcutTab::label, &mut state.shortcut_tab);
-    if state.shortcut_tab == ShortcutTab::Nodes {
-        switched |= select_tab(ui, "Graph type", &EditorTarget::ALL, EditorTarget::graph_name, &mut state.shortcut_graph);
-    }
-    if switched {
+fn tabs(ui: &mut Ui, state: &mut super::preferences_state::State, edges: &mut [Option<f32>; 2]) {
+    let before = (state.shortcut_tab, state.shortcut_graph);
+    let categories = crate::toolbar::dialog_tabs::show(ui, "Shortcut categories", &ShortcutTab::ALL, ShortcutTab::label, &mut state.shortcut_tab);
+    let graphs = (state.shortcut_tab == ShortcutTab::Nodes)
+        .then(|| crate::toolbar::dialog_tabs::show(ui, "Graph type", &EditorTarget::ALL, EditorTarget::graph_name, &mut state.shortcut_graph));
+    *edges = [Some(categories), graphs].map(|tab| tab.filter(|rect| ui.clip_rect().y_range().contains(rect.bottom())).map(|rect| rect.bottom()));
+    if before != (state.shortcut_tab, state.shortcut_graph) {
         state.capturing = None;
         state.shortcut_search.clear();
         state.shortcut_key_search.clear();
@@ -135,20 +111,65 @@ fn tabs(ui: &mut Ui, state: &mut super::preferences_state::State) {
     }
 }
 
-/// Keep the shortcut fields aligned even when a row has a thumbnail or a reset button.
-const EDIT_COLUMNS: [ColumnWidth; 4] = [ColumnWidth::fill(2.7), ColumnWidth::fill(1.35), ColumnWidth::fill(1.55), ColumnWidth::fill(1.1)];
-const REFERENCE_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(2.2), ColumnWidth::fill(1.0), ColumnWidth::fill(2.2)];
+/// Keep the controls against the trailing edge. Edit, add/remove and reset have
+/// their own columns even when only one button is shown on a particular row.
+pub(super) fn grid(tab: ShortcutTab) -> Grid {
+    const BUTTON: ColumnWidth = ColumnWidth::Controls(1.0);
+    const EDIT: [ColumnWidth; 6] = [ColumnWidth::fill(2.7), ColumnWidth::fill(1.35), ColumnWidth::fill(1.55), BUTTON, BUTTON, BUTTON];
+    const MOUSE: [ColumnWidth; 5] = [ColumnWidth::fill(3.6), ColumnWidth::fill(2.0), BUTTON, BUTTON, BUTTON];
+    const REFERENCE: [ColumnWidth; 3] = [ColumnWidth::fill(2.2), ColumnWidth::fill(1.0), ColumnWidth::fill(2.2)];
+    let columns: &'static [_] = match tab {
+        ShortcutTab::Application | ShortcutTab::Nodes => &EDIT,
+        ShortcutTab::Mouse => &MOUSE,
+        ShortcutTab::Reference => &REFERENCE,
+    };
+    Grid::new(columns).fill_width().gap(Gap::Item).pad(Pad::Regular).pad_edges(PadEdges::Inline)
+}
 
 fn header(ui: &mut Ui, tab: ShortcutTab) {
-    let columns = if tab == ShortcutTab::Reference { &REFERENCE_COLUMNS[..] } else { &EDIT_COLUMNS[..] };
-    Grid::new(columns).fill_width().show(ui, |ui, _| {
+    grid(tab).show(ui, |ui, _| {
         for name in [if tab == ShortcutTab::Nodes { "NODES" } else { "ACTIONS" }, "CATEGORY", "SHORTCUT"] {
             let _ = Text::new(tr(name)).role(TypeRole::BodyStrong).show(ui);
         }
     });
 }
 
-fn category(def: &craft_keymap::CommandDef) -> &'static str {
+pub(super) fn empty_row(ui: &mut Ui) {
+    Row::new().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
+        let _ = Text::new(tr("No matching shortcuts")).shade(Shade::Muted).show(ui);
+    });
+}
+
+/// Cache the menu names because the page visits every command on each draw.
+fn action_menu(id: &str) -> Option<&'static str> {
+    static MENUS: OnceLock<BTreeMap<&str, &str>> = OnceLock::new();
+    MENUS.get_or_init(|| crate::menus::CATALOG.iter().filter(|row| row.label != "-").map(|row| (row.id, row.menu)).collect()).get(id).copied()
+}
+
+/// Offer keyboard actions and callable menu items. A bare engine id may need parameters.
+/// The framework owns Quit, including in a text field.
+fn application_action(def: &CommandDef) -> bool {
+    let id = def.command.id.as_str();
+    if id == "ui.graph.nodeSearch" && def.command.params.get("via").is_some() {
+        // Graph preferences own the optional Tab behavior
+        return false;
+    }
+
+    !def.defaults.is_empty()
+        || id == "view2d.sampler"
+        || id.starts_with("view2d.channel.")
+        || id.starts_with("view3d.tool.")
+        || matches!(id, "window.quit" | "edit.pasteWithoutLinks" | "edit.selectNone" | "graph.selectUpstream" | "graph.selectDownstream")
+        || id == "graph.align" && def.command.params.get("mode").is_some()
+        || (creation(id).is_none() && !matches!(id, "ui.quit" | "ui.view.graph") && action_menu(id).is_some())
+}
+
+/// Reference rows for controls with fixed bindings.
+fn fixed() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    [("Navigation", "Zoom the graph and the views", "Wheel")].into_iter()
+}
+
+fn category(def: &CommandDef) -> &'static str {
     for (scope, name) in [(GRAPH_SCOPE, "Graph"), (VIEW2D_SCOPE, "2D View"), (VIEW3D_SCOPE, "3D View"), (EXPLORER_SCOPE, "Explorer")] {
         if scope.name() == def.scope.as_str() {
             return name;
@@ -157,7 +178,8 @@ fn category(def: &craft_keymap::CommandDef) -> &'static str {
     if def.command.id == "window.quit" {
         return "File";
     }
-    crate::shortcuts_list::action_menu(&def.command.id).unwrap_or("Application")
+
+    action_menu(&def.command.id).unwrap_or("Application")
 }
 
 fn filters(ui: &mut Ui, state: &mut super::preferences_state::State) -> bool {
@@ -170,7 +192,7 @@ fn filters(ui: &mut Ui, state: &mut super::preferences_state::State) -> bool {
         ShortcutTab::Nodes => 4,
         ShortcutTab::Reference => 2,
     };
-    Grid::new(&COLUMNS[..count]).fill_width().show(ui, |ui, _| {
+    Grid::new(&COLUMNS[..count]).fill_width().gap(Gap::Item).show(ui, |ui, _| {
         let placeholder = if tab == ShortcutTab::Nodes { "Search nodes or categories" } else { "Search actions or categories" };
         let _ = TextField::search(tr("Search"), Bind::bound(&mut state.shortcut_search)).placeholder(tr(placeholder)).sizing(Sizing::FillWidth).show(ui);
         let _ = TextField::search(tr("Search by shortcut"), Bind::bound(&mut state.shortcut_key_search))
@@ -185,7 +207,8 @@ fn filters(ui: &mut Ui, state: &mut super::preferences_state::State) -> bool {
                 draft.overrides.iter().any(|(key, texts)| key.starts_with(graph.node_prefix()) && !texts.is_empty())
                     || draft.prefs.pointer_shortcuts.keys().any(|key| key.starts_with(graph.node_prefix()))
             });
-            clear = IconButton::new(IconId::new(CLEAR_GLYPH)).label(tr("Remove all node shortcuts for this graph type")).enabled(any).show(ui).clicked();
+            let label = tr("Remove all node shortcuts for this graph type");
+            clear = crate::toolbar::option_button(IconId::new("mc-undo")).label(label).tooltip(label).enabled(any).show(ui).clicked();
         }
     });
     let help = match tab {
@@ -202,19 +225,28 @@ fn filters(ui: &mut Ui, state: &mut super::preferences_state::State) -> bool {
 }
 
 /// Return whether the user changed the draft. Only node creation needs the library and thumbnails.
-pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui) -> bool {
+pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Option<f32>; 2]) -> bool {
     let ctx = ui.ctx().clone();
     let platform = craft_ui::runtime::windows::os_of(&ctx);
-    let _ = Divider::horizontal().show(ui);
-    tabs(ui, &mut app.ui.preferences);
+    let mut clear = false;
+    dialog::body().show(ui, |ui, _| {
+        dialog::fields().fill_width().show(ui, |ui, _| tabs(ui, &mut app.ui.preferences, tab_edges));
+        if !crate::appearance::is_graphite(&Env::of(ui)) {
+            dialog::separator(ui);
+        }
+        dialog::fields().fill_width().show(ui, |ui, _| {
+            clear = filters(ui, &mut app.ui.preferences);
+        });
+        dialog::separator(ui);
+    });
     let tab = app.ui.preferences.shortcut_tab;
     let catalog = (tab == ShortcutTab::Nodes).then(|| crate::library::entries(app));
     let state = &mut app.ui.preferences;
     let graph = state.shortcut_graph;
-    let clear = filters(ui, state);
     if tab == ShortcutTab::Mouse {
         return super::gesture_rows::rows(ui, state, platform);
     }
+
     let Some(draft) = state.draft.as_ref() else { return false };
     let overrides = &draft.overrides;
     let (search, key_search) = (state.shortcut_search.to_lowercase(), state.shortcut_key_search.to_lowercase());
@@ -231,7 +263,9 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui) -> bool {
         if !matches(label, category) && !command.id.to_lowercase().contains(&search) {
             return;
         }
+
         let key = command.key_text();
+
         // For saved entries show the active keys, including the fallback for stale overrides
         let mut shortcuts = if let Some(live) = map.as_ref()
             && overrides.get(&key).is_some()
@@ -248,15 +282,17 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui) -> bool {
         if state.only_assigned && shortcuts.is_empty() || !key_search.is_empty() && !shortcuts.iter().any(|text| keys_match(text)) {
             return;
         }
+
         found = true;
         let waiting = state.capturing.as_ref().filter(|(id, _)| id == key.as_ref()).map(|(_, slot)| *slot);
         let slots =
             Slots { label, keys: &shortcuts, customized: overrides.get(&key).is_some() || buttons.is_some(), waiting, recorded: state.recorded, mouse: false };
         let mut response = Response::default();
+
         // Keep the scroll extent and keyboard stops without building the whole node library
         for slot in 0..slots.count() {
             Lazy::new((key.as_ref(), slot), row_height).show(ui, |ui| {
-                Grid::new(&EDIT_COLUMNS).fill_width().id_salt((key.as_ref(), slot)).show(ui, |ui, _| {
+                grid(tab).id_salt((key.as_ref(), slot)).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         if slot == 0 {
                             icon(ui);
@@ -278,7 +314,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui) -> bool {
 
     if tab == ShortcutTab::Application {
         let quit = map.as_ref().and_then(|map| map.bindable(&CommandRef::new("window.quit")));
-        for def in app.catalog.defs().iter().chain(quit).filter(|def| crate::shortcuts_list::application_action(def)) {
+        for def in app.catalog.defs().iter().chain(quit).filter(|def| application_action(def)) {
             let label = match def.command.id.as_str() {
                 "ui.newGraph" => "New graph",
                 "ui.newFunctionGraph" => "New function graph",
@@ -300,11 +336,11 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui) -> bool {
             row(ui, &command, tr(&entry.label), tr(category), &[], &mut |ui| picture(ui, &store, &source, &request, entry));
         }
     } else {
-        for (group, action, keys) in crate::shortcuts_list::fixed() {
+        for (group, action, keys) in fixed() {
             let (group, action, keys) = (tr(group), tr(action), tr(keys));
             if matches(action, group) && keys_match(keys) {
                 found = true;
-                Grid::new(&REFERENCE_COLUMNS).fill_width().show(ui, |ui, _| {
+                grid(tab).show(ui, |ui, _| {
                     let _ = Text::new(action).show(ui);
                     let _ = Text::new(group).shade(Shade::Muted).show(ui);
                     let _ = Text::new(keys).show(ui);
@@ -313,7 +349,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui) -> bool {
         }
     }
     if !found {
-        let _ = Text::new(tr("No matching shortcuts")).shade(Shade::Muted).show(ui);
+        empty_row(ui);
     }
 
     let mut changed = false;
@@ -593,4 +629,24 @@ pub(super) fn checked_overrides(draft: &super::preferences_state::Draft, committ
     }
 
     Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_keymap::{Keymap, Scopes};
+
+    #[test]
+    fn application_shortcuts_can_bind_the_color_sampler() {
+        let platform = Platform::current();
+        let catalog = crate::commands::catalog(platform, &[], 0);
+        let mut keymap = Keymap::new(catalog.defs().to_vec(), Scopes::new(), platform);
+        let sampler = CommandRef::new("view2d.sampler");
+        let binding = Binding::parse("Ctrl+Shift+K").unwrap();
+
+        assert!(keymap.bindable(&sampler).is_some_and(application_action));
+        keymap.assign(&sampler, binding.clone(), Policy::Refuse).unwrap();
+
+        assert_eq!(keymap.bindings(&sampler), [binding]);
+    }
 }

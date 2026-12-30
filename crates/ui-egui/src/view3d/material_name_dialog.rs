@@ -38,16 +38,24 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     let mut open = true;
     let form = FormDialog::new(tr("Enter Material Name"), Bind::bound(&mut draft))
         .opened(Bind::bound(&mut open))
-        .shaped(|dialog| dialog.id_salt("material-name"))
         .held(&mut held)
         .ok_enabled(named)
         .opens_on_field(true);
-    let output = form.show(ui, |ui, _, draft| {
-        let _ = Field::new(tr("Name")).show(ui, |ui, _| {
-            let _ = TextField::new(tr("Name"), Bind::bound(&mut draft.0)).sizing(Sizing::FillWidth).show(ui);
-        });
-        !draft.0.trim().is_empty()
-    });
+    let output = crate::appearance::dialog::show_form(
+        ui,
+        form,
+        |dialog| dialog.id_salt("material-name"),
+        None,
+        None,
+        |ui, draft| {
+            crate::appearance::dialog::form(ui, |ui| {
+                Field::new(tr("Name")).show(ui, |ui, _| {
+                    TextField::new(tr("Name"), Bind::bound(&mut draft.0)).sizing(Sizing::FillWidth).show(ui);
+                });
+            });
+            !draft.0.trim().is_empty()
+        },
+    );
 
     if !open || output.closed.is_some() {
         return;

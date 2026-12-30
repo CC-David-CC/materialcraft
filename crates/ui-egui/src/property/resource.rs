@@ -4,7 +4,6 @@ use crate::{
     explorer::ExplorerTarget,
     i18n::{tr, trf},
 };
-use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
 use craft_ui::pickers::Select;
@@ -66,7 +65,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, document: u64, name:
                 read_only_field(ui, "size", "File size", &trf("{count} bytes", &[("count", &resource.bytes.len())]));
             }
             if matches!(kind, ResourceKind::Mesh | ResourceKind::Bitmap | ResourceKind::Svg)
-                && Button::new(tr(if resource.bytes.is_empty() { "Locate missing file…" } else { "Replace file…" })).show(ui).clicked()
+                && super::action_button(ui, tr(if resource.bytes.is_empty() { "Locate missing file…" } else { "Replace file…" })).show(ui).clicked()
             {
                 let request = if kind == ResourceKind::Mesh {
                     craft_host::PickRequest::open("import").filter(tr("Meshes"), formats::mesh::MESH_EXTENSIONS)

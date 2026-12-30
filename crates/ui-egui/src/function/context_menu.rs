@@ -12,9 +12,7 @@ use serde_json::json;
 /// The canvas menu, held open from the right click that opened it (`FunctionEditor::open_menu`) until a row runs or
 /// it is dismissed: the node's rows, or the empty canvas's.
 pub(super) fn show(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui: &mut Ui, graph: &craft_ui::graph::NodeGraphResponse<()>) {
-    if !editor.menu_open {
-        return;
-    }
+    let Some(anchor) = editor.menu_anchor else { return };
 
     let mut rows = match editor.menu_node {
         Some(id) => node_actions(app, editor, id),
@@ -35,12 +33,14 @@ pub(super) fn show(app: &mut MaterialCraftApp, editor: &mut FunctionEditor, ui: 
         }
     }
 
-    let anchor = editor.view.to_screen(craft_behavior::kurbo::Point::new(f64::from(editor.menu_at.x), f64::from(editor.menu_at.y)));
     let opener = &graph.collection.response;
-    let menu = craft_ui::menu::Menu::context(tr("Function graph"), opener)
-        .opened_by(opener, craft_ui::contract::Trigger::Manual)
-        .anchor(craft_ui::contract::overlay::Anchor::Point(anchor));
-    let _ = menu.open(craft_ui::contract::Bind::bound(&mut editor.menu_open)).show(ui, |ui, _| add_node_menu::show(ui, &rows));
+    let point = ui.ctx().layer_transform_from_global(opener.layer_id).unwrap_or_default() * anchor;
+    let menu = craft_ui::menu::Menu::context(tr("Function graph"), opener).anchor(craft_ui::contract::overlay::Anchor::Point(point));
+    let mut open = true;
+    let _ = menu.open(craft_ui::contract::Bind::bound(&mut open)).show(ui, |ui, _| add_node_menu::show(ui, &rows));
+    if !open {
+        editor.menu_anchor = None;
+    }
 }
 
 /// The Add Comment and Add Frame rows at the menu's point.
@@ -97,4 +97,43 @@ fn background_actions(app: &MaterialCraftApp, editor: &FunctionEditor) -> Vec<cr
         rows.push(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    #[test]
+    fn a_function_menu_laid_out_after_the_camera_moves_keeps_the_requested_point() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        app.ui.windows.home = false;
+        app.ui.prefs.snap_to_grid = false;
+        app.run("file.new", json!({"kind":"function"})).unwrap();
+        let mut harness = Harness::builder().with_size(egui::vec2(1600.0, 960.0)).build_eframe(|cc| {
+            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+            app
+        });
+        harness.run_steps(4);
+
+        // Replay a request after the pointer event has expired, with the camera now at its target zoom
+        let editor = harness.state_mut().function_editor.as_mut().unwrap();
+        let shown = editor.view;
+        let at = shown.rect.left_top().lerp(shown.rect.center(), 0.3);
+        editor.open_menu(&shown, at, None);
+        editor.view.zoom *= 0.5;
+        harness.run_steps(3);
+
+        let add = harness.get_by_role_and_label(Role::MenuItem, "Add Node").rect();
+
+        assert!(add.left_top().distance(at) < add.height(), "Add Node at {add:?} should stay by {at:?}");
+        harness.get_by_role_and_label(Role::MenuItem, "Add Dot Node").click();
+        harness.run_steps(3);
+        let graph = harness.state().session.graph().unwrap().function.as_ref().unwrap();
+        let dot = graph.nodes.iter().find(|node| node.op == "passthrough").unwrap();
+        let original = shown.to_screen(craft_behavior::kurbo::Point::new(f64::from(dot.pos[0]), f64::from(dot.pos[1])));
+
+        assert!(original.distance(at) < 1.0, "add the Dot at the graph point originally requested");
+    }
 }

@@ -99,7 +99,7 @@ sample. The tools are listed in [MCP tools](#mcp-tools).
 | `material.export {path, graph?}` | headless | write a portable `.mcmat` below the write root |
 | `render {view?, width?, height?, yaw?, pitch?, scene?, node?, port?, full?, tiling?, hq?, displacement?}` | headless | `{width, height, base64, png, mime: "image/png"}`: a PNG of the 3D view or of one node (`png`, the original key, carries the same base64 as `base64`); `hq` is the beauty render (displaced mesh, ray-traced AO, shadowed key light, 3×3 supersampling), `displacement` its depth in scene radii |
 | `ui.inspect {query?, role?, focused?, limit?}` | app | the on-screen widgets (`widgets`, `count`, `truncated`: the window's accessibility tree, filtered by the four keys; absent before the window drew a frame), the UI state (`state`), the held unsaved-changes prompt (`unsaved`: the action it holds, or null), the graph view rectangle, every node's screen rectangle, every port's identifier, display label and screen position, the open subgraph editor with its selected nodes and wires, fps, the toasts on screen (`toasts`: `{text, error}`), the open framework dialogs (`dialogs`: `{id, parent, key, fields}`), and the [capture hooks](#capture-hooks)' fields |
-| `ui.menu.list` / `ui.menu.invoke {id}` | app | the menu catalog with each item’s current primary shortcut (null when unbound). Invoke behaves like a click. While a dialog or prompt is open (an app dialog, the unsaved-changes prompt, a file dialog, or the update prompt or result window; not Home, the Shortcuts list or the notice that an update installed), an item lists as disabled and `ui.menu.invoke` returns an error that names what is open. When a file dialog is the only one open, the items that show a file dialog stay enabled; invoking one while the dialog is open does nothing |
+| `ui.menu.list` / `ui.menu.invoke {id}` | app | the menu catalog with each item’s current primary shortcut (null when unbound). Invoke behaves like a click. App dialogs, including Preferences, the unsaved-changes prompt, file dialogs and update prompts or result windows disable menu items. `ui.menu.invoke` returns an error naming the blocker. Home and the update installation notice leave the menus available. When a file dialog is the only blocker, commands that show a file dialog stay enabled and have no effect until it closes |
 | `ui.set {...}` | app | recursively merge fields into the UI state; the [capture hooks](#capture-hooks)' keys are applied after the merge |
 | `ui.input {events}` | app | event descriptions run as the framework's input methods, below; replies `null` once the input is processed |
 | `ui.click`, `ui.focus`, `ui.move`, `ui.wheel`, `ui.key`, `ui.type`, `ui.release`, `ui.drop` | app | the framework's synthetic input, below |
@@ -225,6 +225,8 @@ Methods that drive the app into a state a capture shows, or report what is on sc
 | `ui.library.filter {open}` | open or close the Library filter popup |
 | `ui.graph.openFunction {node?, parameter, base?, document?, graph?}` | Open a node function. On a pattern canvas, `node` is the pattern node. Omit `node` and pass `base:true` with `randomseed` or `outputsize` to open an existing graph driver in its owning document and graph. |
 | `ui.drag.hold {graph, document?, pos}` / `ui.drag.release {drop?}` | hold a graph drag payload with the pointer at `pos`; release it there (`drop`, default true) or cancel it |
+
+To open **Preferences → Shortcuts**, call `ui.set` with `{"preferencesPage":"shortcuts","windows":{"preferences":true}}`.
 
 `ui.set` keys: `preferencesPage`, `cookHold` (holds cooking and thumbnails), `view3d
 {sceneBrowser, tool, navigationTool, selectionTool, displayToolsHidden, selected, inspected, materialIndex}`.
@@ -550,7 +552,7 @@ and changes nothing. One mesh unit is 50 scene units; a built-in mesh is 100 acr
 |---|---|
 | Scene | `scene` (`cube`, `cylinder`, `hollow_box`, `inner_box`, `plane`, `plane_hi_res`, `sphere`, `cloth`, `material_ball`, `rounded_cube`, `rounded_cylinder`, `sphere_2_tiles`, `torus`, or `custom` after `view.3d.loadMesh`) |
 | Camera | `yaw`, `pitch` (degrees), `distance` (mesh radii), `target` (`[x, y, z]` in mesh radii from the center, within the pan limit preference), `focalLength` (mm on a 36 × 24 frame, 0.01 to 100), `projection` (`perspective`, `orthographic`), `background` (`studio`: the default, a gray backdrop that darkens toward the corners; `color`: one uniform color; `environment`), `backgroundColor` (linear `[r, g, b]`, for `color`), `backgroundAlpha` (0 to 1, default 1), `autoClip`, `nearClip`, `farClip` (scene units) |
-| Render resolution | `rendererResolution` accepts individual edits to `viewport`, `size` (width and height, 8 to 4096), and `scale` (25, 50, 66, 100 or 200 percent). New scenes start at 1920 by 1080 and 100 percent. The camera has independent `viewportResolution`, `renderResolution` and `renderScale` settings that take precedence while `overrideResolution` is on. A resolution of its own is shown fitted in the view, with bars around it |
+| Render resolution | `rendererResolution` accepts individual edits to `viewport`, `size` (width and height, 8 to 4096), and `scale` (25, 50, 66, 100 or 200 percent). New scenes use the viewport at 100 percent. A saved resolution object without `viewport` keeps the older fixed mode. An edit omitting `viewport` keeps the current mode. Set `viewport` to false to use a fixed size, initially 1920 by 1080. The camera has independent `viewportResolution`, `renderResolution` and `renderScale` settings that take precedence while `overrideResolution` is on. A resolution of its own is shown fitted in the view, with bars around it |
 | Environment | `environment` accepts the EXR filename from `library.tree` with `{"canvas":"view3d"}`. The saved IDs `studio`, `sunset`, `overcast` and `night` also work. `envEnabled` controls image-based lighting, `envRotation` rotates the panorama in degrees (0 to 360 inclusive) and `exposure` adjusts exposure in stops (-10 to 10). In the desktop app, drag an EXR from Library → 3D view → HDRI environments onto the viewport. |
 | Lights | `ambient` (`{enabled?, color?, alpha?}`), `light1`, `light2` (`{enabled?, color?, alpha?, intensity?, yaw?, pitch?, distance?}`: a point light that orbits the scene's center), `shadows` (the point lights cast them; on by default), `shadowSamples` (rays toward each light per shaded point, 1..16, default 4: more give softer edges), `shadowOpacity` (how much light a shadow takes away, 0..1, default 0.75) |
 | Display | `wireframe`, `backfaceCulling` (on by default), `axis` (the world axes with a scale), `grid`, `boundingBox`, `lightHelpers`, `vertexTangentSpace`, `sceneStats`, `resolution`, `fps`, `renderTime` and `showSamples` (both off by default) |
@@ -816,7 +818,9 @@ Dot nodes cannot be designated as outputs, including through commands.
 `session.inspect` reports incomplete functions in `graph.functionWarnings`, with a `target` and
 `messages` for each affected function. It warns when no output is defined or no input path from
 the output reaches a value source such as a constant or variable input. One such path is enough;
-unused nodes and other unconnected pins do not warn. A constant output needs no input connection.
+ordinary unused nodes and other unconnected pins do not warn. A constant output needs no input connection.
+Samplers in embedded functions also report missing image inputs, even outside the output branch.
+Image slots exclude value inputs and the FX-Map background. Standalone functions get their images from the caller.
 Warnings do not prevent editing or saving, including inside Pixel Processor and Value Processor nodes.
 `graph.function.node.info {id, target?}` returns a `text` field with the node's operation, values,
 connections and output designation. The node context menu copies this text to the system clipboard;
@@ -858,7 +862,15 @@ embedded graph, pass `function: <FunctionGraphTarget>` or `pattern: <owner node 
 Function and FX-Map targets with explicit IDs. Its `grid` mode snaps one or more nodes to
 the active grid size in a single undo step, even when snapping during drags is off. With
 `stack: true`, an align mode moves the nodes that would overlap once aligned apart, in their order,
-by whole grid steps; nodes that do not overlap stay. `graph.find` takes `recursive: true` to match a
+by whole grid steps; nodes that do not overlap stay.
+
+`graph.removeUnused` accepts `function` (a FunctionGraphTarget) or `pattern` (the FX-Map owner ID).
+With neither, it cleans the active graph. Pass `functions: true` to also clean functions retained
+by the material graph. The result counts `nodes` and `functionNodes` removed in one undo step.
+A direct target without an output or root returns an error. Recursive cleanup leaves unfinished
+functions alone. Duplicate IDs in an embedded graph or a dangling root refuse the edit.
+
+`graph.find` takes `recursive: true` to match a
 node by the nodes inside it too. With `fuzzy: true`, it matches names that hold the query's letters in
 order or differ by one substitution or adjacent transposition. Use `type: "input"` to match all
 material input variants, or pass an exact definition ID such as `input_value`.
@@ -927,7 +939,7 @@ execution use bounded iterative traversal and reject cycles.
 `graph.annotation.select {"kind": "frame"|"comment"|"pin", "id": ...}` selects an annotation.
 `graph.frame.edit` accepts `title`, `titleVisible`, `description`, `color` and `rect`.
 `graph.frame.move {"id": ..., "by": [dx, dy], "snapToGrid": true}` moves enclosed nodes,
-comments, nested frames and pins together. `graph.comment.edit` accepts `text`, `at` and `size`.
+comments, nested frames and pins together. `graph.comment.edit` accepts `text`, `at`, `size` and `snapToGrid`.
 Frame, comment and pin edit commands can also target a pinned annotation by supplying
 `document`, a numeric `graph` and its `canvas` together. Use `{"kind":"graph"}` for the top
 level, `{"kind":"function","target":...}` for an embedded function or
@@ -1089,7 +1101,11 @@ The Library sorts previews by their displayed names. Graph items (Comment, Dot n
 Pin) are available in material, standalone Function, embedded Function and FX-Map canvases.
 Dot node appears only in Graph items. To address an embedded canvas, annotation commands and
 `library.add` accept `function: FunctionGraphTarget` or `pattern: owner node id`.
-`graph.pin.edit {id, description?, at?}` edits a pin's description or position. Selecting a pin
+`graph.pin.edit {id, description?, at?, snapToGrid?}` edits a pin's description or position.
+Pin and comment creation, placement through `library.add`, and position edits accept
+`snapToGrid: true` to align the pin tip or comment origin to the spacing set by `graph.grid.size`.
+The desktop defaults to the graph's snap preference. Headless commands default to exact coordinates.
+Editing only a description or comment text preserves the position. Selecting a pin
 shows its Description field; creating one focuses that field. Delete and undo apply to the
 selected pin. `session.inspect` reports `annotationTarget`; `ui.inspect` also reports pin bounds.
 Frames, comments and pins are saved in the owning canvas's SBS `GUIObjects` section.

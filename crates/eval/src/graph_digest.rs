@@ -106,6 +106,7 @@ pub fn write_graph_cook_content(graph: &Graph, bytes: &mut impl std::io::Write) 
             instance,
             dependency_aliases: _,
             label,
+            automatic_output_label: _,
             pos: _,
             params,
             bindings,

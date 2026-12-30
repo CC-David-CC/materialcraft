@@ -94,8 +94,7 @@ pub(super) fn page<'a>(prefs: &'a Prefs, _texts: &'a Texts) -> PageSpec<'a> {
         Some(tr("Auto backup")),
         vec![
             RowSpec::new(AUTOSAVE, tr("Autosave every (minutes, 0 = off)"), RowKind::Custom),
-            RowSpec::new(VERSIONS, tr("Keep up to"), RowKind::int(i64::from(prefs.autosave_versions), versions_range()).unit_text(tr("versions")))
-                .help(&_texts.autosave_help),
+            RowSpec::new(VERSIONS, tr("Versions to keep"), RowKind::int(i64::from(prefs.autosave_versions), versions_range())).help(&_texts.autosave_help),
         ],
     ));
     groups.push(GroupSpec::new(

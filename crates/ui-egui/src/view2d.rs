@@ -34,14 +34,13 @@ mod uv_overlay;
 mod view2d_state;
 mod viewport;
 
+use craft_behavior::IconId;
 use craft_behavior::canvas::{ZoomFloor, ZoomScheme};
 use craft_behavior::kurbo::Point;
-use craft_keymap::CommandRef;
-use craft_tracked::Tracked;
-use craft_ui::contract::{LeastHeight, MostHeight, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{LeastHeight, MostHeight, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::with_env;
 use craft_ui::sections::{HeaderAction, Panel};
 use egui::{Rect, Ui};
@@ -85,12 +84,6 @@ const fn rungs() -> [f64; RUNG_COUNT] {
 /// image pixel at any interface scale.
 pub const ZOOM_SCHEME: ZoomScheme = ZoomScheme::new(&RUNGS, ZoomFloor::ShorterSide(2.0), 64.0);
 
-/// The tools of the strip beside the image: the color sampler is the only one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::MemoProps, craft_ui::contract::PlainData)]
-enum StripTool {
-    Sampler,
-}
-
 /// The window title of the 2D view: what it shows, then the view's name.
 pub fn title(app: &MaterialCraftApp) -> String {
     let name = image_name(app);
@@ -106,7 +99,7 @@ fn source_name(app: &MaterialCraftApp, node: materialcraft_engine::core::NodeId,
         return Some(name.clone());
     }
 
-    app.session.graph().ok()?.node(node).ok().map(crate::graph::node_label)
+    app.session.graph().ok()?.node(node).ok().map(crate::graph::image_label)
 }
 
 fn image_name(app: &MaterialCraftApp) -> Option<String> {
@@ -184,6 +177,14 @@ pub(crate) fn fired(app: &mut MaterialCraftApp, id: &str) -> bool {
             app.ui.image_camera.fit = false;
         }
         "fit" => app.ui.image_camera = ImageCamera::default(),
+        "sampler" => {
+            if app.session.view2d.information {
+                app.view2d.sampler_paused = !app.view2d.sampler_paused;
+            } else {
+                app.view2d.sampler_paused = false;
+                app.run("view.2d", json!({"information": true}));
+            }
+        }
         "tiled" => {
             let tiled = app.session.view2d.tiled;
             app.run("view.2d", json!({"tiled": !tiled}));
@@ -207,6 +208,24 @@ fn panel_image(app: &mut MaterialCraftApp, ctx: &egui::Context) -> Option<Shown>
     Some(shown)
 }
 
+/// Remember the first available image before canvas input can redirect the selection.
+pub(crate) fn remember_initial_image(app: &mut MaterialCraftApp) {
+    // Running a command would commit text that the user can still cancel
+    if app.pending_text.is_some() || app.view2d.pinned.is_some() {
+        return;
+    }
+
+    let Ok(graph) = app.session.graph() else { return };
+    if app.session.view2d.node.is_some_and(|id| app.view2d.source_exists(graph, id)) {
+        return;
+    }
+
+    let Some((node, _)) = app.session.view2d_target() else { return };
+    if let Some(port) = Shown::first_available_port(app, node) {
+        app.run("view.2d", json!({"node": node, "port": port}));
+    }
+}
+
 /// Show the self-contained image viewer, including its optional inline panels.
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     image_view(app, ui, true);
@@ -222,6 +241,9 @@ fn image_view(app: &mut MaterialCraftApp, ui: &mut Ui, inline: bool) {
     let shown = panel_image(app, ui.ctx());
     let view = &app.session.view2d;
     let (information, histogram) = (shown.is_some() && view.information, shown.is_some() && view.histogram);
+    if !view.information {
+        app.view2d.sampler_paused = false;
+    }
 
     // Moving to another screen can change the scale between passes
     let scheme = ZOOM_SCHEME.with_hundred(f64::from(ui.ctx().pixels_per_point()));
@@ -255,7 +277,7 @@ fn image_view(app: &mut MaterialCraftApp, ui: &mut Ui, inline: bool) {
                         |ui| {
                             Row::new().fill().show(ui, |ui, _| {
                                 if information {
-                                    tool_strip(ui);
+                                    sampler_button(app, ui);
                                 }
 
                                 // The canvas needs focus for the view shortcuts to reach this scope
@@ -276,13 +298,15 @@ fn image_view(app: &mut MaterialCraftApp, ui: &mut Ui, inline: bool) {
     });
 }
 
-/// The strip of tools beside the image while the Information panel is open: the color sampler, shown active, as it is
-/// what the primary button does then.
-fn tool_strip(ui: &mut Ui) {
-    let tool = RailTool::new(StripTool::Sampler, CommandRef::new("view2d.sampler"));
-    let slots = Tracked::new(vec![ToolSlot::new(0, vec![tool])]);
-    let last_used = Tracked::new(LastUsed::default());
-    ToolRail::new(tr("Color sampler tool"), &slots, &StripTool::Sampler, &last_used).show_column(ui, |_, _| {});
+/// The sampler starts active when Information opens. Toggling it keeps the pinned readout.
+fn sampler_button(app: &mut MaterialCraftApp, ui: &mut Ui) {
+    let active = !app.view2d.sampler_paused;
+    let mut sampling = active;
+    let icon = IconSpec::svg(IconId::new("mc-picker"));
+    crate::toolbar::option_toggle(tr("Color sampler"), &mut sampling, icon).tooltip(tr("Color sampler")).show(ui);
+    if sampling != active {
+        fired(app, "view2d.sampler");
+    }
 }
 
 pub(crate) fn show_histogram(app: &mut MaterialCraftApp, ui: &mut Ui) {
@@ -296,7 +320,7 @@ pub(crate) fn show_information(app: &mut MaterialCraftApp, ui: &mut Ui) {
 /// The dock owns the title and its actions. The body scrolls when the dock is short.
 fn image_panel(app: &mut MaterialCraftApp, ui: &mut Ui, title: &'static str, body: fn(&mut MaterialCraftApp, &mut Ui, &Shown)) {
     let shown = panel_image(app, ui.ctx());
-    Panel::new(title).show(ui, |ui, _| {
+    Panel::new(title).pad(Pad::Dialog).show(ui, |ui, _| {
         if let Some(shown) = &shown {
             body(app, ui, shown);
         } else {
@@ -310,7 +334,7 @@ fn image_panel(app: &mut MaterialCraftApp, ui: &mut Ui, title: &'static str, bod
 fn panels(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, information: bool, histogram: bool) {
     Row::new().sizing(Sizing::FillWidth).most_height(MostHeight::Share(PANELS_SHARE)).least_height(LeastHeight::ViewPanels).show(ui, |ui, _| {
         if information {
-            let panel = Panel::new(tr("Information")).titled().actions([HeaderAction::Close]).fill_weight(INFORMATION_WEIGHT);
+            let panel = Panel::new(tr("Information")).pad(Pad::Dialog).titled().actions([HeaderAction::Close]).fill_weight(INFORMATION_WEIGHT);
             if panel.show(ui, |ui, _| information_panel::show(app, ui, shown)).output.closed.is_some() {
                 app.run("view.2d", json!({"information": false}));
             }
@@ -319,7 +343,7 @@ fn panels(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, information: b
             Divider::vertical().show(ui);
         }
         if histogram {
-            let panel = Panel::new(tr("Histogram")).titled().actions([HeaderAction::Close]).fill_weight(HISTOGRAM_WEIGHT);
+            let panel = Panel::new(tr("Histogram")).pad(Pad::Dialog).titled().actions([HeaderAction::Close]).fill_weight(HISTOGRAM_WEIGHT);
             if panel.show(ui, |ui, _| histogram_panel::show(app, ui, shown)).output.closed.is_some() {
                 app.run("view.2d", json!({"histogram": false}));
             }
@@ -347,6 +371,88 @@ pub(crate) fn save_image(app: &mut MaterialCraftApp) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn initial_preview_recovers_after_extraction_and_history() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        app.session.graph_mut().unwrap().size = [4; 2];
+        let source = app.run("graph.node.add", json!({"def":"uniform"})).unwrap()["id"].clone();
+        let output = app.run("graph.node.add", json!({"def":"output"})).unwrap()["id"].clone();
+        app.run("graph.connect", json!({"from":source,"to":output})).unwrap();
+        app.run("view.2d", json!({"node":source})).unwrap();
+        remember_initial_image(&mut app);
+        app.run("graph.select", json!({"ids":[source]})).unwrap();
+        let instance = app.run("graph.createFromSelection", json!({"ids":[source]})).unwrap()["instance"].clone();
+
+        for (command, expected) in [(None, &instance), (Some("edit.undo"), &source), (Some("edit.redo"), &instance)] {
+            if let Some(command) = command {
+                app.run(command, json!({})).unwrap();
+            }
+
+            app.session.cook();
+            remember_initial_image(&mut app);
+            app.run("graph.select", json!({"ids":[output]})).unwrap();
+
+            assert_eq!(json!(app.session.view2d.node), *expected);
+            assert_eq!(json!(app.session.view2d_target().unwrap().0), *expected);
+            app.run("graph.select", json!({"ids":[expected]})).unwrap();
+        }
+    }
+
+    #[test]
+    fn closing_information_through_control_resets_pause_and_keeps_the_sample() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let ctx = egui::Context::default();
+        app.run("view.2d", json!({"information":true,"sampler":[0.25,0.75]})).unwrap();
+        fired(&mut app, "view2d.sampler");
+        assert!(app.view2d.sampler_paused);
+
+        for enabled in [false, true] {
+            crate::control::handle(&mut app, &ctx, "command.run", &json!({"id":"view.2d","params":{"information":enabled}}));
+            assert_eq!(app.session.view2d.information, enabled);
+        }
+
+        assert!(!app.view2d.sampler_paused);
+        assert_eq!(app.session.view2d.sampler, Some([0.25, 0.75]));
+    }
+
+    #[test]
+    fn initial_preview_keeps_a_description_draft_cancellable() {
+        use craft_behavior::value::{CancelReason, EditEvent, EditEvents, GestureId, Mixed};
+
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let graph = app.session.graph_mut().unwrap();
+        graph.size = [4; 2];
+        let source = graph.add_node("uniform", [0.0; 2]);
+        let original = graph.attributes.description.clone();
+        app.session.selection = vec![source];
+        let target = materialcraft_engine::GraphTarget::active(&app.session);
+        let params = |text: &String| json!({"document":target.document, "graph":target.graph, "description":text});
+        let gesture = GestureId::new(1);
+        let mut events = EditEvents::new();
+        events.push(EditEvent::begin(gesture, Mixed::Same(original.clone()), "Description".into(), None));
+        events.push(EditEvent::update(gesture, "Draft".to_owned()));
+        crate::edit_commit::commit_only(&mut app, &events, "graph.attributes", params);
+        let ctx = egui::Context::default();
+        MaterialCraftApp::install_headless_runtime(&ctx, None).unwrap();
+
+        app.session.cook();
+        assert!(Shown::current(&app).is_some());
+
+        app.step(&ctx);
+
+        assert_eq!(app.session.graph().unwrap().attributes.description, original);
+        assert!(app.pending_text.is_some());
+
+        let mut cancel = EditEvents::new();
+        cancel.push(EditEvent::cancel(gesture, CancelReason::Escape, Some(Mixed::Same(original.clone()))));
+        crate::edit_commit::commit_only(&mut app, &cancel, "graph.attributes", params);
+        app.step(&ctx);
+
+        assert!(app.pending_text.is_none());
+        assert_eq!(app.session.graph().unwrap().attributes.description, original);
+        assert_eq!(app.session.view2d.node, Some(source));
+    }
 
     #[test]
     fn detached_panels_follow_a_pinned_source_without_drawing_a_canvas() {

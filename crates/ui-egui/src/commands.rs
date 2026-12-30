@@ -38,7 +38,7 @@ pub(crate) struct GraphKey {
     pub(crate) id: &'static str,
     /// The `via` parameter that tells this binding's command apart from another binding of the same id.
     pub(crate) via: Option<&'static str>,
-    /// The name the shortcuts list shows.
+    /// The name shown on the Shortcuts page in Preferences.
     pub(crate) label: &'static str,
     /// The default chord, as a shortcut text.
     pub(crate) chord: &'static str,
@@ -123,6 +123,7 @@ const VIEW_KEYS: &[(CommandScope, &str, &str, Option<&str>)] = &[
     (VIEW2D_SCOPE, "view2d.actualPixels", "Actual pixels", Some("Z")),
     (VIEW2D_SCOPE, "view2d.fit", "Fit", Some("F")),
     (VIEW2D_SCOPE, "view2d.tiled", "Tiled view", Some("Space")),
+    (VIEW2D_SCOPE, "view2d.sampler", "Color sampler", None),
     (VIEW2D_SCOPE, "view2d.channel.rgba", "RGBA", None),
     (VIEW2D_SCOPE, "view2d.channel.r", "Red", None),
     (VIEW2D_SCOPE, "view2d.channel.g", "Green", None),
@@ -525,7 +526,10 @@ pub(crate) fn states(app: &MaterialCraftApp, ctx: &egui::Context, into: &mut Tra
 /// Whether `id` acts once per key press: a held key adds no second node and opens no second search.
 fn press_only(id: &str) -> bool {
     creation(id).is_some()
-        || matches!(id, "ui.graph.nodeSearch" | "ui.maximizePanel" | "ui.cook.suspend" | "ui.clearCache" | "graph.node.disable" | "view2d.tiled")
+        || matches!(
+            id,
+            "ui.graph.nodeSearch" | "ui.maximizePanel" | "ui.cook.suspend" | "ui.clearCache" | "graph.node.disable" | "view2d.tiled" | "view2d.sampler"
+        )
         || id.starts_with("ui.explorer.")
 }
 
@@ -690,6 +694,20 @@ fn recent(app: &MaterialCraftApp, open_recent: bool, bar: &mut MenuBar) {
 mod tests {
     use super::*;
     use materialcraft_engine::NodeLibrary;
+
+    #[test]
+    fn sampler_shortcut_toggles_once_per_press() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let ctx = egui::Context::default();
+        let fire = |phase| Fired::new(CommandRef::new("view2d.sampler"), FireSource::Key, phase, 0.0);
+
+        for paused in [false, true, false] {
+            run_fired(&mut app, &ctx, &[fire(FirePhase::Press), fire(FirePhase::Repeat), fire(FirePhase::Release)]);
+
+            assert!(app.session.view2d.information);
+            assert_eq!(app.view2d.sampler_paused, paused);
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

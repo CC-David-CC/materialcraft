@@ -1,3 +1,4 @@
+use super::super::area_edit::AreaEdit;
 use super::{Channels, ColorModes, channels, eyedropper, gray_channel, mode_checkboxes};
 use crate::{MaterialCraftApp, i18n::tr};
 use craft_behavior::value::{EditEvent, EditEvents, Mixed};
@@ -52,6 +53,17 @@ impl ColorControl {
         self.stored(sample.with_alpha(super::pick_alpha(self.color)), modes)
     }
 
+    /// Keep the exact pointer sample until release. Converting through the document's
+    /// linear channels can round it enough for the picker to cancel its own edit.
+    pub(super) fn area_edit<T>(&self, values: T, picked: Srgba) -> AreaEdit<T> {
+        let after = match self.channels {
+            Channels::Gray => Srgba::from_rgb_array([(picked.r + picked.g + picked.b) / 3.0; 3]),
+            _ if !self.graph_channels => Srgba::from_rgb_array(picked.to_rgb_array().map(|v| linear_to_srgb(srgb_to_linear(v)))).with_alpha(picked.a),
+            _ => picked,
+        };
+        AreaEdit { values, before: self.color, after }
+    }
+
     pub(super) fn set(&mut self, color: Srgba) {
         let color = match self.channels {
             Channels::Rgb => color.with_alpha(self.color.a),
@@ -68,32 +80,38 @@ impl ColorControl {
         Stack::new().fill_width().show(ui, |ui, _| {
             Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                 eyedropper(app, ui, self.id);
-                // Read the actual RGBA through the well and alpha track. Show the RGB unobscured
-                // by the checker even for low-opacity frame fills.
+
+                // Show RGB independently of the checker so translucent fills remain legible
                 let preview = self.preview(color, modes);
                 open = Swatch::new(label.to_owned(), preview).drawn(preview.with_alpha(1.0)).show(ui).clicked;
                 let (name, kind) = if self.channels == Channels::Gray { ("Grayscale ramp", RampKind::Between) } else { ("Color spectrum", RampKind::Spectrum) };
                 let visible = preview.with_alpha(1.0);
-                let ramp = ColorRamp::new(tr(name), kind, Bind::given(RampPick::new(visible, false)))
-                    .marked([visible; 2])
-                    .sizing(Sizing::FillWidth)
-                    .boxes(false)
-                    .square_boxes(true);
+                let reading = modes.ramp_edit.and_then(|edit| edit.reading(color)).unwrap_or_else(|| RampPick::new(visible, false));
+                let ramp = ColorRamp::new(tr(name), kind, Bind::given(reading)).marked([visible; 2]).sizing(Sizing::FillWidth).boxes(false).square_boxes(true);
                 let picked = ramp.show(ui);
                 preview_at_pointer(ui, &picked.edit.response, kind);
                 if self.channels == Channels::Gray {
                     let rect = picked.edit.response.rect;
                     let x = egui::lerp(rect.x_range(), preview.r.clamp(0.0, 1.0));
                     let env = Env::of(ui);
-                    let edge = craft_ui::style::rgba_color(env.tokens.color.text.normal);
-                    let fill = craft_ui::style::rgba_color(env.tokens.color.surface.control);
+                    let colors = &env.tokens.color;
+                    let (fill, edge) = if crate::appearance::is_graphite(&env) {
+                        (super::arrow_ink(ui, &env, &picked.edit.response), colors.line.knob_edge)
+                    } else {
+                        (craft_ui::style::rgba_color(colors.surface.control), colors.text.normal)
+                    };
                     let h = (rect.height() * 0.25).max(env.tokens.stroke.thin);
                     let tip = egui::pos2(x, rect.bottom() - h);
                     ui.painter().add(egui::Shape::convex_polygon(
                         vec![tip, egui::pos2(x - h, rect.bottom()), egui::pos2(x + h, rect.bottom())],
                         fill,
-                        egui::Stroke::new(env.tokens.stroke.thin, edge),
+                        egui::Stroke::new(env.tokens.stroke.thin, craft_ui::style::rgba_color(edge)),
                     ));
+                }
+                if picked.edit.events.ended().is_some() {
+                    modes.ramp_edit = None;
+                } else if let Some(pick) = picked.edit.events.value() {
+                    modes.ramp_edit = Some(self.area_edit(*pick, self.picked(pick.color, modes)));
                 }
                 let edits = picked.edit.events.map(|pick| self.picked(pick.color, modes));
                 self.events.extend(edits);

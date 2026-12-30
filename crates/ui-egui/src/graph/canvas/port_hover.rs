@@ -26,7 +26,6 @@ struct PortLabel {
     tone: DataColor,
     label: String,
     mark: InputMark,
-    dot: bool,
     text_size: f32,
     direct_port: Option<PortDirection>,
     radius: f32,
@@ -75,6 +74,7 @@ impl PortHover {
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order > ui.layer_id().order) {
             return None;
         }
+
         let zoom = view.zoom as f32;
         let env = Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
@@ -92,7 +92,6 @@ impl PortHover {
             tone: kind.port_tone(index, &cx)?,
             label,
             mark,
-            dot,
             text_size,
             radius: reach * zoom,
             direct_port: Some(kind.port_direction(index)),
@@ -106,11 +105,12 @@ impl PortHover {
         if kind.shape() == NodeShape::Dot {
             return;
         }
+
         let zoom = view.zoom as f32;
         let radius = port_radius(cx) * zoom;
         let text_size = title_size(cx, zoom, material) * zoom;
-        // Once the header reaches its minimum readable size, keep adjacent names
-        // clear of one another even as the card continues to shrink.
+
+        // Names need clearance even after the header reaches its minimum size
         let middle = super::to_screen(view, rect.center()).y;
         let mut pitch = [f32::INFINITY; 2];
         let mut last = [None; 2];
@@ -141,6 +141,7 @@ impl PortHover {
                     label.label_y = label_y;
                     return None;
                 }
+
                 Some(PortLabel {
                     center,
                     label_y,
@@ -148,7 +149,6 @@ impl PortHover {
                     tone: kind.port_tone(index, cx)?,
                     label: kind.port_name(index),
                     mark: InputMark::default(),
-                    dot: false,
                     text_size,
                     radius,
                     direct_port: None,
@@ -205,13 +205,6 @@ impl PortLabel {
         let ink = if self.direct_port.is_some() { cx.ink_on(DataColor::new(fill)).egui() } else { rgba_color(cx.tokens.color.text.muted) };
         let radius = self.radius;
         let inner = radius * 0.75;
-        if self.dot {
-            painter.circle_filled(self.center, radius, fill);
-            if self.mark.primary {
-                painter.circle_filled(self.center, radius * 0.25, rgba_color(colors.port_primary));
-            }
-            return;
-        }
         let mut plate = Rect::from_center_size(self.center, Vec2::splat(2.0 * radius));
         let label = if self.label.is_empty() {
             None
@@ -231,7 +224,8 @@ impl PortLabel {
                 };
             let text = Rect::from_center_size(center, size);
             let bounds = text.expand2(pad);
-            // A displaced label must not cover its siblings or move the socket highlight.
+
+            // A displaced label must not cover its siblings or move the socket highlight
             if self.direct_port.is_some() && self.label_y != self.center.y {
                 painter.circle_filled(self.center, radius, fill);
                 plate = bounds;

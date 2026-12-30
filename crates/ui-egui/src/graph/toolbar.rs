@@ -1,3 +1,5 @@
+mod cleanup;
+
 use super::NodePalette;
 use crate::toolbar::dropdown::Picker as _;
 use crate::toolbar::{dropdown, option_button, option_toggle};
@@ -5,10 +7,8 @@ use crate::{MaterialCraftApp, i18n::tr};
 use craft_behavior::DocKey;
 use craft_behavior::IconId;
 use craft_behavior::overlay::MinWidth;
-use craft_ui::dialog::{Alert, HostedAlert};
-use craft_ui::runtime::env::{Env, WindowKey, with_values};
+use craft_ui::runtime::env::{Env, with_values};
 use craft_ui::runtime::focus::{self, FocusPolicy, FocusTarget, Initial};
-use craft_ui::shell::WindowDialogs;
 use craft_ui::{
     bars::{BarItem, BarItems},
     canvas::{ViewCommands, ViewRequest},
@@ -323,8 +323,10 @@ fn graph_tools(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     toolbar_toggle(ui, "Parent toolbar", "mc-copy", &mut prefs.show_parent_toolbar);
     link_mode_menu(ui);
     Divider::vertical().show(ui);
-    reset_menu(app, ui);
-    tools_menu(app, ui);
+    if material_graph(app) {
+        reset_menu(app, ui);
+        tools_menu(app, ui);
+    }
     remove_unused_menu(app, ui);
     toolbar_toggle(ui, "Node alignment tools", "mc-alignment", &mut app.ui.prefs.show_align_tools);
 }
@@ -385,16 +387,15 @@ fn reset_menu(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     let label = tr("Reset");
     let button = menu_button(ui, tool_icon("mc-timing"), label);
     let mut reset = false;
-    let graph = app.session.graph().is_ok();
     dropdown::show(ui, label, &button, |ui| {
-        reset = MenuItem::new(tr("Reset all")).enabled(graph).show(ui).ran;
+        reset = MenuItem::new(tr("Reset all")).show(ui).ran;
     });
     if reset {
         app.run("graph.resetComputed", json!({}));
     }
 }
 
-/// Whether the open editor shows a material graph, the graph the clean-up commands work on.
+/// Only a material graph offers Reset, Tools and recursive cleanup.
 fn material_graph(app: &MaterialCraftApp) -> bool {
     app.function_editor.is_none() && !crate::pattern::active(app) && app.session.graph().is_ok_and(|graph| graph.function.is_none())
 }
@@ -407,24 +408,27 @@ fn remove_unused_menu(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     let material = material_graph(app);
     let mut functions = None;
     dropdown::show(ui, label, &button, |ui| {
-        dropdown::heading(ui, label);
-        if MenuItem::new(tr("This graph only")).enabled(material).show(ui).ran {
+        if MenuItem::new(tr("Remove unused nodes for this graph only")).show(ui).ran {
             functions = Some(false);
         }
 
-        if MenuItem::new(tr("This graph and parameter functions")).enabled(material).show(ui).ran {
+        if material && MenuItem::new(tr("Remove unused nodes for this graph and parameter functions")).show(ui).ran {
             functions = Some(true);
         }
     });
-    if let Some(functions) = functions
-        && let Some(removed) = app.run("graph.removeUnused", json!({"functions": functions}))
-    {
+    let Some(functions) = functions else { return };
+
+    // An embedded editor owns its own output. Keep its parent graph out of the edit
+    let target = if let Some(editor) = &app.function_editor {
+        json!({"graph": editor.graph, "function": editor.command_target()})
+    } else if let Some(editor) = &app.pattern_editor {
+        json!({"graph": editor.graph, "pattern": editor.node.0})
+    } else {
+        json!({"functions": functions})
+    };
+    if let Some(removed) = app.run("graph.removeUnused", target) {
         let count = removed["nodes"].as_u64().unwrap_or(0) + removed["functionNodes"].as_u64().unwrap_or(0);
-        let message = format!("{count} {}", tr("node(s) removed from this graph. See Console for details."));
-        let alert = HostedAlert::new(Alert::new(tr("Clean graph(s)"), message));
-        WindowDialogs::of(ui.ctx(), &WindowKey::main()).with(|host| {
-            host.open(alert);
-        });
+        cleanup::report(ui, count);
     }
 }
 
@@ -432,22 +436,21 @@ fn remove_unused_menu(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
 fn tools_menu(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     let label = tr("Tools");
     let button = menu_button(ui, tool_icon("mc-wrench"), label);
-    let material = material_graph(app);
     let (mut clean, mut reexport, mut psd) = (false, false, false);
     dropdown::show(ui, label, &button, |ui| {
         // Clean uses the single-graph action without the report dialog
-        clean = MenuItem::new(tr("Clean")).enabled(material).show(ui).ran;
+        clean = MenuItem::new(tr("Clean")).show(ui).ran;
         Divider::horizontal().show(ui);
         if MenuItem::new(tr("Export outputs...")).show(ui).ran {
             crate::menus::invoke(app, &ui.ctx().clone(), "ui.export");
         }
 
-        if MenuItem::new(tr("Reexport outputs")).enabled(material).show(ui).ran {
+        if MenuItem::new(tr("Reexport outputs")).show(ui).ran {
             reexport = true;
         }
         if !cfg!(target_arch = "wasm32") {
             Divider::horizontal().show(ui);
-            psd = MenuItem::new(tr("Export layered PSD...")).enabled(material).show(ui).ran;
+            psd = MenuItem::new(tr("Export layered PSD...")).show(ui).ran;
         }
     });
     if clean {
@@ -483,23 +486,20 @@ pub(super) fn stack_checkbox(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
         return;
     }
 
-    // Craft measures the box from the icon token. Allocate a full button square and keep one keyboard stop.
+    // Craft measures the box from the icon token. Allocate a full button square and keep one keyboard stop
     let slot = |ui: &mut egui::Ui, size: egui::Vec2| {
         Row::new().least_points(size.x).least_height(craft_ui::contract::LeastHeight::Points(size.y)).show(ui, |_, _| {}).output.rect
     };
     let square = slot(ui, egui::Vec2::splat(env.tokens.size.control.sm));
     let checked = app.ui.prefs.align_stack;
     let stack = Checkbox::new(Bind::bound(&mut app.ui.prefs.align_stack)).label(name).tooltip(tooltip);
-    let check = crate::toolbar::checkbox::show_at(ui, stack, square, checked);
-
     let room = crate::toolbar::checkbox::caption_size(ui, name);
     let mut rect = slot(ui, room);
     rect.set_center(egui::pos2(rect.center().x, square.center().y));
     let label = Text::new(name).tooltip(tooltip).show_at(ui, rect);
-    if label.rect.is_positive()
-        && !craft_ui::runtime::measure::active(ui.ctx())
-        && ui.interact(label.rect, label.id.with("toggle"), egui::Sense::CLICK).clicked()
-    {
+    let target = crate::toolbar::checkbox::caption_target(ui, &label);
+    let check = crate::toolbar::checkbox::show_at(ui, stack, square, checked, target.as_ref());
+    if target.is_some_and(|response| response.clicked()) {
         check.response.request_focus();
         app.ui.prefs.align_stack = !app.ui.prefs.align_stack;
     }
@@ -514,10 +514,12 @@ fn alignment_items() -> Vec<BarItem> {
 /// Keep Stack above the alignment grid so a translated caption cannot shift the first button.
 pub(super) fn alignment_panel(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     const PER_ROW: usize = 3;
-    Row::new().show(ui, |ui, _| stack_checkbox(app, ui));
-    for row in alignment_items().chunks(PER_ROW) {
-        BarItems::new(row.to_vec()).glyphs(GlyphRole::Tool).show(ui);
-    }
+    crate::appearance::dialog::fields().show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| stack_checkbox(app, ui));
+        for row in alignment_items().chunks(PER_ROW) {
+            BarItems::new(row.to_vec()).glyphs(GlyphRole::Tool).show(ui);
+        }
+    });
 }
 
 /// The align, distribute and snap buttons in one row.

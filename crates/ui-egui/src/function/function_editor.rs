@@ -19,9 +19,10 @@ pub struct FunctionEditor {
     pub(crate) selected_wires: Selection<u64>,
     pub(crate) inspected_node: Option<u32>,
     pub target: FunctionTarget,
+    /// Graph coordinates used by commands such as Add Node and Paste.
     pub(super) menu_at: Pos2,
-    /// Whether the canvas menu is open, and the node it was opened on (`None` for the empty canvas).
-    pub(super) menu_open: bool,
+    /// The original screen point while the canvas menu is open.
+    pub(super) menu_anchor: Option<Pos2>,
     pub(super) menu_node: Option<u32>,
     /// The link whose menu is open: the framework reports the right click once, and the menu is drawn on every pass
     /// until it closes.
@@ -52,12 +53,12 @@ pub(super) fn wires(graph: &FunctionGraph) -> impl Iterator<Item = FunctionWire>
 }
 
 impl FunctionEditor {
-    /// Opens the canvas menu at `at`, a point of the graph, for `node` or the empty canvas.
-    pub(super) fn open_menu(&mut self, at: Pos2, node: Option<u32>) {
-        self.menu_at = at;
+    /// Capture both coordinates from the view on screen, even if the camera is still moving toward a new zoom.
+    pub(super) fn open_menu(&mut self, view: &CanvasView, at: Pos2, node: Option<u32>) {
+        self.menu_anchor = Some(at);
+        self.menu_at = super::canvas::to_graph(view, at);
         self.menu_node = node;
         self.menu_wire = None;
-        self.menu_open = true;
     }
 
     /// The selected wires, as references, in the order they were picked; a wire no longer in the graph is left out.
@@ -90,7 +91,7 @@ impl FunctionEditor {
             selected_wires: Selection::default(),
             inspected_node: None,
             menu_at: Pos2::ZERO,
-            menu_open: false,
+            menu_anchor: None,
             menu_node: None,
             menu_wire: None,
             open_reference: None,

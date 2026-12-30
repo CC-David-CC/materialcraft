@@ -118,8 +118,6 @@ pub struct Tokens {
     pub row_hover: Color32,
     /// Selected row background.
     pub row_selected: Color32,
-    /// Hairlines inside cards.
-    pub separator: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     pub text_strong: Color32,
@@ -127,26 +125,12 @@ pub struct Tokens {
     pub accent: Color32,
     /// Buttons filled with the accent (white lettering).
     pub accent_strong: Color32,
-    /// Selection and drop target fills.
-    pub accent_dim: Color32,
     /// Text fields.
     pub field: Color32,
-    pub field_border: Color32,
-    /// Flat button faces.
-    pub button: Color32,
     /// Slider rails and outlines that must show on a card.
     pub button_border: Color32,
     /// The well behind an active tool or a toggled button.
     pub tool_active: Color32,
-    pub danger: Color32,
-    /// Warnings and the mask-view marker.
-    pub warning: Color32,
-    /// Background shared by the canvas and both previews.
-    pub viewport: Color32,
-    /// Lettering drawn over the views.
-    pub viewport_text: Color32,
-    /// The accent drawn over the views.
-    pub viewport_accent: Color32,
     pub radius: u8,
 }
 
@@ -169,23 +153,14 @@ impl Tokens {
             row: ink(c.surface.panel),
             row_hover: ink(c.state.hover),
             row_selected: ink(c.state.selected),
-            separator: ink(c.line.divider),
             text: ink(c.text.normal),
             text_dim: ink(c.text.muted),
             text_strong: ink(c.text.normal),
             accent: ink(c.accent.indicator),
             accent_strong: ink(c.accent.fill),
-            accent_dim: ink(c.accent.soft),
             field: ink(c.surface.sunken),
-            field_border: ink(c.line.control_edge),
-            button: ink(c.surface.control),
             button_border: ink(c.line.button_edge),
             tool_active: ink(c.state.selected),
-            danger: ink(c.status.bad.text),
-            warning: ink(c.status.warn.text),
-            viewport: ink(c.surface.canvas),
-            viewport_text: ink(c.text.normal),
-            viewport_accent: ink(c.accent.indicator),
             radius: tokens.shape.radius.control.round() as u8,
         }
     }
@@ -209,8 +184,9 @@ impl Tokens {
         if accent == Accent::Theme {
             return self;
         }
+
         let fill = craft_ui::style::rgba_color(crate::appearance::graphite::accent_fill(self.brightness, accent));
-        Self { accent: fill, accent_strong: fill, accent_dim: fill, row_selected: fill, tool_active: fill, viewport_accent: fill, ..self }
+        Self { accent: fill, accent_strong: fill, row_selected: fill, tool_active: fill, ..self }
     }
 
     /// Follow the running app's accent, including a change applied in Preferences.

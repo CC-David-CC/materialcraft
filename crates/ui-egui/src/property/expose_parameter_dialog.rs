@@ -1,9 +1,9 @@
 use crate::toolbar::dropdown::Picker as _;
 use crate::{MaterialCraftApp, i18n::tr};
-use craft_ui::contract::{Bind, Entry, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel};
+use craft_ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::dialog::HeldAnswer;
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::{Field, FieldGroup, Help};
+use craft_ui::form::{Field, Help};
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::pickers::{ComboBox, Select};
 use craft_ui::runtime::env::{Env, Label, with_values};
@@ -90,40 +90,55 @@ impl ExposeParameterDialog {
 
         let Self { target, node, parameter, mut draft, mut held } = dialog;
         let issue = validation(&draft.0, app);
-        // A pending draft opens this form even if another dialog was just canceled.
+
+        // A pending draft opens this form even if another dialog was just canceled
         let mut open = true;
         let mut form =
             FormDialog::new(tr("Expose Parameter"), Bind::bound(&mut draft)).opened(Bind::bound(&mut open)).held(&mut held).ok_enabled(issue.is_none());
         let env = Env::of(ui);
         let graphite = crate::appearance::is_graphite(&env);
         let size = graphite.then(|| {
-            // Keep the footer in place when the chosen editor adds or removes its limits.
-            // Allow thirteen field rows, the extra description lines, help and a validation message.
+            // Reserve thirteen rows plus description, help and validation to stabilize the footer
             let tokens = &env.tokens;
-            let row = crate::toolbar::field_height(tokens) + tokens.space.gap.row;
+            let row = crate::toolbar::field_height(tokens) + tokens.space.gap.item;
             egui::vec2(tokens.size.dialog.wrap, 13.0 * row + 5.0 * tokens.typography.body.line_height)
         });
-        form = form.shaped(move |dialog| {
-            let dialog = dialog.id_salt("expose-parameter");
-            if let Some(size) = size { dialog.resizable(true).default_body_size(size) } else { dialog }
-        });
         if let Some((_, message)) = issue {
-            // A rule whose field is hidden still explains the disabled OK.
+            // A rule whose field is hidden still explains the disabled OK
             form = form.ok_reason(tr(message));
         }
-        let output = form.show(ui, |ui, _, draft| {
-            Text::new(Self::help()).shade(Shade::Muted).show(ui);
-            with_values(
-                ui,
-                |values| {
-                    if graphite {
-                        values.set(NumberLook::Plain);
-                    }
-                },
-                |ui| fields(app, ui, &mut draft.0, graphite),
-            );
-            validation(&draft.0, app).is_none()
-        });
+        let reason = issue.map(|(_, message)| tr(message).into());
+        let output = crate::appearance::dialog::show_form(
+            ui,
+            form,
+            move |dialog| {
+                let dialog = dialog.id_salt("expose-parameter");
+                if let Some(size) = size { dialog.resizable(true).default_body_size(size) } else { dialog }
+            },
+            None,
+            reason,
+            |ui, draft| {
+                if graphite {
+                    let body = crate::appearance::dialog::form(ui, |ui| {
+                        let area = ui.available_rect_before_wrap();
+                        let help = Text::new(Self::help()).shade(Shade::Muted).show(ui);
+                        crate::appearance::dialog::section_rule(ui, area.with_max_y(help.rect.bottom()));
+                        with_values(
+                            ui,
+                            |values| {
+                                values.set(NumberLook::Plain);
+                            },
+                            |ui| fields(app, ui, &mut draft.0),
+                        );
+                    });
+                    crate::appearance::dialog::footer_rule(ui, body);
+                } else {
+                    Text::new(Self::help()).shade(Shade::Muted).show(ui);
+                    fields(app, ui, &mut draft.0);
+                }
+                validation(&draft.0, app).is_none()
+            },
+        );
         if !open || output.closed.is_some() {
             return;
         }
@@ -137,7 +152,7 @@ impl ExposeParameterDialog {
                     return;
                 }
             } else {
-                // `app.run` already toasted the engine's reason.
+                // `app.run` already toasted the engine's reason
                 held.refuse(tr("The input could not be added.").into(), filed);
             }
         }
@@ -155,7 +170,7 @@ fn row(label: &'static str, issue: Option<(&'static str, &'static str)>) -> Fiel
     }
 }
 
-fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedParameter, graphite: bool) {
+fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedParameter) {
     let issue = validation(input, app);
     let groups: std::collections::BTreeSet<String> =
         app.session.graph().into_iter().flat_map(|graph| &graph.exposed).map(|exposed| exposed.group.clone()).filter(|group| !group.is_empty()).collect();
@@ -164,9 +179,7 @@ fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedPara
     let editor = input.editor();
     let with_limits = matches!(editor, ParameterEditor::Slider | ParameterEditor::Input | ParameterEditor::Color | ParameterEditor::Angle);
 
-    let group = FieldGroup::new(tr("Expose Parameter"));
-    let group = if graphite { group.labels(LabelScheme::Inspector) } else { group };
-    let _ = group.show(ui, |ui, _| {
+    let _ = crate::appearance::dialog::field_group(ui, tr("Expose Parameter")).show(ui, |ui, _| {
         let _ = row("Identifier", issue).show(ui, |ui, _| {
             let _ = TextField::new(tr("Identifier"), Bind::bound(&mut input.id)).show(ui);
         });
@@ -197,7 +210,8 @@ fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedPara
                 input.editor = Some(picked);
             }
         });
-        // The field provides the caption here. Only a check box carries its own visible label.
+
+        // The field provides the caption here. Only a check box carries its own visible label
         let mut default = row("Default", issue);
         if matches!(input.default, Value::Bool(_)) && input.widget.as_ref().is_none_or(|w| w.name != "enumbuttons") {
             default = default.side(SideLabel::new().kind(LabelKind::Hidden));

@@ -1,9 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use craft_ui::canvas::{HandTool, NavigationOptions};
 use craft_ui::primitives::Revision;
 use egui::Pos2;
 use materialcraft_engine::View2d;
+use materialcraft_engine::core::{Graph, GraphData, NodeId};
 use materialcraft_engine::image::Image;
 use materialcraft_engine::nodes::atomic::MaterialImage;
 
@@ -17,6 +18,8 @@ type DisplayPixels = (u32, u32, Arc<Vec<u8>>);
 /// What the 2D view keeps between frames
 pub struct View2dState {
     pub(super) pinned: Option<super::pinned_image::PinnedImage>,
+    /// A successful source lookup is valid until the node or graph snapshot changes
+    validated_source: Option<(NodeId, Weak<GraphData>)>,
     /// Last image viewport, for the modified right drag gestures
     pub(crate) viewport: egui::Rect,
     /// Longest side of the last painted 2D viewport, in physical screen pixels
@@ -56,6 +59,8 @@ pub struct View2dState {
     pub(super) parent_size: Option<(u64, usize, [u32; 2])>,
     /// The pixel the pointer was last over, from the top-left corner
     pub(super) hover: Option<[u32; 2]>,
+    /// A user can pan with the primary button without closing Information or losing its sample.
+    pub(crate) sampler_paused: bool,
     /// The UV edges of the 3D view's mesh, keyed by the mesh
     pub(super) uv_edges: Option<(String, Arc<Vec<[Pos2; 2]>>)>,
     /// The canvas tool a primary drag pans with while the Information panel is closed; it keeps its drag and glide
@@ -64,6 +69,21 @@ pub struct View2dState {
 }
 
 impl View2dState {
+    pub(super) fn source_exists(&mut self, graph: &Graph, id: NodeId) -> bool {
+        let snapshot = graph.weak_snapshot();
+        if self.validated_source.as_ref().is_some_and(|(source, saved)| *source == id && saved.ptr_eq(&snapshot)) {
+            return true;
+        }
+
+        // An unresolved source must leave the viewer free to pick up a later cook
+        if graph.node(id).is_err() {
+            return false;
+        }
+
+        self.validated_source = Some((id, snapshot));
+        true
+    }
+
     /// Materialize the displayed grid only when a caller requests a screenshot.
     pub fn screenshot_pixels(&self) -> Option<(u32, u32, Arc<Vec<u8>>)> {
         self.shown_revision?;
@@ -138,6 +158,7 @@ impl Default for View2dState {
     fn default() -> Self {
         View2dState {
             pinned: None,
+            validated_source: None,
             viewport: egui::Rect::NOTHING,
             viewport_side: None,
             shown: None,
@@ -159,6 +180,7 @@ impl Default for View2dState {
             image_size: None,
             parent_size: None,
             hover: None,
+            sampler_paused: false,
             uv_edges: None,
             hand: HandTool::new(NavigationOptions::default()),
         }

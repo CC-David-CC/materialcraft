@@ -11,9 +11,8 @@ use crate::{
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Selection, SelectionChange};
 use craft_theme::variant::Tone;
 use craft_ui::{
-    contract::{Bind, CollectionEvent, DropAt, DropKind, DropPlace, HoverKeys, LeadSource, ListDrag, Props as _, SelectMode, ShowContainer as _},
+    contract::{Bind, CollectionEvent, DropAt, DropKind, DropPlace, HoverKeys, LeadSource, ListDrag, Props as _, SelectMode},
     list::{List, ListRow},
-    menu::Menu,
     primitives::IconSpec,
     runtime::env::Env,
 };
@@ -133,10 +132,10 @@ impl ExplorerRows {
         ExplorerRows { rows, index, graph_paths: Arc::new(graph_paths) }
     }
 
-    fn row(&self, session: &Session, key: &ExplorerTarget, ctx: &egui::Context, graphite: bool) -> ListRow<'static> {
-        let Some(row) = self.index.get(key).and_then(|at| self.rows.get(*at)) else { return ListRow::spacer() };
+    fn row(&self, session: &Session, at: usize, ctx: &egui::Context, graphite: bool) -> ListRow<'static> {
+        let row = &self.rows[at];
 
-        // The image used on a node has extra padding. Use the full icon slot in the Explorer.
+        // The image used on a node has extra padding. Use the full icon slot in the Explorer
         let icon = match (&row.target, row.icon) {
             (ExplorerTarget::Package { .. }, _) if graphite => "package",
             (_, "mc-node-bitmap") if graphite => "image-bold",
@@ -144,7 +143,7 @@ impl ExplorerRows {
             _ => row.icon,
         };
         let line = ListRow::new(row.name.clone()).depth(row.depth);
-        let line = if let ExplorerTarget::Graph { document, index } = key
+        let line = if let ExplorerTarget::Graph { document, index } = &row.target
             && let Ok(package) = session.package(*document)
             && let Some(graph) = package.graphs.get(*index)
             && let Some(image) = crate::thumbs::GraphIcon::from_package(package, &graph.icon)
@@ -402,7 +401,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) -> Output {
             }))
             .selection(Bind::bound(&mut selection));
         let graphite = crate::appearance::is_graphite(&Env::of(ui));
-        crate::sidebar::tree(ui, list, &rows, |key| rows.row(session, key, &ctx, graphite))
+        crate::sidebar::tree(ui, list, &rows, |at| rows.row(session, at, &ctx, graphite))
     };
 
     let (session, state) = (&app.session, &mut app.ui.explorer);
@@ -477,17 +476,8 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) -> Output {
 
     // Menu::context needs the request on every pass while the menu is open
     if let Some(request) = &list.menu {
-        match &request.key {
-            ExplorerTarget::Node { document, graph, node } => {
-                if *document == app.session.document_id {
-                    let rows = crate::material_preview_menu::rows(app, *graph, *node);
-                    let _ = Menu::context(tr("Port menu"), &list.response).show(ui, |ui, _| craft_menu::context::rows(ui, &rows));
-                }
-            }
-            target => {
-                context_menu::show(ui, &list.response, target, super::graph_path(app, target).as_deref(), super::bundled(app, ui.ctx(), target.document()))
-            }
-        }
+        let target = &request.key;
+        context_menu::show(ui, &list.response, target, super::graph_path(app, target).as_deref(), super::bundled(app, ui.ctx(), target.document()));
     }
 
     out

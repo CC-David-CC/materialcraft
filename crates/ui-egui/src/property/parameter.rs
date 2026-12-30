@@ -12,10 +12,10 @@ use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientStops, Sto
 use craft_imaging::ui::histogram::ChannelColor;
 use craft_imaging::ui::{Curve as CurveShape, CurveChannel, CurveEditor, PointHandles};
 use craft_theme::Srgba;
-use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::form::{FieldDecimals, SliderField, SliderFieldLayout};
+use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::text::TextField;
@@ -222,7 +222,7 @@ fn turns_after_dial(turns: f64, reading: f64) -> f64 {
     (degrees + change) / 360.0
 }
 
-/// An angle row: a dial for its direction (0 left, clockwise) above two sliders, turns and degrees, of the same value. The value is
+/// An angle row: a dial for its direction (0 left, clockwise) beside two sliders, turns and degrees, of the same value. The value is
 /// stored in turns and never wrapped, so more than one turn stays as it was typed, up to the parameter's hard limits.
 fn angle_row(
     app: &mut MaterialCraftApp,
@@ -249,14 +249,49 @@ pub(crate) fn angle_control(
     reset: bool,
 ) -> EditEvents<f32> {
     let degrees = turns * 360.0;
-    let dial = AngleDial::new(Bind::given(dial_reading(degrees - 90.0)))
-        .label(format!("{label} {}", tr("direction")))
-        .range(-180.0..=180.0)
-        .orientation(AngleOrientation::Clockwise)
-        .value_text(craft_ui::runtime::env::Env::of(ui).units().text(UnitKind::Degrees, degrees, 0..=3))
-        .show(ui);
+    let turns_label = format!("{label} {}", tr("in turns"));
+    let drag = ui.make_persistent_id(("angle drag", &key));
 
-    let (low, high) = (*typed.start(), *typed.end());
+    // Typing can extend either track up to the engine limits
+    let range = soft_track(ui, key, nominal, turns, &typed, reset);
+    let degree_range = range.start() * 360.0..=range.end() * 360.0;
+    let limits = (*typed.start(), *typed.end());
+    super::dial_and_sliders(ui)
+        .fill_width()
+        .show(ui, |ui, _| {
+            let mut edits = dial_edits(ui, drag, label, turns, limits);
+            let sliders = Stack::new().fill_width().show(ui, |ui, _| {
+                let turn_field = slider(&turns_label, turns, range.clone(), 3).typed_range(typed.clone()).unit(tr("turns"));
+                let mut events = super::slider_events(ui, |ui| turn_field.show(ui)).map(|shown| shown as f32);
+                let degree_field =
+                    slider(label, degrees, degree_range.clone(), 1).typed_range(limits.0 * 360.0..=limits.1 * 360.0).unit_kind(UnitKind::Degrees);
+                events.extend(super::slider_events(ui, |ui| degree_field.show(ui)).map(|shown| (shown / 360.0) as f32));
+                events
+            });
+            edits.extend(sliders.inner.unwrap_or_default());
+            edits
+        })
+        .inner
+        .unwrap_or_default()
+}
+
+fn dial_edits(ui: &mut Ui, drag: egui::Id, label: &str, turns: f64, (low, high): (f64, f64)) -> EditEvents<f32> {
+    let degrees = turns * 360.0;
+
+    // Echo dial turns to avoid rounding and signed half-turn jumps during drags
+    let previous = ui.data(|data| data.get_temp::<(f32, f64)>(drag));
+    let reading = previous.filter(|(stored, _)| f64::from(*stored) == turns).map_or_else(|| dial_reading(degrees - 90.0), |(_, angle)| angle);
+    let env = craft_ui::runtime::env::Env::of(ui);
+    let Some(dial) = crate::toolbar::angle_dial(ui, || {
+        AngleDial::new(Bind::given(reading))
+            .label(format!("{label} {}", tr("direction")))
+            .range(-180.0..=180.0)
+            .orientation(AngleOrientation::Clockwise)
+            .value_text(env.units().text(UnitKind::Degrees, degrees, 0..=3))
+    }) else {
+        return EditEvents::new();
+    };
+
     let id = dial.response.id;
 
     // Only update an attached dial because the sizing pass may omit it
@@ -289,17 +324,17 @@ pub(crate) fn angle_control(
         events.push(EditEvent::set(craft_behavior::value::Mixed::Same(turns), (value / 360.0).clamp(low, high), label.into(), None));
         edits.extend(events.map(|v| v as f32));
     } else {
-        edits.extend(dial.events.map(|reading| turns_after_dial(turns, reading + 90.0).clamp(low, high) as f32));
+        let to_turns = |reading| turns_after_dial(turns, reading + 90.0).clamp(low, high) as f32;
+        match dial.events.iter().next_back() {
+            Some(EditEvent::Update { value, .. }) => {
+                ui.data_mut(|data| data.insert_temp(drag, (to_turns(*value), *value)));
+            }
+            Some(_) => ui.data_mut(|data| data.remove::<(f32, f64)>(drag)),
+            None => {}
+        }
+        edits.extend(dial.events.map(to_turns));
     }
 
-    // Typing can extend either track up to the engine limits
-    let turns_label = format!("{label} {}", tr("in turns"));
-    let range = soft_track(ui, key, nominal, turns, &typed, reset);
-    let degree_range = range.start() * 360.0..=range.end() * 360.0;
-    let turn_field = slider(&turns_label, turns, range, 3).typed_range(typed.clone()).unit(tr("turns"));
-    edits.extend(super::slider_events(ui, |ui| turn_field.show(ui)).map(|shown| shown as f32));
-    let degree_field = slider(label, degrees, degree_range, 1).typed_range(typed.start() * 360.0..=typed.end() * 360.0).unit_kind(UnitKind::Degrees);
-    edits.extend(super::slider_events(ui, |ui| degree_field.show(ui)).map(|shown| (shown / 360.0) as f32));
     edits
 }
 
@@ -609,7 +644,7 @@ fn literal_at(
 
             let (import_label, import_command) =
                 if is_svg_node { (tr("Import SVG..."), "file.importVector") } else { (tr("Import bitmap..."), "file.importBitmap") };
-            if target == GraphTarget::active(&app.session) && Button::new(import_label).icon(IconId::new("mc-folder")).show(ui).clicked() {
+            if target == GraphTarget::active(&app.session) && super::action_button(ui, import_label).icon(IconId::new("mc-folder")).show(ui).clicked() {
                 crate::menus::invoke(app, ui.ctx(), import_command);
             }
         }
@@ -748,6 +783,7 @@ fn literal_at(
                         json!(Value::Gradient(updated))
                     });
                 }
+
                 // The stop's own well and keyboard activation open the same picker as a color parameter
                 let owner = (target, node, parameter.id, index);
                 if output.color_requested.is_some() {

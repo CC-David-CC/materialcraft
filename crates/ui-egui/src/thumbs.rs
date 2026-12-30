@@ -1,7 +1,11 @@
 //! The app's thumbnail sources: node faces, library previews and template pictures, each over its own framework
 //! `Thumbnails` store kept in the context.
 
-use std::collections::BTreeMap;
+use self::card_keys::CardKeys;
+use crate::native_dialogs::GraphRef;
+use materialcraft_engine::core::NodeId;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use craft_host::queue::Cancel;
@@ -19,6 +23,9 @@ pub struct Thumbs {
     #[cfg(not(target_arch = "wasm32"))]
     persistence: Option<preview_cache_settings::PreviewCacheMaintenance>,
     clear_epoch: u64,
+    node_keys: RefCell<HashMap<GraphRef, CardKeys>>,
+    next_node_key: Cell<u64>,
+    last_package_generation: Cell<u64>,
     last_pending_face: std::cell::Cell<Option<u64>>,
 }
 
@@ -37,6 +44,7 @@ pub(crate) use graph_icon::GraphIcon;
 /// The largest texture uploaded for a node card, shared across graph zoom and display scale.
 use materialcraft_engine::eval::NODE_FACE_SIDE;
 const NODE_THUMB_STORE: &str = "materialcraft-node-thumbs";
+const CARD_THUMB_STORE: &str = "materialcraft-card-thumbs";
 const TEMPLATE_STORE: &str = "materialcraft-template-thumbs";
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,14 +54,13 @@ mod preview_cache_settings;
 #[path = "preview_disk_cache.rs"]
 mod preview_disk_cache;
 
-/// The key of a node output's picture: the cook hash and the output port.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NodeThumb {
-    /// The cook result's key.
-    pub cook: u64,
-    /// The output port.
-    pub port: usize,
-}
+mod node_thumb;
+pub use node_thumb::NodeThumb;
+mod card_keys;
+mod card_thumb;
+pub(crate) use card_thumb::CardThumb;
+mod card_picture;
+pub(crate) use card_picture::CardPicture;
 
 /// The key of a library picture: a node's preview or a library graph's.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -198,17 +205,62 @@ pub use template_source::TemplateSource;
 impl Thumbs {
     /// The store of node output pictures, kept in the context.
     pub fn nodes(&self, ctx: &egui::Context) -> Thumbnails<NodeThumb> {
+        self.node_store(ctx, NODE_THUMB_STORE)
+    }
+
+    pub(crate) fn cards(&self, ctx: &egui::Context) -> Thumbnails<CardThumb> {
+        self.node_store(ctx, CARD_THUMB_STORE)
+    }
+
+    fn node_store<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(&self, ctx: &egui::Context, name: &'static str) -> Thumbnails<K> {
         let options = ThumbnailOptions::new().max_side(NODE_FACE_SIDE).lanes(usize::from(!cfg!(target_arch = "wasm32")));
         #[cfg(not(target_arch = "wasm32"))]
         let options = options.jobs(craft_host::default_jobs());
-        Thumbnails::in_context(ctx, NODE_THUMB_STORE, options)
+        Thumbnails::in_context(ctx, name, options)
     }
 
-    pub(crate) fn node_face<'a, T>(&self, ctx: &egui::Context, store: &Thumbnails<NodeThumb>, key: &NodeThumb, image: &'a T) -> TextureState
+    pub(crate) fn card_graph(&self, app: &crate::MaterialCraftApp) -> GraphRef {
+        let generation = app.session.package_generation();
+
+        // Direct engine replacements bypass the command completion hook
+        if self.last_package_generation.replace(generation) != generation {
+            self.node_keys.borrow_mut().retain(|key, _| key.current_graph(&app.session).is_some());
+        }
+
+        GraphRef::for_cards(app)
+    }
+
+    pub(crate) fn card_key(&self, session: &materialcraft_engine::Session, graph: &GraphRef, id: NodeId) -> egui::Id {
+        let mut keys = self.node_keys.borrow_mut();
+        let nodes = match keys.get_mut(graph) {
+            Some(nodes) => nodes,
+            None => keys.entry(graph.clone()).or_default(),
+        };
+
+        nodes.key(session, id, || {
+            let key = self.next_node_key.get();
+            self.next_node_key.set(key.wrapping_add(1));
+            egui::Id::unique((graph, key))
+        })
+    }
+
+    // Undo can rewind the allocator even if the removed card never gets another paint
+    pub(crate) fn retire_missing_cards(&mut self, session: &materialcraft_engine::Session, document: u64) {
+        self.node_keys.get_mut().retain(|key, nodes| {
+            if key.document() != document {
+                return session.package(key.document()).is_ok();
+            }
+
+            let Some(graph) = key.current_graph(session) else { return false };
+            nodes.retain_live(graph)
+        });
+    }
+
+    pub(crate) fn node_face<'a, T>(&self, ctx: &egui::Context, store: &Thumbnails<CardThumb>, key: &CardThumb, face: CardPicture<'a, T>) -> TextureState
     where
-        NodeFace<'a, T>: ThumbSource<NodeThumb>,
+        CardPicture<'a, T>: ThumbSource<CardThumb>,
     {
-        let state = NodeFace { image }.state(ctx, store, key);
+        let state = face.state(ctx, store, key);
         if matches!(state, TextureState::Loading { .. }) {
             self.last_pending_face.set(Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)));
         }
@@ -223,8 +275,8 @@ impl Thumbs {
             1 => ctx.request_repaint(),
             _ => {
                 // Service the loader using a port index that no output can have
-                let loader = craft_ui::primitives::TextureLoader::in_context(ctx, NODE_THUMB_STORE, Default::default());
-                let _ = loader.ask(ctx, &NodeThumb { cook: 0, port: usize::MAX }, Revision::new(0), Priority::VISIBLE);
+                let loader = craft_ui::primitives::TextureLoader::in_context(ctx, CARD_THUMB_STORE, Default::default());
+                let _ = loader.ask(ctx, &CardThumb { node: egui::Id::NULL, port: usize::MAX }, Revision::new(0), Priority::VISIBLE);
                 self.last_pending_face.set(None);
             }
         }
@@ -276,10 +328,9 @@ impl Thumbs {
         Thumbnails::in_context(ctx, "materialcraft-bundled-templates", options)
     }
 
-    /// Paint straight onto the selectable card so a cutout material never
-    /// inherits the thumbnail library's opaque cell and border.
-    pub(crate) fn paint_template(&self, ui: &egui::Ui, picture: egui::Rect, id: &str) -> bool {
-        let ctx = ui.ctx();
+    /// Use the Library's image treatment for rendered and bundled template previews.
+    pub(crate) fn paint_template(&self, cx: &craft_ui::primitives::ContentPainterCx, picture: egui::Rect, id: &str) -> bool {
+        let ctx = cx.painter.ctx();
         let key = ThumbKey::Template(id.to_owned());
         let (store, request) = if template_preview::bundled(id).is_some() {
             (self.bundled_templates(ctx), ThumbRequest::exact(template_preview::PREVIEW_SIDE as f32, 1.0))
@@ -288,16 +339,17 @@ impl Thumbs {
         };
         let state = store.state(ctx, &TemplateSource, &key, &request, Priority::VISIBLE);
         if let Some(image) = state.shown() {
-            let size = image.size_vec2();
-            let scale = (picture.width() / size.x).min(picture.height() / size.y);
-            ui.painter().image(image.id, egui::Rect::from_center_size(picture.center(), size * scale), image.uv(), egui::Color32::WHITE);
+            crate::library::asset_picture(cx, picture, image, None);
             true
         } else {
-            ui.painter().add(egui::Shape::circle_stroke(picture.center(), picture.width() * 0.4, ui.visuals().widgets.inactive.bg_stroke));
+            let tokens = cx.style_cx().tokens;
+            let edge = egui::Stroke::new(tokens.stroke.thin, craft_ui::style::rgba_color(tokens.color.line.control_edge));
+            cx.painter.circle_stroke(picture.center(), picture.width() * 0.4, edge);
             false
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn template_source(&self) -> template_preview::TemplatePreview {
         template_preview::TemplatePreview {
             #[cfg(not(target_arch = "wasm32"))]
@@ -361,7 +413,9 @@ impl Thumbs {
 
     /// Drops every node output picture.
     pub fn clear_nodes(&self, ctx: &egui::Context) {
-        self.nodes(ctx).cache().clear(ctx);
+        self.nodes(ctx).retain(ctx, |_| false);
+        self.cards(ctx).retain(ctx, |_| false);
+        self.node_keys.borrow_mut().clear();
     }
 }
 
@@ -429,33 +483,150 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retiring_a_deleted_card_skips_unchanged_graphs() {
+        let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let keep = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
+        let remove = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
+        let active = app.thumbs.card_graph(&app);
+        let original = app.thumbs.card_key(&app.session, &active, keep);
+        app.thumbs.card_key(&app.session, &active, remove);
+
+        for name in ["First", "Second"] {
+            let mut graph = materialcraft_engine::core::Graph::new(name);
+            for _ in 0..1024 {
+                graph.add_node("uniform", [0.0; 2]);
+            }
+
+            let last = graph.nodes.last().unwrap().id;
+            app.session.graph = app.session.pkg.graphs.len();
+            app.session.pkg.graphs.push(graph);
+            app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), last);
+        }
+
+        app.session.graph = 0;
+        app.session.selection = vec![remove];
+        app.run("edit.delete", serde_json::json!({})).unwrap();
+
+        let keys = app.thumbs.node_keys.borrow();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys.values().map(|cards| cards.node_visits).sum::<usize>(), 1);
+        drop(keys);
+        assert_eq!(app.thumbs.card_key(&app.session, &active, keep), original);
+    }
+
+    #[test]
+    fn replacing_a_package_retires_only_its_thumbnail_keys() {
+        use serde_json::json;
+
+        let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let original_document = app.session.document_id;
+        let id = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
+        let original = app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), id);
+        app.run("file.new", json!({"newPackage":true, "template":"empty"})).unwrap();
+        let other = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
+        let mut previous = app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), other);
+
+        for _ in 0..4 {
+            let replacement = app.session.pkg.clone();
+            materialcraft_engine::file_cmds::replace_package(&mut app.session, replacement, None);
+            let current = app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), other);
+
+            assert_ne!(current, previous);
+            previous = current;
+        }
+
+        let retained = app.thumbs.node_keys.borrow().len();
+        app.run("package.activate", json!({"document":original_document})).unwrap();
+
+        assert_eq!(app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), id), original);
+        assert_eq!(retained, 2);
+
+        app.run("package.closeAll", json!({"discard":true})).unwrap();
+
+        assert!(app.thumbs.node_keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn queued_replacements_keep_completed_faces_across_annotation_history() {
+        let ctx = egui::Context::default();
+        let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let store = Thumbnails::in_context(&ctx, CARD_THUMB_STORE, ThumbnailOptions::new().lanes(0));
+        let id = app.session.graph_mut().unwrap().add_node("uniform", [0.0; 2]);
+        let old = Image::filled(16, 16, Kind::Gray, [0.25; 4]);
+        let replacement = Image::filled(512, 512, Kind::Gray, [0.75; 4]);
+        let draw = |app: &crate::MaterialCraftApp, image: &Image, cook| {
+            let graph = app.thumbs.card_graph(app);
+            let key = CardThumb { node: app.thumbs.card_key(&app.session, &graph, id), port: 0 };
+            let mut shown = None;
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                let picture = CardPicture { image, cook };
+                shown = app.thumbs.node_face(ui.ctx(), &store, &key, picture).shown().map(|texture| texture.id);
+            });
+
+            frame.textures_delta.clear();
+            (key, shown)
+        };
+        let (key, initial) = draw(&app, &old, 1);
+        assert!(initial.is_some());
+        let plane = Arc::downgrade(replacement.shared_data());
+
+        let (pending, shown) = draw(&app, &replacement, 2);
+        drop(replacement);
+
+        assert_eq!(key, pending);
+        assert_eq!(shown, initial);
+        assert!(plane.upgrade().is_some());
+        app.run("graph.comment.add", serde_json::json!({"at":[16, 32]})).unwrap();
+
+        for command in ["edit.undo", "edit.redo"] {
+            app.run(command, serde_json::json!({})).unwrap();
+
+            assert_eq!(app.thumbs.card_key(&app.session, &app.thumbs.card_graph(&app), id), key.node);
+        }
+
+        store.retain(&ctx, |_| false);
+
+        assert!(plane.upgrade().is_none());
+    }
+
+    #[test]
     fn a_graph_that_stops_drawing_releases_queued_planes_without_another_card_request() {
         let ctx = egui::Context::default();
         let thumbs = Thumbs::default();
 
         // Leave the reduction queued to control when it is abandoned
-        let store = Thumbnails::in_context(&ctx, NODE_THUMB_STORE, ThumbnailOptions::new().lanes(0));
-        let image = Image::filled(512, 512, Kind::Gray, [0.5; 4]);
-        let weak = Arc::downgrade(image.shared_data());
-        let key = NodeThumb { cook: 17, port: 0 };
+        let store = Thumbnails::in_context(&ctx, CARD_THUMB_STORE, ThumbnailOptions::new().lanes(0));
+        let images = [0.25, 0.5, 0.75].map(|gray| Image::filled(512, 512, Kind::Gray, [gray; 4]));
+        let planes = images.each_ref().map(|image| Arc::downgrade(image.shared_data()));
+        let keys = [1, 2, 3].map(|id| CardThumb { node: egui::Id::unique(("node", id)), port: 0 });
         let assert_no_thumbnail_updates = |mut frame: egui::FullOutput| {
             // These headless frames have no painter to take the font atlas update
             frame.textures_delta.set.remove(&egui::TextureId::default());
-            assert!(frame.textures_delta.is_empty(), "the queued thumbnail produced a texture update");
+            let empty = frame.textures_delta.is_empty();
+            frame.textures_delta.clear();
+
+            assert!(empty, "the queued thumbnail produced a texture update");
         };
 
         assert_no_thumbnail_updates(ctx.run_ui(Default::default(), |ui| {
-            assert!(matches!(thumbs.node_face(ui.ctx(), &store, &key, &image), TextureState::Loading { .. }));
+            for (key, image) in keys.iter().zip(&images) {
+                let face = CardPicture { image, cook: 17 };
+
+                assert!(matches!(thumbs.node_face(ui.ctx(), &store, key, face), TextureState::Loading { .. }));
+            }
+
             thumbs.finish_node_frame(ui.ctx());
         }));
-        drop(image);
-        assert!(weak.upgrade().is_some());
+        drop(images);
+
+        assert!(planes.iter().all(|plane| plane.upgrade().is_some()));
 
         for _ in 0..3 {
             assert_no_thumbnail_updates(ctx.run_ui(Default::default(), |ui| thumbs.finish_node_frame(ui.ctx())));
         }
-        assert!(weak.upgrade().is_none());
-        assert!(store.waited(&ctx, &key).is_none());
+
+        assert!(planes.iter().all(|plane| plane.upgrade().is_none()));
+        assert!(keys.iter().all(|key| store.waited(&ctx, key).is_none()));
     }
 
     #[test]
@@ -497,6 +668,7 @@ mod tests {
                 let ThumbRender::Later(job) = (NodeFace { image: &image }).render(&key, &request) else {
                     panic!("the graph frame must only enqueue the full reduction");
                 };
+
                 job
             };
             let cancelled = Cancel::new();
@@ -504,6 +676,7 @@ mod tests {
             assert!(matches!(queued()(&cancelled).unwrap(), LoadedPicture::Blank));
             let LoadedPicture::Image(picture) = queued()(&Cancel::new()).unwrap() else { panic!("missing face") };
             let mean = picture.pixels.iter().map(|p| f64::from(p.r())).sum::<f64>() / picture.pixels.len() as f64;
+
             assert!((mean - 255.0 / 64.0).abs() < 0.5, "stripe phase {phase} averaged {mean}");
         }
 
@@ -511,8 +684,10 @@ mod tests {
         let face = NodeFace { image: &strip };
         let ThumbRender::Later(job) = face.render(&key, &ThumbRequest::for_cell(4096.0, 1.0)) else { panic!("missing reduction") };
         let LoadedPicture::Image(picture) = job(&Cancel::new()).unwrap() else { panic!("missing strip") };
+
         assert_eq!(picture.size, [NODE_FACE_SIDE as usize, 2]);
         let (top, bottom) = picture.pixels.split_at(picture.size[0]);
+
         assert!(top.iter().all(|p| p.r() == 0) && bottom.iter().all(|p| p.r() == 255));
     }
 

@@ -179,13 +179,14 @@ fn base_functions(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget, 
             super::caption::variable(ui, tr(label), false);
             let key = ui.make_persistent_id(("graph-function", target, param));
             let Some(function) = driver else {
-                if Button::new(tr("Create function from stored value")).show(ui).clicked() {
+                if super::action_button(ui, tr("Create function from stored value")).show(ui).clicked() {
                     open_base_function(app, target, param);
                     ui.data_mut(|data| data.remove::<String>(key));
                 }
                 return;
             };
-            if Button::new(tr("Edit function graph...")).icon(IconId::new("mc-edit-graph")).show(ui).clicked() {
+
+            if super::action_button(ui, tr("Edit function graph...")).icon(IconId::new("mc-edit-graph")).show(ui).clicked() {
                 open_base_function(app, target, param);
             }
             let mut draft = ui.data(|data| data.get_temp::<String>(key)).unwrap_or_else(|| serde_json::to_string_pretty(function).unwrap_or_default());
@@ -195,7 +196,7 @@ fn base_functions(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget, 
                 ui.data_mut(|data| data.insert_temp(key, draft.clone()));
             }
             Row::new().show(ui, |ui, _| {
-                if Button::new(tr("Apply")).show(ui).clicked() {
+                if super::action_button(ui, tr("Apply")).show(ui).clicked() {
                     match serde_json::from_str::<FunctionGraph>(&draft) {
                         Ok(function) => {
                             if app.run("graph.baseFunction", params(target, json!({"param":param,"function":function}))).is_some() {
@@ -758,7 +759,7 @@ fn presets_bar(app: &mut MaterialCraftApp, ui: &mut Ui, target: GraphTarget, gra
         }
     });
     if let Some((index, preset)) = graph.graph.presets.iter().enumerate().find(|(_, preset)| Some(&preset.name) == selected.as_ref()) {
-        if Button::new(tr("Apply preset")).show(ui).clicked() {
+        if super::action_button(ui, tr("Apply preset")).show(ui).clicked() {
             app.run("graph.preset.apply", params(target, json!({"name":preset.name})));
         }
         if !name.trim().is_empty() && name.trim() != preset.name {

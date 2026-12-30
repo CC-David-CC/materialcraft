@@ -125,7 +125,15 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     let mut h = harness();
     choose(&mut h, &["Renderer", "Edit settings"]);
     let initial = view(&h).renderer_resolution;
-    assert!(!initial.viewport);
+
+    assert!(initial.viewport);
+    let viewport = h.get_by_role_and_label(Role::CheckBox, "Use viewport resolution");
+
+    assert_eq!(viewport.accesskit_node().data().toggled(), Some(egui::accesskit::Toggled::True));
+    viewport.click();
+    h.run_steps(4);
+
+    assert!(!view(&h).renderer_resolution.viewport);
     h.get_by_role_and_label(Role::SpinButton, "Render width").click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -134,6 +142,7 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(2);
+
     assert_eq!(view(&h).renderer_resolution.size, [3000, initial.size[1]]);
     assert!(!view(&h).override_resolution);
 
@@ -150,14 +159,29 @@ fn renderer_dimensions_survive_viewport_mode_and_camera_overrides() {
     assert_eq!(view(&h).effective_resolution().size, [400, 300]);
     assert!(!view(&h).renderer_resolution.viewport);
     h.state_mut().run("view.3d.resetCamera", json!({"properties": true})).unwrap();
+
     assert_eq!(view(&h).effective_resolution().size, [3000, initial.size[1]]);
 }
 
 #[test]
 fn renderer_properties_expose_shared_settings_on_cpu_and_only_offer_gpu_path_settings_on_gpu() {
+    use egui_kittest::kittest::NodeT as _;
+
     let mut h = app_harness(vec2(1600.0, 1400.0));
     h.state_mut().run("view.3d", json!({"pathTracer": true})).unwrap();
     choose(&mut h, &["Renderer", "Edit settings"]);
+    let mode = h.get_by_role_and_label(Role::Group, "Render mode");
+
+    assert!(mode.get_by_role_and_label(Role::CheckBox, "Path tracing").accesskit_node().is_disabled());
+    assert!(mode.query_by_label_contains("CPU rendering is active").is_some());
+    mode.get_by_role(Role::Button).click();
+    h.run_steps(4);
+
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Path tracing").is_none());
+    assert!(h.query_by_label_contains("CPU rendering is active").is_none());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Use viewport resolution").is_some());
+    assert!(view(&h).path_tracer, "collapsing the section retains the saved path tracing preference");
+
     h.get_by_role_and_label(Role::Group, "Renderer").get_by_role(Role::Button).click();
     h.run_steps(4);
 
@@ -945,6 +969,31 @@ fn temporary_light_controls_leave_control_shift_drag_for_the_environment() {
     drag(&mut harness, PointerButton::Secondary, Modifiers::SHIFT | Modifiers::CTRL, from, to);
     assert_ne!(view(&harness).env_rotation, start.env_rotation);
     assert_eq!(view(&harness).lights[0], moved);
+}
+
+#[test]
+fn scene_browser_matches_library_row_spacing_and_keeps_selection_through_collapse() {
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = app_harness(vec2(1600.0, 1200.0));
+    h.get_by_label("Scene browser").click();
+    h.run_steps(4);
+    let row = |name: &str| h.get_by_role_and_label(Role::TreeItem, name).rect();
+    let camera = row("Camera");
+    let favorite = row("Favorites");
+
+    assert_eq!(camera.height(), favorite.height());
+    assert_eq!(camera.top() - row("Root").top(), row("Graph items").top() - favorite.top());
+    let scene = h.get_by_role_and_label(Role::List, "Scene").rect();
+
+    assert!((scene.right() - picture(&h).left()).abs() < 1.0, "the tree extends to the viewport edge");
+
+    click(&mut h, Role::TreeItem, "Camera");
+    assert_eq!(h.get_by_role_and_label(Role::TreeItem, "Camera").accesskit_node().is_selected(), Some(true));
+    click(&mut h, Role::Button, "Collapse Root");
+    assert!(h.query_by_role_and_label(Role::TreeItem, "Camera").is_none());
+    click(&mut h, Role::Button, "Expand Root");
+    assert_eq!(h.get_by_role_and_label(Role::TreeItem, "Camera").accesskit_node().is_selected(), Some(true));
 }
 
 #[test]

@@ -29,6 +29,8 @@ pub(crate) fn install_button_choices(looks: &mut craft_ui::contract::Looks) {
             let mut tokens = cx.tokens.tokens().as_ref().clone();
             tokens.size.control.sm = tokens.size.button;
             tokens.size.control.md = tokens.size.button;
+            tokens.space.gap.item = 0.0;
+            tokens.space.gap.tight = 0.0;
             let tokens = UiTokens::new(tokens.into(), cx.mode(), cx.contrast(), cx.density());
             let mut sized = *cx;
             sized.tokens = &tokens;
@@ -36,12 +38,13 @@ pub(crate) fn install_button_choices(looks: &mut craft_ui::contract::Looks) {
         });
     }
     install::<bool>(looks);
+    install::<craft_ui::patterns::form_dialogs::NameMode>(looks);
     install::<i32>(looks);
     install::<super::graph::InputTab>(looks);
 }
 
 /// Give every choice a button face while keeping one keyboard stop for the group.
-pub(super) fn button_choices<'a, T: craft_behavior::Value>(
+pub(crate) fn button_choices<'a, T: craft_behavior::Value>(
     ui: &mut Ui,
     label: impl Into<Label>,
     mut value: Bind<'a, T>,
@@ -53,32 +56,59 @@ pub(super) fn button_choices<'a, T: craft_behavior::Value>(
     if !crate::appearance::is_graphite(&env) {
         return show(ui).events;
     }
-    // Animated faces gate the held shade themselves and still need it during release.
-    // Static faces keep the pointer gate so a quick click never shows the held shade.
+
+    // Animated faces handle release timing but static faces still need the pointer gate
     let pressed = crate::appearance::motion::enabled(&env) || crate::toolbar::ButtonHeld::visible(&env);
     let theme = super::section::themes(ui).map(|themes| if pressed { themes.choices_pressed } else { themes.choices }).unwrap_or_default();
     Stack::new()
         .fill_width()
         .theme(theme)
         .show(ui, |ui, _| {
-            // Keep a continuous plate across the gaps, with one native keyboard stop for the row.
+            // The plate keeps the neutral surface continuous under the animated faces
             let plate = ui.painter().add(egui::Shape::Noop);
             let shown = show(ui);
 
-            // The faces and radio states come from the selection before this pass's edit.
-            // Let the caller apply the edit, then show the updated selection in the same frame.
+            // Apply the edit before painting so the radio state updates in the same frame
             if shown.events.landed().is_some() {
                 craft_ui::runtime::frame::discard_pass(ui.ctx(), "Properties choice changed");
             }
-            if shown.response.rect.height() <= env.tokens.size.button {
+            if !craft_ui::runtime::measure::active(ui.ctx()) {
                 let radius = craft_ui::style::UiTokens::corner(env.tokens.shape.radius.button);
                 let fill = craft_ui::style::rgba_color(env.tokens.color.surface.control);
                 ui.painter().set(plate, egui::Shape::rect_filled(shown.response.rect, radius, fill));
+                join_faces(ui, plate, shown.response.rect);
             }
             shown.events
         })
         .inner
         .unwrap_or_default()
+}
+
+/// Craft gives every segment the same four round corners. Keep the outer pair at each end,
+/// using the painted positions so a right-to-left row needs no special case
+fn join_faces(ui: &Ui, plate: egui::layers::ShapeIdx, row: egui::Rect) {
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|layers| {
+        let Some(list) = layers.get_mut(layer) else { return };
+        for index in plate.0 + 1..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |entry| {
+                let egui::Shape::Rect(face) = &mut entry.shape else { return };
+                if face.fill == egui::Color32::TRANSPARENT || (face.rect.height() - row.height()).abs() > pixel {
+                    return;
+                }
+
+                if face.rect.left() > row.left() + pixel {
+                    face.corner_radius.nw = 0;
+                    face.corner_radius.sw = 0;
+                }
+                if face.rect.right() < row.right() - pixel {
+                    face.corner_radius.ne = 0;
+                    face.corner_radius.se = 0;
+                }
+            });
+        }
+    });
 }
 
 /// One control per exposed input value under its caption, italic with a trailing " *" while `unsaved`, with `actions`

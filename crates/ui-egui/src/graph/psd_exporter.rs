@@ -84,35 +84,48 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     }
 
     let mut open = true;
+
     // The panel's export, or another, runs on a worker: Export waits for it
     #[cfg(not(target_arch = "wasm32"))]
     let busy = app.material_export.busy();
     #[cfg(target_arch = "wasm32")]
     let busy = false;
-    // The list owns its scroll. The path, layer tools and Export stay in place as it grows.
+
+    // The list owns its scroll. The path, layer tools and Export stay in place as it grows
     let env = Env::of(ui);
     let tokens = &env.tokens;
     let size = egui::vec2(tokens.size.dialog.wrap, 12.0 * (tokens.size.control.md + tokens.space.gap.row));
     let ready = !busy && !cfg!(target_arch = "wasm32") && !panel.file.trim().is_empty() && layer_count(&panel.entries) > 0;
     let button = FooterButton::new(tr("Export"), DialogRole::Accept).enabled(ready).stays_open(true);
-    let mut dialog = Dialog::new(tr("PSD exporter"))
+    let dialog = Dialog::new(tr("PSD Exporter"))
         .id_salt("psd-export")
         .modeless()
         .resizable(true)
         .default_body_size(size)
         .overlay(|overlay| overlay.body_scroll(false))
-        .opened(Bind::bound(&mut open))
-        .buttons([button])
-        .close_on_enter(false);
-    if busy {
-        dialog = dialog.footer(|ui, _| {
+        .opened(Bind::bound(&mut open));
+    let mut requested = false;
+    let dialog = crate::appearance::dialog::actions::with_buttons(ui, dialog, [button], |bar| {
+        let bar = bar.close_on_enter(false).on_pick(|_, _| requested = true);
+        if !busy {
+            return bar;
+        }
+
+        bar.footer(|ui, _| {
             Spinner::new().show(ui);
             Text::new(tr("Exporting...")).shade(Shade::Muted).show(ui);
-        });
-    }
-    let shown = dialog.show(ui, |ui, _| body(ui, &mut panel));
-    let action =
-        shown.inner.flatten().or_else(|| (shown.output.picked == Some(0) && ready && !panel.file.trim().is_empty()).then_some(PsdExportAction::Export));
+        })
+    });
+    let shown = dialog.show(ui, |ui, _| {
+        if !crate::appearance::is_graphite(&env) {
+            return body(ui, &mut panel);
+        }
+
+        let content = crate::appearance::dialog::body().fill().show(ui, |ui, _| body(ui, &mut panel));
+        crate::appearance::dialog::footer_rule(ui, content.output.rect);
+        content.inner.flatten()
+    });
+    let action = shown.inner.flatten().or_else(|| (requested && ready && !panel.file.trim().is_empty()).then_some(PsdExportAction::Export));
     match action {
         Some(PsdExportAction::AddGroup) => {
             let name = format!("{} {}", tr("Group"), panel.entries.iter().filter(|entry| matches!(entry, PsdEntry::Group { .. })).count() + 1);
@@ -130,7 +143,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let name = app.session.graph().map(|graph| graph.name.clone()).unwrap_or_default();
-                let request = craft_host::PickRequest::save("psd").title(tr("Export layered PSD")).file_name(format!("{name}.psd")).filter(tr("PSD"), &["psd"]);
+                let request = craft_host::PickRequest::save("psd").title(tr("Export Layered PSD")).file_name(format!("{name}.psd")).filter(tr("PSD"), &["psd"]);
                 let target = GraphRef::active(app);
                 crate::native_dialogs::ask(app, request, crate::native_dialogs::Then::PsdFile(target));
             }
@@ -153,7 +166,7 @@ fn body(ui: &mut Ui, panel: &mut PsdExporter) -> Option<PsdExportAction> {
         }
     });
 
-    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+    let tools = Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
         Text::new(tr("Layers")).role(TypeRole::BodyStrong).show(ui);
         let group = tr("Add group");
         if IconButton::new(IconSpec::svg(IconId::new("folder"))).label(group).tooltip(group).show(ui).clicked() {
@@ -180,6 +193,7 @@ fn body(ui: &mut Ui, panel: &mut PsdExporter) -> Option<PsdExportAction> {
         });
     });
 
+    crate::appearance::dialog::section_rule(ui, tools.output.rect);
     let rows = rows(&panel.entries);
     let source = keyed(&rows, |row: &(RowKey, &str, usize, bool)| row.0);
     let _ = List::new(tr("Layers"))

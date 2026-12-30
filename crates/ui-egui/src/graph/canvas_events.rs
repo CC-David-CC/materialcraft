@@ -5,8 +5,8 @@
 
 use craft_behavior::kurbo::Point;
 use craft_behavior::{EditEvent, Selection, SelectionChange, SelectionModel as _};
-use craft_ui::contract::{CollectionEvent, DropAt, DropPayload, LeadSource};
-use craft_ui::graph::{NodeEvent, NodeGraphResponse, NodeId as GraphNodeId, PortRef, WireEvent};
+use craft_ui::contract::{CollectionEvent, DropAt, DropPayload};
+use craft_ui::graph::{AnnotationEvent, NodeEvent, NodeGraphResponse, NodeId as GraphNodeId, PortRef, WireEvent};
 use egui::{Pos2, Ui, Vec2, pos2};
 use materialcraft_engine::core::NodeId;
 use serde_json::json;
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use super::editor_target::EditorTarget;
 use super::node_search::SearchWire;
-use super::{LibraryDrag, NODE_W, WireRef, wire_id};
+use super::{LibraryDrag, WireRef, wire_id};
 use crate::MaterialCraftApp;
 use crate::explorer::ExplorerTarget;
 use crate::graph_drag_payload::GraphDragPayload;
@@ -41,37 +41,19 @@ pub(crate) fn apply(
     let mut port_click = false;
     for event in &response.collection.events {
         match event {
-            CollectionEvent::Selection { change, by, .. } => {
-                select(app, nodes, rows, change.clone());
-                // A click picks one node: plainly (`Set`) or with Ctrl (`Toggle`).
-                let clicked = match change {
-                    SelectionChange::Set(keys) if keys.len() == 1 => keys.first(),
-                    SelectionChange::Toggle(key) => Some(key),
-                    _ => None,
-                };
-                if *by == LeadSource::Pointer
-                    && let Some(id) = clicked.and_then(node)
-                {
-                    clicked_node(app, id);
-                }
-            }
-            CollectionEvent::Picked { key, .. } => {
-                if let Some(id) = node(key) {
-                    clicked_node(app, id);
-                }
-            }
+            CollectionEvent::Selection { change, .. } => select(app, nodes, rows, change.clone()),
             CollectionEvent::Move(edit) => moved(app, edit),
             CollectionEvent::Activate(id) => {
                 if let Some(id) = node(id) {
-                    activate(app, id);
+                    preview_first(app, id);
                 }
             }
             CollectionEvent::EmptyActivated { at, .. } => {
                 let at = to_graph(app, *at);
                 super::search::open(app, EditorTarget::Material, at, None);
             }
-            CollectionEvent::ContextMenu(request) => menu_at(app, request.at),
-            CollectionEvent::EmptyContextMenu { at, .. } => menu_at(app, *at),
+            CollectionEvent::ContextMenu(request) => menu_at(app, request.pointer.unwrap_or(request.at), node(&request.key)),
+            CollectionEvent::EmptyContextMenu { at, .. } => menu_at(app, *at, None),
             CollectionEvent::Dropped { at: DropAt::Spot { at, .. }, payload, .. } => dropped(app, *at, payload),
             CollectionEvent::Item(id, event) => {
                 port_click |= matches!(event, NodeEvent::Clicked { port: Some(_), .. });
@@ -86,27 +68,36 @@ pub(crate) fn apply(
         wire(app, *event);
     }
     let platform = craft_ui::runtime::windows::os_of(ui.ctx());
-    // Only a click on the canvas can insert a dot. Avoid hit testing the wires on idle frames.
+
+    // A press can select a card but only a configured release changes the preview
     if !port_click
         && response.wires.is_empty()
-        && let Some(pos) = ui.input(|i| {
-            i.pointer.interact_pos().filter(|_| {
-                i.pointer.primary_clicked()
-                    && crate::gesture::Gesture::Dot.matches(
-                        &app.ui.prefs,
-                        platform,
-                        app.pointer_press.graph_input(craft_keymap::Mods::from_egui(&i.modifiers, platform)),
-                    )
-            })
-        })
+        && let Some((Some(pos), mods)) =
+            ui.input(|i| i.pointer.primary_clicked().then(|| (i.pointer.interact_pos(), craft_keymap::Mods::from_egui(&i.modifiers, platform))))
         && response.collection.response.contains_pointer()
         && !app.graph.hits_port(pos)
-        && !app.graph.rects.iter().any(|(_, rect)| rect.contains(pos))
-        && !app.graph.frames.iter().chain(&app.graph.comments).chain(&app.graph.pins).any(|(_, rect)| rect.contains(pos))
-        && let Some((wire, _)) =
-            app.graph.wires.iter().find(|(_, curve)| super::graph_view::crosses(*curve, egui::Rect::from_center_size(pos, Vec2::splat(6.0))))
     {
-        insert_dot(app, wire.clone(), to_graph(app, pos));
+        let press = app.pointer_press.graph_input(mods);
+        const DOT_INSERTION_POINTS: f32 = 6.0;
+        if let Some(node) = app.graph.body_at(pos) {
+            if crate::gesture::Gesture::Preview.matches(&app.ui.prefs, platform, press) {
+                preview_first(app, node);
+            }
+        } else if crate::gesture::Gesture::Dot.matches(&app.ui.prefs, platform, press)
+            && !app.graph.frames.iter().chain(&app.graph.comments).chain(&app.graph.pins).any(|(_, rect)| rect.contains(pos))
+            && let Some((wire, _)) = app
+                .graph
+                .wires
+                .iter()
+                .find(|(_, curve)| super::graph_view::crosses(*curve, egui::Rect::from_center_size(pos, Vec2::splat(DOT_INSERTION_POINTS))))
+        {
+            insert_dot(app, wire.clone(), to_graph(app, pos));
+        }
+    }
+    for event in &response.annotations {
+        if let AnnotationEvent::ContextMenu { at, .. } = event {
+            menu_at(app, *at, None);
+        }
     }
     super::annotations::apply(app, &response.annotations);
 
@@ -115,7 +106,7 @@ pub(crate) fn apply(
             let at = app.graph.menu_at;
             super::wire_actions::wire_menu(app, ui, &response.collection.response, &wire, at, &app.graph.selected_wire_refs(), None);
         }
-        None => super::context_menu::show(app, ui, response, nodes),
+        None => super::context_menu::show(app, ui, response),
     }
 }
 
@@ -144,14 +135,7 @@ fn moved(app: &mut MaterialCraftApp, edit: &EditEvent<Vec2>) {
     }
 }
 
-/// A click on a node's body shows it in the 2D view; a click on the node already shown, or one that deselected it,
-/// keeps the current preview.
-fn clicked_node(app: &mut MaterialCraftApp, id: NodeId) {
-    if app.session.selection.contains(&id) && app.session.view2d.node != Some(id) {
-        preview_first(app, id);
-    }
-}
-
+/// Only explicit preview gestures and activation should change the displayed image.
 fn preview_first(app: &mut MaterialCraftApp, id: NodeId) {
     let slot = if app.session.graph().ok().and_then(|graph| graph.node(id).ok()).is_some_and(|node| node.def == "graph_instance") {
         let Some((slot, _)) = super::visible_node_outputs(app, id).next() else { return };
@@ -162,25 +146,31 @@ fn preview_first(app: &mut MaterialCraftApp, id: NodeId) {
     app.run("view.2d", json!({"node": id.0, "port": slot}));
 }
 
-/// A double click on a node previews its first output; an embedded graph opens only through its own edit action.
-fn activate(app: &mut MaterialCraftApp, id: NodeId) {
-    if app.session.graph().ok().and_then(|graph| graph.node(id).ok()).is_some_and(|node| node.def != "graph_instance") {
-        app.run("view.2d", json!({"node": id.0, "port": 0}));
-    }
-}
-
 /// The graph point of a menu opened at the screen point `at`, for the rows that add there; a node's or the canvas's
 /// menu is no wire's.
-fn menu_at(app: &mut MaterialCraftApp, at: Pos2) {
+fn menu_at(app: &mut MaterialCraftApp, at: Pos2, node: Option<NodeId>) {
+    app.graph.menu_node = node;
     app.graph.menu_at = to_graph(app, at);
     app.graph.menu_wire = None;
+    if let Some(node) = node
+        && app.session.selection.last() != Some(&node)
+    {
+        let mut selection = app.session.selection.clone();
+        if selection.contains(&node) {
+            selection.retain(|selected| *selected != node);
+        } else {
+            selection.clear();
+        }
+        selection.push(node);
+        app.run("graph.select", json!({"ids": selection}));
+    }
 }
 
 /// What a node reported: a wire made, let go or detached, and clicks on its body and its ports.
 fn item(app: &mut MaterialCraftApp, ctx: &egui::Context, nodes: &[NodeId], id: NodeId, event: &NodeEvent<()>, drop: super::canvas::PortDrop) {
     match event {
         _ if let Some((from, to, detached)) = drop.resolve(event) => {
-            // The graph orders the ends (output first), a reverse wire's included.
+            // The graph orders the ends (output first), a reverse wire's included
             let (Some((from, true)), Some((to, false))) = (port_ref(app, nodes, from), port_ref(app, nodes, to)) else { return };
             let mut params = json!({"from": from.0.0, "fromPort": from.1, "to": to.0.0, "toPort": to.1});
             if !app.graph.branch
@@ -211,11 +201,6 @@ fn item(app: &mut MaterialCraftApp, ctx: &egui::Context, nodes: &[NodeId], id: N
             if !links.is_empty() && super::wire_actions::delete_selection(app, "graph.wire.delete", json!({}), &links) {
                 app.graph.selected_wires = Selection::default();
             }
-        }
-        NodeEvent::Clicked { port: None, mods, .. }
-            if crate::gesture::Gesture::Preview.matches(&app.ui.prefs, craft_ui::runtime::windows::os_of(ctx), app.pointer_press.graph_input(*mods)) =>
-        {
-            preview_first(app, id);
         }
         NodeEvent::Clicked { port: Some(index), .. } => {
             let Some((port, true)) = port(app, id, *index) else { return };
@@ -271,7 +256,7 @@ fn insert_dot(app: &mut MaterialCraftApp, wire: WireRef, at: Pos2) {
 /// A drop from the Explorer or the library at the graph point `at`: the dropped item's card lands with its top
 /// centre near the point.
 fn dropped(app: &mut MaterialCraftApp, at: Pos2, payload: &DropPayload) {
-    let corner = [at.x - NODE_W * 0.5, at.y - 20.0];
+    let corner = crate::graph::canvas::drop_corner(at);
     if let Some(graph) = payload.get::<GraphDragPayload>() {
         app.run("graph.instance.add", json!({"document": graph.document, "graph": graph.name, "at": corner}));
     } else if let Some(ExplorerTarget::Resource { document, name }) = payload.get::<ExplorerTarget>() {
@@ -279,7 +264,7 @@ fn dropped(app: &mut MaterialCraftApp, at: Pos2, payload: &DropPayload) {
             app.clear_inspection();
         }
     } else if let Some(entry) = payload.get::<LibraryDrag>() {
-        app.run("library.add", json!({"entry": entry.0, "at": corner, "snapToGrid": app.ui.prefs.snap_to_grid}));
+        app.run("library.add", json!({"entry": entry.0, "at": corner, "snapToGrid": app.ui.prefs.snap_to_grid && !app.graph.free_move}));
     }
 }
 

@@ -131,6 +131,7 @@ pub struct Session {
     /// Counts document changes and undo/redo restores; not saved.
     revision: u64,
     package_generation: u64,
+    pub(crate) document_generation: u64,
     /// Counts installs of the library or of linked sources.
     library_generation: u64,
     /// The library's entries, beside what they were resolved against: the library and each `sbs://` source, by address.
@@ -154,9 +155,19 @@ impl Session {
         self.package_generation
     }
 
+    /// Last replacement of this open document, independent of replacements in other tabs.
+    pub fn document_generation(&self, document: u64) -> Option<u64> {
+        if self.document_open && document == self.document_id {
+            return Some(self.document_generation);
+        }
+
+        self.documents.get(&document).map(|other| other.document_generation)
+    }
+
     pub(crate) fn package_replaced(&mut self) {
         self.graph_tabs.package_replaced(self.document_id);
         self.package_generation = self.package_generation.wrapping_add(1);
+        self.document_generation = self.package_generation;
         self.document_switched();
     }
 
@@ -311,6 +322,7 @@ impl Session {
             owns_decoded_resources: true,
             revision: 0,
             package_generation: 0,
+            document_generation: 0,
             library_generation: 0,
             library_entries: Mutex::new(None),
         };

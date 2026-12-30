@@ -4,22 +4,23 @@ use craft_behavior::{ColumnWidth, IconId, Proposal};
 use craft_color_ui::ui::{AreaMode, AreaShape, ChannelRow, ChannelRule, ColorArea, ColorStrip, ScreenColorPicker, ScreenPick, ScreenPickerWords};
 use craft_theme::{ModelValues, Srgba};
 use craft_ui::choice::{Checkbox, SwatchFace};
-use craft_ui::contract::{Bind, Gap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing, ThemeScope};
+use craft_ui::contract::{Bind, Gap, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, ThemeScope};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Picture, PictureSize, Shade, Text};
-use craft_ui::form::FieldGroup;
-use craft_ui::layout_components::{Grid, Row, Stack};
+use craft_ui::layout_components::{Grid, Row};
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft_ui::runtime::env::{Env, with_values};
+use craft_ui::runtime::pointer;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::rgba_color;
 use craft_ui::text::{NumberLook, TextField};
 use egui::Ui;
 use materialcraft_engine::image::{linear_to_srgb, srgb_to_linear};
 
-use crate::{MaterialCraftApp, i18n::tr};
+use crate::{MaterialCraftApp, appearance::dialog, i18n::tr};
 
-use super::{area_edit::AreaEdit, color_modes::ColorModes, color_target::ColorTarget};
+use super::{color_modes::ColorModes, color_target::ColorTarget};
 
 mod channels;
 mod color_control;
@@ -207,6 +208,68 @@ fn replace(color: Srgba, modes: ColorModes, hsv: bool, index: usize, value: f32,
     }
 }
 
+fn arrow_ink(ui: &Ui, env: &Env, slider: &egui::Response) -> egui::Color32 {
+    let pressed = ui.input(|i| i.pointer.primary_down()) && pointer::held_press_in(ui.ctx(), slider.id).is_some();
+    let hovered = pressed || pointer::hovers(ui.ctx(), slider.id);
+    crate::widgets::thumb_ink(env, slider, rgba_color(env.tokens.color.surface.knob), hovered, pressed)
+}
+
+/// Craft paints a halo behind channel arrows and fixed ink on the hue strip. Apply the
+/// round slider's feedback to just the filled triangles, preserving their edges and tracks.
+fn color_arrows<T: craft_ui::contract::Outcome>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> Option<T>) -> Option<T> {
+    let env = Env::of(ui);
+    if !crate::appearance::is_graphite(&env) || !env.enabled || env.read_only || craft_ui::runtime::measure::active(ui.ctx()) {
+        return show(ui);
+    }
+
+    let layer = ui.layer_id();
+    let first = ui.ctx().graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0));
+    let output = show(ui)?;
+
+    // The adjacent numeric editor in a channel row has its own hover and press
+    let child = craft_ui::contract::response_of(ui, output.response().id.with("slider"));
+    let slider = child.as_ref().unwrap_or_else(|| output.response());
+    if !slider.enabled() {
+        return Some(output);
+    }
+
+    let colors = &env.tokens.color;
+    let ink = arrow_ink(ui, &env, slider);
+    let halo = rgba_color(colors.accent.soft);
+    let face = rgba_color(if child.is_some() { colors.surface.knob } else { colors.text.normal });
+    ui.ctx().graphics_mut(|layers| {
+        let Some(list) = layers.get_mut(layer) else { return };
+
+        // The halo can use the same accent as the thumb. It is painted behind the face
+        let mut found_face = false;
+        for index in (first..list.next_idx().0).rev() {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |entry| {
+                // A feathered triangle has a transparent outer vertex per corner
+                if let egui::Shape::Mesh(mesh) = &mut entry.shape
+                    && mesh.texture_id == egui::TextureId::default()
+                    && matches!(mesh.vertices.len(), 3 | 6)
+                {
+                    if child.is_some() && found_face && mesh.vertices[0].color == halo {
+                        entry.shape = egui::Shape::Noop;
+                    } else if mesh.vertices[0].color == face {
+                        found_face = true;
+                        if face == ink {
+                            return;
+                        }
+
+                        for vertex in &mut std::sync::Arc::make_mut(mesh).vertices {
+                            if vertex.color == face {
+                                vertex.color = ink;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    Some(output)
+}
+
 /// A grayscale intensity uses the same byte/float field, gradient track and color-space switch as RGB.
 fn gray_channel(control: &mut ColorControl, ui: &mut Ui, modes: &ColorModes) {
     let mut rule = ChannelRule::ALPHA;
@@ -221,7 +284,8 @@ fn gray_channel(control: &mut ColorControl, ui: &mut Ui, modes: &ColorModes) {
     }
     let shown = f64::from(if control.graph_channels || modes.srgb { control.color.r } else { srgb_to_linear(control.color.r) }) * max;
     let shown = if modes.float { shown } else { shown.round() };
-    if let Some(row) = ChannelRow::new(tr("Grayscale"), Bind::given(shown), rule).short("L").track(vec![Srgba::BLACK, Srgba::WHITE]).show(ui) {
+    let row = ChannelRow::new(tr("Grayscale"), Bind::given(shown), rule).short("L").track(vec![Srgba::BLACK, Srgba::WHITE]);
+    if let Some(row) = color_arrows(ui, |ui| row.show(ui)) {
         crate::properties::slider_underline(ui, row.response.id);
         control.events.extend(row.events.map(|v| {
             let level = (v / max) as f32;
@@ -285,7 +349,7 @@ fn channels(control: &mut ColorControl, ui: &mut Ui, modes: &mut ColorModes, hsv
             })
             .collect();
         let row = ChannelRow::new(tr(name), Bind::given(shown), rule).short(short).track(stops).checker(index == 3);
-        if let Some(edit) = row.show(ui) {
+        if let Some(edit) = color_arrows(ui, |ui| row.show(ui)) {
             crate::properties::slider_underline(ui, edit.response.id);
             if let Some(value) = edit.events.value()
                 && hsv
@@ -352,43 +416,75 @@ fn editor(app: &mut MaterialCraftApp, ui: &mut Ui, control: &mut ColorControl, m
     let mut open = true;
     let env = Env::of_root(ui.ctx());
     let tokens = &env.tokens;
-    let width = tokens.size.dialog.columns - 2.0 * tokens.space.pad.dialog;
-    let height = tokens.size.plot.width + tokens.space.gap.item + tokens.size.thumb.md;
+    let graphite = crate::appearance::is_graphite(&env);
+    let pad = if graphite { Pad::Regular } else { Pad::None };
+    let gap = if graphite { Gap::Section } else { Gap::Item };
+    let padding = if graphite { 2.0 * tokens.space.pad.regular } else { 0.0 };
+    let width = dialog::columns_width(&env) + padding;
+    let height = tokens.size.plot.width + tokens.space.gap.item + tokens.size.thumb.md + padding;
+
+    // Use both panes for the resize floor even when the measuring dock stacks them
+    let title = craft_ui::style::StyleCx::of_env(ui.ctx(), &env).control().height + 2.0 * tokens.space.pad.dialog + tokens.stroke.thin + tokens.space.gap.row;
+    let footer = tokens.space.gap.section + tokens.size.dialog.button_height + tokens.space.pad.regular + tokens.space.pad.dialog;
+    let minimum = egui::vec2(width + 2.0 * tokens.space.pad.dialog, height + title + footer);
+    let room = ui.ctx().content_rect().shrink(tokens.space.inset.screen).size().max(egui::Vec2::ZERO);
     let mut dialog = Dialog::new(tr("Color Editor"))
         .id_salt(("property-color-editor", control.id))
         .modeless()
         .resizable(true)
         .close_on_enter(false)
         .default_body_size(egui::vec2(width, height))
-        .overlay(|overlay| overlay.fit_saved_layer_size_to_room(true))
-        .buttons([FooterButton::new(tr("Close"), DialogRole::Accept)])
+        .overlay(|overlay| {
+            let overlay = overlay.fit_saved_layer_size_to_room(true);
+            if graphite { overlay.min_size(minimum.min(room)).body_scroll(room.x < minimum.x || room.y < minimum.y) } else { overlay }
+        })
         .opened(Bind::bound(&mut open));
     if let Some(root) = crate::appearance::graphite::menu_theme(&env) {
         dialog = dialog.theme(ThemeScope::new().theme(root.clone()));
     }
-    if control.channels == Channels::Swatch {
-        dialog = dialog.footer(|ui, _| {
+    let close = FooterButton::new(tr("Close"), DialogRole::Accept);
+    let dialog = dialog::actions::with_buttons(ui, dialog, [close], |bar| {
+        if control.channels != Channels::Swatch {
+            return bar;
+        }
+
+        bar.footer(|ui, _| {
             Text::new(tr("Alpha is saved with the swatch only. It does not affect the render.")).shade(Shade::Muted).show(ui);
-        });
-    }
+        })
+    });
 
     dialog.show(ui, |ui, _| {
         let tokens = &Env::of(ui).tokens;
-        let stacked = ui.available_width() < 2.0 * tokens.size.plot.width;
+        let stacked = ui.available_width() < 2.0 * (tokens.size.plot.width + padding);
+
+        // Only side-by-side panes need separate divider insets
+        let pane = || {
+            let fields = dialog::fields();
+            if stacked { fields } else { fields.pad(pad).pad_edges(PadEdges::Inline) }
+        };
         let mut contents = |ui: &mut Ui| {
-            Stack::new().gap(Gap::Item).show(ui, |ui, _| {
+            let plane = pane().show(ui, |ui, _| {
                 color_plane(control, ui, modes);
                 color_tools(app, ui, control, modes);
             });
-            Stack::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
+            let fields = pane().fill_width().show(ui, |ui, _| {
                 color_fields(app, ui, control, modes);
             });
+            (plane.output.rect, fields.output.rect)
         };
-        if stacked {
-            Stack::new().fill_width().gap(Gap::Item).show(ui, |ui, _| contents(ui));
+        let content = if stacked {
+            let body = if graphite { dialog::body() } else { dialog::fields().fill_width().pad(Pad::None) };
+            body.show(ui, |ui, _| contents(ui))
         } else {
-            Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| contents(ui));
+            Row::new().fill_width().gap(gap).pad(pad).pad_edges(PadEdges::Block).show(ui, |ui, _| contents(ui))
+        };
+        let body = content.output.rect;
+        if let Some((plane, fields)) = content.inner {
+            // Measure the visible hue band while keeping both pointer gutters clickable
+            let band = if stacked { plane } else { plane.shrink2(egui::vec2(tokens.size.handle.sm, 0.0)) };
+            dialog::split(ui, body, band, fields);
         }
+        dialog::footer_rule(ui, body);
     });
     open
 }
@@ -398,25 +494,21 @@ fn color_plane(control: &mut ColorControl, ui: &mut Ui, modes: &mut ColorModes) 
     let visible = control.preview(color, modes);
     modes.remember(visible);
     let hsv = modes.hsb(visible);
-    let old = modes.area_edit.filter(|edit| edit.before == color || edit.after == color);
-    let values = old.map_or_else(|| ModelValues::new(AreaMode::Hue.model().id(), &[hsv.h, hsv.s * 100.0, hsv.b * 100.0]), |edit| edit.values);
+    let values = modes
+        .area_edit
+        .and_then(|edit| edit.reading(color))
+        .unwrap_or_else(|| ModelValues::new(AreaMode::Hue.model().id(), &[hsv.h, hsv.s * 100.0, hsv.b * 100.0]));
     Row::new().gap(Gap::Item).show(ui, |ui, _| {
         let area = ColorArea::new(tr("Saturation and brightness"), AreaMode::Hue, Bind::given(values));
         let area = area.shape(AreaShape::Square).show(ui);
-        let hue = ColorStrip::new(tr("Hue strip"), AreaMode::Hue, Bind::given(values)).show(ui);
-        for edit in [area, hue] {
+        let hue = ColorStrip::new(tr("Hue strip"), AreaMode::Hue, Bind::given(values));
+        let hue = color_arrows(ui, |ui| Some(hue.show(ui)));
+        for edit in [Some(area), hue].into_iter().flatten() {
             if let Some(model) = edit.events.value() {
                 modes.hue = model.values[0];
                 modes.saturation = model.values[1] / 100.0;
                 let picked = control.stored(AreaMode::Hue.model().to_srgb(&model.values).with_alpha(color.a), modes);
-                let after = match control.channels {
-                    Channels::Gray => Srgba::from_rgb_array([(picked.r + picked.g + picked.b) / 3.0; 3]),
-                    _ if !control.graph_channels => {
-                        Srgba::from_rgb_array(picked.to_rgb_array().map(|v| linear_to_srgb(srgb_to_linear(v)))).with_alpha(picked.a)
-                    }
-                    _ => picked,
-                };
-                modes.area_edit = Some(AreaEdit { values: *model, before: color, after });
+                modes.area_edit = Some(control.area_edit(*model, picked));
             }
             if edit.events.ended().is_some() {
                 modes.area_edit = None;
@@ -463,8 +555,7 @@ fn color_tools(app: &mut MaterialCraftApp, ui: &mut Ui, control: &mut ColorContr
 }
 
 fn color_fields(app: &mut MaterialCraftApp, ui: &mut Ui, control: &mut ColorControl, modes: &mut ColorModes) {
-    let group = FieldGroup::new(tr("Color channels")).labels(LabelScheme::Inspector).gap(Gap::Item);
-    group.show(ui, |ui, _| {
+    dialog::inspector_group(tr("Color channels")).show(ui, |ui, _| {
         with_values(
             ui,
             |values| {
@@ -498,6 +589,34 @@ fn icon(ui: &mut Ui, glyph: &'static str, name: &'static str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn properties_color_editor_opens_without_a_scrollbar() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        app.ui.windows.home = false;
+        app.run("graph.node.add", json!({"def": "uniform"})).unwrap();
+        let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1080.0)).with_pixels_per_point(1.0).build_eframe(|cc| {
+            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+            app
+        });
+        h.run_steps(6);
+        h.get_by_role_and_label(Role::ColorWell, "Color").scroll_to_me();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::ColorWell, "Color").click();
+        h.run_steps(4);
+
+        let editor = h.get_by_role_and_label(Role::Dialog, "Color Editor");
+        let hex = editor.get_by_role_and_label(Role::TextInput, "Hex color").rect();
+        let last = editor.get_by_role_and_label(Role::CheckBox, "Float").rect();
+        let close = editor.query_all_by_role_and_label(Role::Button, "Close").map(|b| b.rect()).find(|b| b.top() > last.bottom()).unwrap();
+
+        // A gutter reserved for a scrollbar moves every field left of the footer's right edge
+        assert!(last.is_positive() && editor.rect().contains_rect(last));
+        assert!((hex.right() - close.right()).abs() <= 1.0, "field {hex:?}, action {close:?}");
+    }
 
     #[test]
     fn color_editor_keeps_the_plane_fields_and_footer_inside_the_window() {
@@ -544,10 +663,23 @@ mod tests {
             }
             let plane = h.get_by_label("Saturation and brightness").rect();
             let hex = h.get_by_role_and_label(Role::TextInput, "Hex color").rect();
+
             assert!(!plane.intersects(hex));
             let screen = h.ctx.content_rect();
+
             assert!(screen.contains_rect(plane) && screen.contains_rect(hex));
             assert!(h.query_all(By::new().role(Role::Button).label("Close")).any(|b| b.rect().top() > hex.bottom() && screen.contains_rect(b.rect())));
+
+            // Stacked controls must scroll to the last row above the fixed footer
+            h.set_size(egui::vec2(460.0, 360.0));
+            h.run_steps(6);
+            h.get_by_role_and_label(Role::CheckBox, "Float").scroll_to_me();
+            h.run_steps(8);
+            let last = h.get_by_role_and_label(Role::CheckBox, "Float").rect();
+            let screen = h.ctx.content_rect();
+
+            assert!(last.is_positive() && screen.contains_rect(last), "last row {last:?} in {screen:?}");
+            assert!(h.query_all(By::new().role(Role::Button).label("Close")).any(|b| b.rect().top() > last.bottom() && screen.contains_rect(b.rect())));
         }
     }
 

@@ -30,10 +30,11 @@ use egui::Ui;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) use general_page::{brightness, set_brightness};
 pub(crate) use preferences_page::PAGES;
-pub(crate) use preferences_state::{Draft, State, merge_shortcuts};
+pub(crate) use preferences_state::{Draft, State};
 pub(crate) use trackpad_capture::TrackpadCapture;
 
 use crate::MaterialCraftApp;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::i18n::tr;
 use crate::state::Prefs;
 use crate::toolbar::dropdown::Picker as _;
@@ -49,7 +50,7 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
     // The window's state is out of `app` for the call, so its binding and the model's `&mut app` do not overlap
     let mut window = std::mem::take(&mut app.ui.preferences.window);
     window.selected = app.ui.preferences_page.clone();
-    let model = PrefsDraft::new(app, ui.ctx());
+    let model = PrefsDraft::new(app, ui);
     let closed = classic::show(ui, &mut window, model);
     if window.selected != app.ui.preferences_page {
         app.ui.preferences.capturing = None;
@@ -78,11 +79,15 @@ struct Texts {
     /// Where the autosaved copies go (desktop only).
     #[cfg(not(target_arch = "wasm32"))]
     autosave_help: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: crate::agents::PageLabels,
 }
 
 impl Texts {
-    fn new() -> Texts {
+    fn new(_ui: &Ui) -> Texts {
         Texts {
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: crate::agents::PageLabels::new(_ui),
             #[cfg(not(target_arch = "wasm32"))]
             autosave_help: format!("{} {}", tr("The copies are numbered files in"), crate::user_dir("autosave").display()),
         }
@@ -93,13 +98,15 @@ impl Texts {
 pub(crate) struct PrefsDraft<'a> {
     app: &'a mut MaterialCraftApp,
     ctx: egui::Context,
-    // Row text includes preview names and an autosave folder path made at run time.
+    // Row text includes preview names and an autosave folder path made at run time
     texts: Texts,
+    // The scrolling page supplies the tab edges and Classic supplies the pane width
+    tab_edges: [Option<f32>; 2],
 }
 
 impl<'a> PrefsDraft<'a> {
-    fn new(app: &'a mut MaterialCraftApp, ctx: &egui::Context) -> PrefsDraft<'a> {
-        PrefsDraft { app, ctx: ctx.clone(), texts: Texts::new() }
+    fn new(app: &'a mut MaterialCraftApp, ui: &Ui) -> PrefsDraft<'a> {
+        PrefsDraft { app, ctx: ui.ctx().clone(), texts: Texts::new(ui), tab_edges: [None; 2] }
     }
 
     /// The staged preferences; the committed ones while no draft exists, as nothing has been edited then.
@@ -121,19 +128,20 @@ fn page_of(key: &str) -> &str {
 impl PreferencesModel for PrefsDraft<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let prefs = self.prefs();
-        vec![
+        let pages = [
             general_page::page(prefs, &self.texts),
-            projects_page::page(prefs),
+            projects_page::page(),
             graph_page::page(prefs),
             view3d_page::page(),
             library_page::page(prefs),
-            shortcuts_page::page(self.app.ui.preferences.shortcut_tab),
+            shortcuts_page::page(),
         ]
-        .into_iter()
-        // The AI Agents page: on the desktop (with the suite's `AI-MCP` flag the launcher's view, without it Let AI agents
-        // use this window, Allow Agent Control and Control Port)
-        .chain(agents_page_shown(self.app).then(|| PageSpec::custom(preferences_page::AGENTS, tr(preferences_page::AGENTS_TITLE))))
-        .collect()
+        .into_iter();
+        #[cfg(not(target_arch = "wasm32"))]
+        let pages = pages.chain(self.app.agents.as_ref().map(|agents| agents.page(&self.texts.agents)));
+
+        // The window keeps Reset Section in its footer alongside the other actions
+        pages.map(|page| page.resettable(false)).collect()
     }
 
     fn set(&mut self, key: &str, value: PrefValue) {
@@ -155,15 +163,15 @@ impl PreferencesModel for PrefsDraft<'_> {
             preferences_page::GRAPH => graph_page::custom_row(&mut self.draft_mut().prefs, ui, key),
             preferences_page::VIEW3D => view3d_page::custom_row(&mut self.draft_mut().prefs, ui, key),
             preferences_page::LIBRARY => library_page::custom_row(self, ui, key),
-            preferences_page::SHORTCUTS => shortcuts_page::rows(self.app, ui),
+            preferences_page::SHORTCUTS => shortcuts_page::rows(self.app, ui, &mut self.tab_edges),
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::agents::PAGE => self.app.agents.as_mut().is_some_and(|agents| agents.row(ui, key, &self.texts.agents)),
             _ => false,
         }
     }
 
-    fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
-        if page == preferences_page::AGENTS {
-            agents_page(self.app, ui);
-        }
+    // All pages use the shared group layout, including pages with custom controls
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
         false
     }
 
@@ -225,9 +233,15 @@ fn choice<T: craft_behavior::Value>(ui: &mut Ui, label: &'static str, value: &mu
 }
 
 /// A labeled checkbox in the same field column as the page's other controls.
-fn check(ui: &mut Ui, label: &'static str, value: &mut bool) -> bool {
+pub(crate) fn check(ui: &mut Ui, label: impl Into<craft_ui::runtime::env::Label>, value: &mut bool) -> bool {
+    use craft_ui::contract::{LeastHeight, ShowContainer as _};
+    use craft_ui::layout_components::Row;
+    use craft_ui::runtime::env::Env;
+
+    let label = label.into();
     let before = *value;
-    crate::toolbar::checkbox::bound(ui, label, value);
+    let height = Env::of(ui).tokens.size.button;
+    Row::new().least_height(LeastHeight::Points(height)).show(ui, |ui, _| crate::toolbar::checkbox::bound(ui, label.clone(), value));
     *value != before
 }
 
@@ -254,30 +268,6 @@ pub(super) fn edit_view(prefs: &mut Prefs, edit: impl FnOnce(&mut materialcraft_
 pub(super) fn whole<T: TryFrom<i64>>(value: i64, range: RangeInclusive<i64>) -> Option<T> {
     T::try_from(value.clamp(*range.start(), *range.end())).ok()
 }
-
-/// Whether Preferences shows the AI Agents page: on the desktop, wherever the window keeps agent settings
-#[cfg(not(target_arch = "wasm32"))]
-fn agents_page_shown(app: &MaterialCraftApp) -> bool {
-    app.agents.is_some()
-}
-
-#[cfg(target_arch = "wasm32")]
-fn agents_page_shown(_: &MaterialCraftApp) -> bool {
-    false
-}
-
-/// The AI Agents page: the shared page over the agent settings (with the suite's `AI-MCP` flag the launcher's switch,
-/// the control port, the agent folders and what happens while MaterialCraft is closed; without it Let AI agents use this window,
-/// Allow Agent Control and the control port)
-#[cfg(not(target_arch = "wasm32"))]
-fn agents_page(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    if let Some(agents) = app.agents.as_mut() {
-        agents.page(ui);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn agents_page(_: &mut MaterialCraftApp, _: &mut Ui) {}
 
 /// Whether the AI Agents page holds edits that are not saved yet.
 #[cfg(not(target_arch = "wasm32"))]

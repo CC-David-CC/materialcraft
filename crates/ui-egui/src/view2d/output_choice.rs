@@ -52,7 +52,7 @@ impl OutputChoice {
                 .iter()
                 .filter(|node| node.def == "output" && visibility.port_visible(node))
                 .map(|node| {
-                    let (label, identifier) = (crate::graph::node_label(node), materialcraft_engine::eval::identifier(node));
+                    let (label, identifier) = (crate::graph::image_label(node), materialcraft_engine::eval::identifier(node));
                     let label = if label == identifier { format!("({identifier})") } else { format!("{label} ({identifier})") };
                     OutputChoice { label, current: node.id == shown.node, parameters: json!({"node": node.id.0}) }
                 })

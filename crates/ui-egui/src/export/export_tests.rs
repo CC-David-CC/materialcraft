@@ -80,13 +80,15 @@ fn export_tabs_share_the_form_edges_and_keep_the_window_and_footer_in_place() {
     open(harness.state_mut(), ExportTab::FromGraph);
     harness.run_steps(4);
 
-    let dialog = harness.get_by_role_and_label(Role::Dialog, "Export outputs").rect();
+    let dialog = harness.get_by_role_and_label(Role::Dialog, "Export Outputs").rect();
     let save = harness.get_by_role_and_label(Role::Button, "Save settings").rect();
     let field = harness.get_by_role_and_label(Role::ComboBox, "Format").rect().x_range();
+
     assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "Pattern").rect().x_range(), field);
     let outputs = harness.get_by_role_and_label(Role::Label, "Outputs").rect();
     for name in ["All", "None"] {
         let button = harness.get_by_role_and_label(Role::Button, name).rect();
+
         assert!(button.left() > outputs.right() && button.y_range().contains(outputs.center().y));
     }
 
@@ -95,13 +97,14 @@ fn export_tabs_share_the_form_edges_and_keep_the_window_and_footer_in_place() {
         harness.run_steps(4);
 
         assert_eq!(harness.state().ui.export_tab, tab);
-        assert_eq!(harness.get_by_role_and_label(Role::Dialog, "Export outputs").rect(), dialog);
+        assert_eq!(harness.get_by_role_and_label(Role::Dialog, "Export Outputs").rect(), dialog);
         assert_eq!(harness.get_by_role_and_label(Role::Button, "Save settings").rect(), save);
         assert_eq!(harness.get_by_role_and_label(Role::TextInput, "Destination").rect().left(), field.min);
         assert_eq!(harness.get_by_role_and_label(Role::Button, "Browse…").rect().right(), field.max);
         if tab == ExportTab::Batch {
             let width = harness.get_by_role_and_label(Role::ComboBox, "Output width").rect();
             let height = harness.get_by_role_and_label(Role::ComboBox, "Output height").rect();
+
             assert!(width.left() == field.min && height.right() == field.max);
             assert!((width.width() - height.width()).abs() < 1.0);
         } else {
@@ -130,11 +133,11 @@ fn a_queued_image_export_finishes_its_submitted_document_after_the_editor_closes
     open(harness.state_mut(), ExportTab::FromGraph);
     harness.run_steps(4);
 
-    // The window's title reads the same: the button is the one to press
     harness.get(egui_kittest::kittest::By::new().role(egui::accesskit::Role::Button).label("Export outputs")).click();
     harness.run_steps(4);
 
     let app = harness.state_mut();
+
     assert!(!app.ui.windows.export && app.material_export.busy());
     assert!(files(directory.path()).is_empty());
     assert!(!export(app, &settings), "an overlapping submission cannot replace the accepted job");

@@ -2,54 +2,62 @@
 use super::*;
 use crate::{
     i18n::trf,
+    library,
     theme::Tokens,
     toolbar::{dropdown, option_button},
 };
-use craft_behavior::IconId;
+use craft_behavior::{IconId, MotionMode};
 use craft_keymap::{Chord, Key};
 use craft_ui::{
+    contract::{Gap, Scroll},
+    layout_components::Stack,
+    list::{HueTarget, LabelLeast, ListRow, ThumbAspect},
     menu::MenuItem,
-    primitives::{ContentPainterCx, IconSpec, paint_icon},
-    runtime::keys,
-    style::Ink,
+    primitives::{ContentPainterCx, IconSpec},
+    runtime::{
+        env::with_env,
+        focus::{self, FocusTarget},
+        keys,
+    },
+    style::{DataColor, StyleCx, UiTokens, rgba_color},
 };
 use egui::{Align2, Response, Sense, Stroke, StrokeKind, TextStyle, UiBuilder};
 use materialcraft_engine::samples::CATEGORIES;
-
-const CARD: egui::Vec2 = vec2(112.0, 160.0);
-const GAP: f32 = 10.0;
-const PICTURE: f32 = 70.0;
-const LINE: f32 = 20.0;
-
-fn mark(ui: &Ui, rect: Rect, name: &'static str) {
-    let env = Env::of(ui);
-    paint_icon(ui.painter(), &env.tokens, env.direction, rect, &IconSpec::svg(IconId::new(name)));
-}
+use std::collections::HashMap;
 
 fn help_rect(ui: &Ui, rect: Rect) -> Rect {
-    let side = Env::of(ui).tokens.size.control.sm.min(rect.height());
-    Rect::from_center_size(pos2(rect.right() - side * 0.5, rect.center().y), egui::Vec2::splat(side))
+    let env = Env::of(ui);
+    let side = env.tokens.size.control.sm.min(rect.height());
+    let x = if env.view().direction().is_rtl() { rect.left() + side * 0.5 } else { rect.right() - side * 0.5 };
+
+    Rect::from_center_size(pos2(x, rect.center().y), egui::Vec2::splat(side))
 }
 
-fn help(ui: &mut Ui, square: Rect, id: &str, name: &str) -> Option<Response> {
+fn template_info(ui: &mut Ui, square: Rect, id: &str, name: &str, visible: bool) -> Option<Response> {
     let tk = Tokens::get(ui.ctx());
     let tokens = &Env::of(ui).tokens;
     let size = tokens.size.icon.md.min(square.width());
     let marker = ui.interact(square, ui.scope_id().with(("details", id)), Sense::focusable_noninteractive());
+    if visible || marker.has_focus() || marker.container_contains_pointer() {
+        ui.painter().circle_filled(square.center(), size / 2.0, tk.text_dim);
+        ui.painter().text(square.center(), Align2::CENTER_CENTER, "i", TextStyle::Body.resolve(ui.style()), tk.field);
+    }
+    help(ui, marker, name)
+}
+
+fn help(ui: &Ui, marker: Response, name: &str) -> Option<Response> {
     marker.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), name));
     ui.ctx().accesskit_node_builder(marker.id, |node| node.set_label(name));
     if marker.gained_focus() {
         marker.scroll_to_me(None);
     }
     if marker.has_focus() {
-        ui.painter().rect_stroke(square, tk.radius, Stroke::new(tokens.stroke.focus, tk.accent), StrokeKind::Outside);
+        let tk = Tokens::get(ui.ctx());
+        let tokens = &Env::of(ui).tokens;
+        ui.painter().rect_stroke(marker.rect, tk.radius, Stroke::new(tokens.stroke.focus, tk.accent), StrokeKind::Outside);
     }
 
-    let symbol = if id == "name" { "?" } else { "i" };
-    ui.painter().circle_filled(square.center(), size / 2.0, tk.text_dim);
-    ui.painter().text(square.center(), Align2::CENTER_CENTER, symbol, TextStyle::Body.resolve(ui.style()), tk.field);
-
-    // The panel touches the marker's padded hit area so the pointer can travel to Learn more
+    // Keep the details visible while the pointer moves from the marker to the scrolling panel
     let popup = marker.id.with("description");
     let panel = ui.ctx().widget_rect_last_pass(popup);
     let in_panel =
@@ -57,7 +65,7 @@ fn help(ui: &mut Ui, square: Rect, id: &str, name: &str) -> Option<Response> {
     let over_panel = panel.is_some_and(|panel| ui.ctx().rect_contains_pointer(panel.layer_id, panel.interact_rect));
     let active = marker.container_contains_pointer() || marker.has_focus() || over_panel || in_panel;
     let dismissed = popup.with("dismissed");
-    if !active || !ui.is_rect_visible(square) {
+    if !active || !ui.is_rect_visible(marker.rect) {
         if ui.data(|d| d.get_temp::<bool>(dismissed).is_some()) {
             ui.data_mut(|d| d.remove::<bool>(dismissed));
         }
@@ -75,50 +83,38 @@ fn help(ui: &mut Ui, square: Rect, id: &str, name: &str) -> Option<Response> {
     (!ui.data(|d| d.get_temp::<bool>(dismissed).unwrap_or_default())).then_some(marker)
 }
 
-fn help_panel(ui: &Ui, marker: &Response, name: &str, align: egui::RectAlign, contents: impl FnOnce(&mut Ui)) {
+fn template_panel(ui: &Ui, app: &MaterialCraftApp, (marker, name, card): Details<'_>) {
     const MAX_WIDTH: f32 = 285.0;
     let popup = marker.id.with("description");
     keys::capture(ui.ctx(), popup, Chord::plain(Key::Escape));
     let tokens = &Env::of(ui).tokens;
     let pad = tokens.space.pad.regular;
-    let frame = crate::appearance::popup_frame(ui).inner_margin(pad);
+    let frame = crate::appearance::popup_frame(ui);
     let width = MAX_WIDTH.min((ui.ctx().content_rect().width() - 2.0 * pad).max(0.0));
-    egui::Popup::from_response(marker)
+    egui::Popup::from_response(&marker)
         .id(popup)
         .kind(egui::PopupKind::Tooltip)
         .sense(Sense::hover())
-        .align(align)
+        .align(egui::RectAlign::RIGHT_START)
         .frame(frame)
         .width(width)
         .max_height_from_constrain(true)
         .show(|ui| {
             ui.set_width((width - frame.total_margin().sum().x).max(0.0));
             ui.spacing_mut().item_spacing.y = tokens.space.gap.item;
-            egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
+            Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
                 let title = Text::new(name.to_owned()).role(TypeRole::BodyStrong).show(ui);
                 ui.ctx().accesskit_node_builder(title.id, |node| {
                     node.set_role(egui::Role::Heading);
                     node.set_live(egui::accesskit::Live::Polite);
                 });
-                contents(ui);
+                let detail = if card.source.is_some() { &card.description } else { tr(&card.description) };
+                project_details(ui, app, card, detail);
             });
         });
 }
 
-pub(super) type Details<'a> = (Response, String, &'a CatalogEntry);
-
-pub(super) fn show_help(ui: &mut Ui, rect: Rect, app: &MaterialCraftApp, details: Option<Details<'_>>, contents: impl FnOnce(&mut Ui)) {
-    let name = tr("Graph name help");
-    let marker = help(ui, help_rect(ui, rect), "name", name);
-    if let Some((info, title, card)) = details
-        && (info.has_focus() || marker.is_none())
-    {
-        let detail = if card.source.is_some() { &card.description } else { tr(&card.description) };
-        help_panel(ui, &info, &title, egui::RectAlign::RIGHT_START, |ui| project_details(ui, app, card, detail));
-    } else if let Some(marker) = marker {
-        help_panel(ui, &marker, name, egui::RectAlign::BOTTOM_END, contents);
-    }
-}
+type Details<'a> = (Response, String, &'a CatalogEntry);
 
 fn project_details(ui: &mut Ui, app: &MaterialCraftApp, card: &CatalogEntry, detail: &str) {
     use materialcraft_engine::core::{GRAPH_TYPES, Value};
@@ -164,7 +160,7 @@ fn project_details(ui: &mut Ui, app: &MaterialCraftApp, card: &CatalogEntry, det
 
 fn toolbar(ui: &mut Ui, rect: Rect, draft: &mut NewGraph, cards: &[CatalogEntry]) {
     let row = |x: f32, w: f32| Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
-    let mut options = vec![Entry::new(None, tr("All templates")), Entry::separator()];
+    let mut options = vec![Entry::new(None, tr("All templates"))];
     options.extend(CATEGORIES.iter().map(|&category| Entry::new(Some(category.to_owned()), tr(category))));
     let extra: std::collections::BTreeSet<_> =
         cards.iter().filter(|card| card.source.is_some() && !CATEGORIES.contains(&card.category.as_str())).map(|card| &card.category).collect();
@@ -188,9 +184,12 @@ fn toolbar(ui: &mut Ui, rect: Rect, draft: &mut NewGraph, cards: &[CatalogEntry]
     });
     let view = menu(ui, "mc-grid", "Template view", rect.right() - 24.0, false);
     dropdown::values(ui, tr("Template view"), &view, |ui| {
-        for (list, grouping, label) in
-            [(false, None, "Thumbnails"), (true, None, "Compact list"), (true, Some("package"), "Packages"), (true, Some("folder"), "Directories")]
-        {
+        for (list, grouping, label) in [
+            (false, None, "Thumbnails"),
+            (true, None, "Compact list"),
+            (true, Some(TemplateGrouping::Package), "Packages"),
+            (true, Some(TemplateGrouping::Directory), "Directories"),
+        ] {
             if MenuItem::new(tr(label)).check(draft.list == list && draft.grouping == grouping).show(ui).ran {
                 draft.list = list;
                 draft.grouping = grouping;
@@ -199,96 +198,140 @@ fn toolbar(ui: &mut Ui, rect: Rect, draft: &mut NewGraph, cards: &[CatalogEntry]
     });
 }
 
-pub(super) fn show<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, rect: Rect, draft: &mut NewGraph, cards: &'a [CatalogEntry]) -> (bool, Option<Details<'a>>) {
+pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, rect: Rect, draft: &mut NewGraph, cards: &[CatalogEntry]) -> bool {
     app.ui.new_graph_previews_pending = 0;
-    let tokens = &Env::of(ui).tokens;
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
+    let mut pane = ui.new_child(UiBuilder::new().id_salt("template-pane").max_rect(rect));
+    pane.set_clip_rect(rect.intersect(ui.ctx().content_rect()));
+    let ui = &mut pane;
+    let edge = tokens.stroke.thin;
+    let ink = crate::appearance::panel_divider(&env);
+    let divider = rect.with_min_x(rect.right() - edge);
+    ui.painter().rect_filled(divider, 0, ink);
+    let panel = rect.with_max_x(divider.left());
     let height = tokens.size.control.sm.max(21.0);
-    toolbar(ui, Rect::from_min_size(rect.min, vec2(rect.width(), height)), draft, cards);
-    let viewport = Rect::from_min_max(rect.min + vec2(0.0, height + tokens.space.gap.section), rect.max);
+    let tools = panel.shrink2(vec2(tokens.space.pad.dialog, tokens.space.pad.regular + tokens.space.gap.row));
+    let bar = tools.with_max_y(tools.top() + height);
+    toolbar(ui, bar, draft, cards);
+    let canvas = panel.with_min_y(bar.bottom() + tokens.space.gap.section);
+    let rule = Rect::from_x_y_ranges(panel.x_range(), canvas.top() - edge..=canvas.top());
+    ui.painter().rect_filled(rule, 0, ink);
+
+    // Keep a scrolled row from painting over the rounded corner of the dialog
+    let corner = UiTokens::corner(tokens.shape.radius.surface - edge);
+    let bottom = canvas.with_min_y(canvas.bottom() - f32::from(corner.sw));
+    let rounding = egui::CornerRadius { sw: corner.sw, ..egui::CornerRadius::ZERO };
+    ui.painter().rect_filled(bottom, rounding, rgba_color(tokens.color.surface.canvas));
+    let viewport = canvas.with_max_y(bottom.top());
+    let (activated, details) = library::asset_pane(ui, viewport, |ui| templates(app, ui, viewport, draft, cards));
+    if let Some(details) = details {
+        template_panel(ui, app, details);
+    }
+    activated
+}
+
+fn templates<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, viewport: Rect, draft: &mut NewGraph, cards: &'a [CatalogEntry]) -> (bool, Option<Details<'a>>) {
+    // A short scan handles the built-in catalog without allocating another index
+    const INDEX_AFTER_GROUPS: usize = 32;
+
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
     let mut groups: Vec<(String, Vec<&CatalogEntry>)> = Vec::new();
+    let mut index = HashMap::new();
     for card in cards.iter().filter(|card| draft.visible(card)) {
         let heading = match (draft.grouping, &card.source) {
-            (Some("package"), None) => tr("Built-in projects").to_owned(),
-            (Some("folder"), Some(source)) => {
+            (Some(TemplateGrouping::Package), None) => tr("Built-in projects").to_owned(),
+            (Some(TemplateGrouping::Directory), Some(source)) => {
                 source.path.rsplit_once('/').map_or_else(|| card.section.clone(), |(folder, _)| format!("{} / {folder}", card.section))
             }
-            (Some("folder"), None) => tr(&card.category).to_owned(),
+            (Some(TemplateGrouping::Directory), None) => tr(&card.category).to_owned(),
             (_, Some(_)) => card.section.clone(),
             _ => tr(&card.section).to_owned(),
         };
-        if let Some((_, entries)) = groups.iter_mut().find(|(label, _)| *label == heading) {
-            entries.push(card);
+        let row = if index.is_empty() { groups.iter().position(|(label, _)| *label == heading) } else { index.get(&heading).copied() };
+        if let Some(row) = row {
+            groups[row].1.push(card);
         } else {
-            groups.push((heading, vec![card]));
+            // Lend headings to the index until the rows are in display order
+            if groups.len() == INDEX_AFTER_GROUPS {
+                index.extend(groups.iter_mut().enumerate().map(|(row, (label, _))| (std::mem::take(label), row)));
+            }
+
+            if index.is_empty() {
+                groups.push((heading, vec![card]));
+            } else {
+                index.insert(heading, groups.len());
+                groups.push((String::new(), vec![card]));
+            }
         }
     }
+
+    for (heading, row) in index {
+        groups[row].0 = heading;
+    }
+
     let list = ui.interact(viewport, ui.scope_id().with("templates"), Sense::hover());
     list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), tr("Project templates")));
     ui.ctx().accesskit_node_builder(list.id, |node| node.set_role(egui::accesskit::Role::List));
     let mut area = ui.new_child(UiBuilder::new().id_salt("template-scroll").max_rect(viewport).accessibility_parent(list.id));
     area.set_clip_rect(area.clip_rect().intersect(viewport));
     area.spacing_mut().item_spacing.y = 0.0;
-    let scroll = &mut area.spacing_mut().scroll;
-    scroll.floating = false;
-    scroll.bar_width = GAP;
-    scroll.bar_inner_margin = GAP * 0.5;
-    scroll.bar_outer_margin = 0.0;
-    let tk = Tokens::get(ui.ctx());
-    area.visuals_mut().extreme_bg_color = tk.field;
-    area.visuals_mut().widgets.inactive.bg_fill = tk.button_border;
-    let columns = if draft.list { 1 } else { ((viewport.width() - 12.0) / (CARD.x + GAP)).floor().clamp(1.0, 4.0) as usize };
+    let cx = StyleCx::of_env(ui.ctx(), &env);
+    let tile = library::large_tile(ui);
+    let control = cx.control();
+    let rtl = env.view().direction().is_rtl();
+    let indent = control.pad_x + 2.0 * control.icon + control.gap;
+    let arm = control.icon * crate::sidebar::LEAF_ARM_ICONS;
+    let gap = tokens.space.gap.stack;
+    let available = (viewport.width() - cx.scroll_bar().thickness - indent - gap).max(1.0);
+    let columns = if draft.list { 1 } else { ((available + gap) / (tile.x + gap)).floor().max(1.0) as usize };
+    let tile = tile - egui::Vec2::splat((tile.x - available).max(0.0));
     let mut activated = false;
-    let mut focus = None;
-    let mut keys = Vec::new();
+    let mut focused = None;
+    let mut items = Vec::new();
     let mut picked = None;
     let mut details = None;
 
-    egui::ScrollArea::vertical()
-        .id_salt((draft.grouping, draft.list, draft.source, &draft.category))
-        .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show(&mut area, |ui| {
+    Stack::new().id_salt((draft.grouping, draft.list, draft.source, &draft.category)).fill().gap(Gap::None).scroll(Scroll::vertical()).show_at(
+        &mut area,
+        viewport,
+        |ui, body| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             if groups.is_empty() {
                 Text::new(tr("No templates match these filters.")).show(ui);
             }
-            for (title, entries) in groups {
-                if !heading(ui, &title, draft) {
+            for (title, entries) in &groups {
+                if !heading(ui, title, draft) {
                     continue;
                 }
-                for row in entries.chunks(columns) {
-                    let height = if draft.list { LINE } else { CARD.y + GAP };
+
+                let mut rows = entries.chunks(columns).peekable();
+                while let Some(row) = rows.next() {
+                    let height = if draft.list { library::LIST_ROW } else { tile.y + gap };
                     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
                     for (column, card) in row.iter().enumerate() {
-                        let rect = if draft.list { line } else { Rect::from_min_size(line.min + vec2(column as f32 * (CARD.x + GAP), 0.0), CARD) };
-                        let info = if draft.list {
-                            rect.shrink2(vec2(8.0, 0.0))
+                        let rect = if draft.list {
+                            line
                         } else {
-                            Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(rect.width() - 6.0, 18.0))
+                            let offset = indent + column as f32 * (tile.x + gap);
+                            let x = if rtl { line.right() - offset - tile.x } else { line.left() + offset };
+                            Rect::from_min_size(pos2(x, line.top()), tile)
+                        };
+                        let info = if draft.list {
+                            rect.shrink2(vec2(gap, 0.0))
+                        } else {
+                            rect.shrink(tokens.space.gap.tight).with_max_y(rect.top() + tokens.size.control.sm)
                         };
                         let square = help_rect(ui, info);
                         let response = cell(app, ui, rect, card, draft, square, &mut details);
-                        let at = keys.len();
-                        keys.push((response.id, *card));
                         if response.has_focus() {
-                            let movement = ui.input(|i| {
-                                if i.key_pressed(egui::Key::ArrowRight) {
-                                    1
-                                } else if i.key_pressed(egui::Key::ArrowLeft) {
-                                    -1
-                                } else if i.key_pressed(egui::Key::ArrowDown) {
-                                    columns as isize
-                                } else if i.key_pressed(egui::Key::ArrowUp) {
-                                    -(columns as isize)
-                                } else {
-                                    0
-                                }
-                            });
-                            if movement != 0 {
-                                focus = Some(at.saturating_add_signed(movement));
-                            }
+                            focused = Some(items.len());
                         }
+                        items.push((response.id, *card));
+
                         if response.gained_focus() {
-                            response.scroll_to_me(None);
+                            body.reveal_widget(&response);
                         }
 
                         // A non-interactive marker lets egui report the click on its underlying card
@@ -298,15 +341,50 @@ pub(super) fn show<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, rect: Rect, draf
                             activated |= response.double_clicked();
                         }
                     }
+
+                    // Paint the tree guide above the full-width row fill, like the Explorer
+                    let inset = control.pad_x + control.icon * 0.5;
+                    let start = if rtl { line.right() - inset } else { line.left() + inset };
+                    let selected = draft.list && row.first().is_some_and(|card| card.id == draft.template);
+                    let ink = if selected { tokens.color.text.on_selected } else { tokens.color.line.control_edge };
+                    let stroke = Stroke::new(tokens.stroke.thin, rgba_color(ink));
+                    crate::sidebar::branch(ui.painter(), line, start, if rtl { -arm } else { arm }, rows.peek().is_some(), stroke);
                 }
             }
-        });
-    if let Some(at) = focus
-        && let Some((id, card)) = keys.get(at.min(keys.len().saturating_sub(1)))
-    {
-        ui.memory_mut(|m| m.request_focus(*id));
-        picked = Some(*card);
+            if let Some((marker, _, _)) = &details
+                && marker.gained_focus()
+            {
+                body.reveal_widget(marker);
+            }
+        },
+    );
+
+    // The runtime routes arrows before egui exposes the frame's input
+    if let Some(at) = focused {
+        let arrows = [Key::Left, Key::Right, Key::Up, Key::Down].map(Chord::plain);
+        let mut owner = items[at].0;
+        if let Some(press) = keys::take_first_claimed(ui.ctx(), owner, &arrows) {
+            let right = if rtl { -1 } else { 1 };
+            let movement = match press.key {
+                Key::Right => right,
+                Key::Left => -right,
+                Key::Down => columns as isize,
+                Key::Up => -(columns as isize),
+                _ => 0,
+            };
+            let (id, card) = items[at.saturating_add_signed(movement).min(items.len() - 1)];
+            if focus::request(ui.ctx(), FocusTarget::Id(id)) {
+                ui.memory_mut(|memory| memory.request_focus(id));
+                owner = id;
+                picked = Some(card);
+            }
+        }
+
+        for arrow in arrows {
+            keys::claim(ui.ctx(), owner, arrow);
+        }
     }
+
     if let Some(card) = picked {
         draft.choose(card);
     }
@@ -314,37 +392,49 @@ pub(super) fn show<'a>(app: &mut MaterialCraftApp, ui: &mut Ui, rect: Rect, draf
 }
 
 fn heading(ui: &mut Ui, title: &str, draft: &NewGraph) -> bool {
-    let tk = Tokens::get(ui.ctx());
-    let tree = draft.grouping.is_some();
-    let height = if draft.list { LINE } else { 31.0 };
+    let env = Env::of(ui);
+    let style = StyleCx::of_env(ui.ctx(), &env);
+    let control = style.control();
+    let height = style.tree_row_height();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let id = ui.scope_id().with(("heading", title));
-    let mut expanded = !tree || ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(true);
-    let response = ui.interact(rect, id, if tree { Sense::click() } else { Sense::hover() });
-    response.widget_info(|| egui::WidgetInfo::labeled(if tree { egui::Role::Button } else { egui::Role::Label }, ui.is_enabled(), title));
-    let mut start = rect.left();
-    if tree {
-        if response.clicked() {
-            expanded = !expanded;
-            ui.data_mut(|data| data.insert_temp(id, expanded));
-        }
-        ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(expanded));
-        if response.hovered() || response.has_focus() {
-            ui.painter().rect_filled(rect, tk.radius, tk.row_hover);
-        }
-        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, if expanded { "−" } else { "+" }, TextStyle::Body.resolve(ui.style()), tk.text);
-        mark(
-            ui,
-            Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), vec2(16.0, 16.0)),
-            if draft.grouping == Some("package") { "mc-cube" } else { "mc-folder" },
-        );
-        start += 42.0;
+    let mut expanded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(true);
+
+    // Keep the Library tree's edge-to-edge row, with one disclosure action across the entire heading
+    let icon = if draft.grouping == Some(TemplateGrouping::Package) { "mc-cube" } else { "mc-folder" };
+    let colors = &env.tokens.color;
+    let row = ListRow::new(title.to_owned()).id(id).icon(IconSpec::svg(IconId::new(icon))).group(expanded).disclosure_by_host().label_least(LabelLeast::Short);
+    let row = if crate::appearance::is_graphite(&env) { row.hue(DataColor::new(rgba_color(colors.text.muted)), HueTarget::Icon) } else { row.strong(true) };
+
+    // Category navigation responds immediately even inside the animated asset pane
+    let response = with_env(ui, |env| env.motion = Some(MotionMode::Off), |ui| row.show_at(ui, rect)).response;
+    if response.clicked() {
+        expanded = !expanded;
+        ui.data_mut(|data| data.insert_temp(id, expanded));
     }
-    let font = if draft.list { TextStyle::Body.resolve(ui.style()) } else { TextStyle::Heading.resolve(ui.style()) };
-    let label = ui.painter().text(pos2(start, rect.center().y), Align2::LEFT_CENTER, title, font, tk.text_dim);
-    if !tree && label.right() + 8.0 < rect.right() {
-        ui.painter().hline(label.right() + 8.0..=rect.right(), rect.center().y, Stroke::new(1.0, tk.text_dim.gamma_multiply(0.6)));
-    }
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::Role::Button);
+        node.set_expanded(expanded);
+    });
+    let accent = rgba_color(colors.accent.fill);
+    let rtl = env.view().direction().is_rtl();
+    let offset = vec2(control.pad_x + control.icon * 0.5, 0.0);
+    let center = if rtl { rect.right_center() - offset } else { rect.left_center() + offset };
+
+    // Center a half-width chevron in the disclosure slot
+    let radius = control.icon * 0.25;
+    let points = [vec2(-radius, -radius * 0.5), vec2(0.0, radius * 0.5), vec2(radius, -radius * 0.5)];
+    let chevron = points.map(|v| {
+        center
+            + if expanded {
+                v
+            } else if rtl {
+                vec2(-v.y, v.x)
+            } else {
+                vec2(v.y, -v.x)
+            }
+    });
+    ui.painter().add(egui::Shape::line(chevron.to_vec(), Stroke::new(crate::sidebar::DISCLOSURE_STROKE, accent)));
     expanded
 }
 
@@ -358,67 +448,59 @@ fn cell<'a>(
     details: &mut Option<Details<'a>>,
 ) -> Response {
     let selected = draft.template == card.id;
-    let tk = Tokens::get(ui.ctx());
     let name = if card.source.is_some() { &card.label } else { tr(&card.label) };
     let detail = if card.source.is_some() { &card.description } else { tr(&card.description) };
     let model = materialcraft_engine::geom::view::Shader::from_id(&card.material_model).map_or_else(|| tr(&card.section), |shader| tr(shader.label()));
     let model = if model == name { tr(&card.section) } else { model };
     let label = if model.is_empty() || name == model { name.to_owned() } else { format!("{name} – {model}") };
-    let response = ui.interact(rect, ui.scope_id().with(&card.id), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &label));
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::ListItem);
-        node.set_description(detail);
-        node.set_selected(selected);
-    });
+    let id = ui.scope_id().with(&card.id);
+    let response = if draft.list {
+        let row = ListRow::new(label.clone())
+            .id(id)
+            .depth(1)
+            .description(detail)
+            .selected(selected)
+            .trailing_space(option_button(IconSpec::svg(IconId::new("mc-info"))));
+        let response = library::asset_row(row, |cx, rect| picture(app, cx, rect, card, true)).show_at(ui, rect).response;
+
+        // Indentation reserves room for the guide, while the project gallery remains a list
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_role(egui::accesskit::Role::ListItem));
+        response
+    } else {
+        // The Library tile paints hover and selection over an otherwise transparent surface
+        let tokens = &Env::of(ui).tokens;
+        ui.painter().rect_filled(rect, UiTokens::corner(tokens.shape.radius.control), library::template_fill(&tokens.color));
+        library::asset_tile(name.to_owned())
+            .id(id)
+            .accessible_name(label.clone())
+            .description(detail)
+            .selected(selected)
+            .thumb(ThumbAspect::SQUARE, |cx, rect| picture(app, cx, rect, card, false))
+            .show_at(ui, rect)
+            .response
+    };
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let hovered = response.hovered() && !ui.rect_contains_pointer(square);
-    let bg = if hovered {
-        tk.row_hover
-    } else if selected && draft.list {
-        tk.row_selected
-    } else {
-        tk.field
-    };
-    if !draft.list || selected || hovered {
-        ui.painter().rect_filled(rect, tk.radius.saturating_add(1), bg);
+
+    // Leave the picture clear at rest, keeping the info target reachable by Tab
+    let title = trf("About {name}", &[("name", &label)]);
+    let show_info = draft.list || response.hovered() || response.has_focus();
+    if let Some(marker) = template_info(ui, square, &card.id, &title, show_info)
+        && (details.is_none() || marker.has_focus())
+    {
+        *details = Some((marker, title, card));
     }
-    if response.has_focus() || selected {
-        ui.painter().rect_stroke(rect, tk.radius, Stroke::new(if response.has_focus() { 2.0 } else { 1.0 }, tk.accent), StrokeKind::Inside);
-    }
-    let picture = if draft.list {
-        let indent = if draft.grouping.is_some() { 28.0 } else { 4.0 };
-        let icon = Rect::from_center_size(rect.left_center() + vec2(indent + 8.0, 0.0), vec2(16.0, 16.0));
-        let text = crate::widgets::elided(ui.painter(), &label, TextStyle::Body.resolve(ui.style()).size, tk.text, rect.width() - indent - 60.0);
-        ui.painter().galley(pos2(icon.right() + 6.0, rect.center().y - text.size().y * 0.5), text, tk.text);
-        icon
-    } else {
-        let room = rect.width() - GAP;
-        let mut title = egui::text::LayoutJob::simple(name.to_owned(), TextStyle::Body.resolve(ui.style()), tk.text, room);
-        title.halign = egui::Align::Center;
-        title.wrap.max_rows = 2;
-        let title = ui.painter().layout_job(title);
-        let center = pos2(rect.center().x, rect.top() + 120.0);
-        ui.painter().galley(center - title.rect.center().to_vec2(), title, tk.text);
-        let subtitle = if card.source.is_none() && card.section == "Standard Material" { tr(&card.section) } else { model };
-        let line = crate::widgets::elided(ui.painter(), subtitle, TextStyle::Small.resolve(ui.style()).size, tk.text_dim, room);
-        ui.painter().galley(pos2(rect.center().x - line.size().x / 2.0, rect.top() + 144.0 - line.size().y / 2.0), line, tk.text_dim);
-        Rect::from_center_size(pos2(rect.center().x, rect.top() + 63.0), vec2(PICTURE, PICTURE))
-    };
-    let env = Env::of(ui);
-    let cx = ContentPainterCx::new(ui.painter().clone(), &env, Ink::OnPanel);
+    response
+}
+
+fn picture(app: &mut MaterialCraftApp, cx: &ContentPainterCx, picture: Rect, card: &CatalogEntry, list: bool) {
     if let Some(source) = &card.source
         && let Ok(package) = app.session.package(source.document)
         && let Some(image) = crate::thumbs::GraphIcon::from_package(package, &source.icon)
     {
-        image.paint(&cx, picture);
-    } else if draft.list
-        || card.source.is_some()
-        || matches!(card.id.as_str(), "empty" | "scan_metal" | "scan_gloss")
-        || card.capabilities.contains(&"imageInputs")
-    {
+        image.paint_tile(cx, picture);
+    } else if list || card.source.is_some() || matches!(card.id.as_str(), "empty" | "scan_metal" | "scan_gloss") || card.capabilities.contains(&"imageInputs") {
         // The scan cards use the camera icon even with editable sources in their graphs
         let glyph = match card.id.as_str() {
             "empty" => "mc-new",
@@ -430,15 +512,54 @@ fn cell<'a>(
             "convolution" => "mc-grid",
             _ => "mc-graph",
         };
-        mark(ui, picture, glyph);
-    } else if !app.thumbs.paint_template(ui, picture, &card.id) {
+        library::asset_glyph(cx, picture, IconId::new(glyph));
+    } else if !app.thumbs.paint_template(cx, picture, &card.id) {
         app.ui.new_graph_previews_pending += 1;
     }
-    let title = trf("About {name}", &[("name", &label)]);
-    if let Some(marker) = help(ui, square, &card.id, &title)
-        && (details.is_none() || marker.has_focus())
-    {
-        *details = Some((marker, title, card));
-    }
-    response
+}
+
+#[test]
+fn right_to_left_gallery_moves_focus_in_the_drawn_direction() {
+    use egui::accesskit::Role;
+    use egui_kittest::{
+        Harness,
+        kittest::{By, Queryable},
+    };
+
+    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+    let cards = catalog(&app.session);
+    let mut draft = NewGraph::draft(&app.ui);
+    draft.list = false;
+    let mut harness = Harness::builder()
+        .with_size(vec2(880.0, 600.0))
+        .with_context_setup(|ctx| {
+            MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+        })
+        .build_ui(|ui| {
+            with_env(
+                ui,
+                |scope| scope.direction = Some(craft_i18n::Direction::Rtl),
+                |ui| {
+                    templates(&mut app, ui, ui.available_rect_before_wrap(), &mut draft, &cards);
+                },
+            );
+        });
+    harness.run_steps(4);
+
+    let first = harness.get_by_role_and_label(Role::ListItem, "Base – OpenPBR");
+    let start = first.rect();
+    let neighbor = harness.get_by_role_and_label(Role::ListItem, "Anisotropy – OpenPBR").rect();
+    first.focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run_steps(3);
+
+    let focused = harness.query_all(By::new().role(Role::ListItem)).find(|node| node.is_focused()).unwrap();
+    assert!(focused.rect().right() < start.left(), "start {start:?}, next {neighbor:?}, focused {:?}", focused.rect());
+    assert_eq!(focused.rect(), neighbor);
+
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(3);
+
+    assert!(harness.get_by_role_and_label(Role::ListItem, "Base – OpenPBR").is_focused());
 }

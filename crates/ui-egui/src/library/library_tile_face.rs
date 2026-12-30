@@ -84,32 +84,49 @@ pub(super) fn paint(cx: &ContentPainterCx, rect: Rect, face: &LibraryTileFace, p
 
 const TILE_RADIUS: u8 = 7;
 
-/// Preserve the aspect, transparency and source UVs for packed or stand-in pictures.
-fn picture(cx: &ContentPainterCx, rect: Rect, texture: CachedTexture) {
+/// Keep source alpha over the template surface. Library previews show transparency with a checker.
+pub(crate) fn picture(cx: &ContentPainterCx, rect: Rect, texture: CachedTexture, checker: Option<&Checker>) {
     let target = fit_rect(rect, texture.size_vec2()).round_to_pixels(cx.painter.pixels_per_point());
-    cx.checker_with(&Checker::new(), target, CornerRadius::same(TILE_RADIUS));
+    if let Some(checker) = checker {
+        cx.checker_with(checker, target, CornerRadius::same(TILE_RADIUS));
+    }
     cx.picture(texture.id, target, texture.uv(), f32::from(TILE_RADIUS));
 }
 
-/// All fallback icons use one background. A cooked preview keeps its own colors.
-pub(super) fn glyph(cx: &ContentPainterCx, rect: Rect, icon: IconId) {
-    let side = cx.style_cx().tokens.size.control.sm.min(rect.size().min_elem() * (1.0 - 2.0 * GLYPH_MARGIN_FRACTION));
+fn icon_surface(cx: &ContentPainterCx, rect: Rect) {
     cx.painter.rect_filled(rect, CornerRadius::same(TILE_RADIUS), rgba_color(cx.style_cx().tokens.color.surface.raised));
+}
+
+fn picture_veil(colors: &craft_theme::ColorTokens) -> egui::Color32 {
+    const VEIL: f32 = 0.45;
+    rgba_color(colors.surface.scrim.faded(VEIL))
+}
+
+/// The gray behind subdued Library icons, with no dimming of the template art or caption.
+pub(crate) fn template_fill(colors: &craft_theme::ColorTokens) -> egui::Color32 {
+    rgba_color(colors.surface.raised).blend(picture_veil(colors))
+}
+
+pub(super) fn glyph(cx: &ContentPainterCx, rect: Rect, icon: IconId) {
+    icon_surface(cx, rect);
+    icon_art(cx, rect, icon);
+}
+
+pub(crate) fn icon_art(cx: &ContentPainterCx, rect: Rect, icon: IconId) {
+    let side = cx.style_cx().tokens.size.control.sm.min(rect.size().min_elem() * (1.0 - 2.0 * GLYPH_MARGIN_FRACTION));
     let glyph = Rect::from_center_size(rect.center(), egui::Vec2::splat(side));
     cx.with_draw(|draw| draw.icon(glyph, &IconSpec::svg(icon)));
 }
 
 /// Match the kit's dimmed thumbnail, keeping the name, hover fill and border outside the veil.
 pub(super) fn dim_picture(cx: &ContentPainterCx, rect: Rect) {
-    const VEIL: f32 = 0.45;
-    let scrim = cx.style_cx().tokens.color.surface.scrim.faded(VEIL);
-    cx.painter.rect_filled(rect, CornerRadius::same(TILE_RADIUS), rgba_color(scrim));
+    cx.painter.rect_filled(rect, CornerRadius::same(TILE_RADIUS), picture_veil(&cx.style_cx().tokens.color));
 }
 
 pub(super) fn square(cx: &ContentPainterCx, rect: Rect, texture: Option<CachedTexture>, icon: IconId, compact: bool, dimmed: bool) {
     let target = if compact { rect.shrink(INSET) } else { rect };
     if let Some(texture) = texture {
-        picture(cx, target, texture);
+        picture(cx, target, texture, Some(&Checker::new()));
     } else {
         glyph(cx, target, icon);
     }

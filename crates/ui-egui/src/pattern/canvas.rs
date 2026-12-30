@@ -58,14 +58,15 @@ fn given_selection(selection: &[u32], positions: &HashMap<u32, usize>) -> Select
 /// `editor.selection` each pass, and the queued view commands are taken, so a second pass in a frame applies nothing
 /// again.
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
+    let properties = crate::graph::canvas::view_indicators::properties_node(app);
     let Some(mut editor) = app.pattern_editor.take() else { return };
 
-    canvas(app, &mut editor, ui);
+    canvas(app, &mut editor, ui, properties);
     editor.inspected_node = crate::graph::node_selection::inspected(&editor.selection, editor.inspected_node);
     app.pattern_editor = Some(editor);
 }
 
-fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
+fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui, properties: Option<GraphNodeId>) {
     if editor.current(app).is_none() {
         return;
     }
@@ -76,6 +77,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
     // Release the graph borrow before events edit the session
     let Some(graph) = editor.current(app) else { return };
     let snap = app.ui.prefs.snap_to_grid && !app.graph.free_move;
+    let snap_grid = app.session.snap_grid(snap);
 
     // The drawn grid is the one nodes snap to
     let step = f64::from(app.session.grid_size);
@@ -126,7 +128,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
             if let Some(by) = moving
                 && selected.contains(&node.id)
             {
-                pos = materialcraft_engine::graph_grid::translate(pos, by.into(), app.session.snap_grid(snap));
+                pos = materialcraft_engine::graph_grid::translate(pos, by.into(), snap_grid);
             }
 
             let rect = kind.rect(pos);
@@ -169,7 +171,6 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
     let annotation = layers.selected;
     let start_view = crate::state::graph_view(editor.view);
     let kind_refs: Vec<&dyn NodeKind<()>> = kinds.iter().map(|kind| kind as &dyn NodeKind<()>).collect();
-    let swept = app.graph.screen_marquee(ui.ctx(), editor.view.zoom, editor.selection.iter().copied().map(graph_id), Some(&editor.selected_wires));
     let wire_selection = &mut editor.selected_wires;
     let mut shown = None;
 
@@ -198,6 +199,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                         let label_ctx = ui.ctx().clone();
                         let label_style = craft_ui::style::StyleCx::of_env(&label_ctx, &env);
                         let title_size = crate::graph::title_size(&label_style, space.view.zoom as f32, false);
+                        let mut pending_wires = None;
                         let mut nodes = NodeGraph::new(&rects, &kind_refs, &graph_wires)
                             .label(tr("FX-Map nodes"))
                             .command_scope(crate::graph::editor_target::EditorTarget::Pattern.node_scope())
@@ -205,7 +207,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                             .keeps_tab(tab_search)
                             .allow_empty(true)
                             .selection(Bind::given(given.clone()))
-                            .wire_selection(Bind::bound(&mut *wire_selection))
+                            .wire_selection(app.graph.bind_wires(ui, wire_selection, &mut pending_wires))
                             .port_labels(craft_ui::graph::PortLabels::Hidden)
                             .backdrops(&backdrops)
                             .notes(&notes)
@@ -214,7 +216,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                         nodes = nodes.zoom(crate::state::graph_transform(&space.view));
                         let mut paint = CardPaint::new(crate::appearance::is_graphite(&env));
                         let fade = card_edge_fade(app, &label_ctx, &env);
-                        let response = nodes.show_items(ui, &source, &mut |key, item| {
+                        let mut response = nodes.show_items(ui, &source, &mut |key, item| {
                             let kind = &kinds[key.0 as usize];
                             paint.add(item.rect, kind);
                             let over = hover.over(key.0 as usize, item.row.pointer_over);
@@ -227,7 +229,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                         });
                         let radius = crate::graph::port_radius(&label_style);
                         let drop = PortDrop::at_release(ui.ctx(), &response, &space.view, &rects, &kind_refs, radius);
-                        paint.finish(ui, space.view.rect, radius);
+                        paint.finish(ui, space.view.rect, radius, app.graph.frame_owns_press());
                         crate::graph::node_fade::fade_unmatched(
                             ui,
                             response.collection.response.rect.min.to_vec2(),
@@ -239,7 +241,11 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                         );
 
                         crate::graph::canvas::grid(ui, body.rect, &space, step, false);
-                        annotations::style_text(ui, response.collection.response.rect.min.to_vec2(), &backdrops, &notes, layers.selected());
+                        let origin = response.collection.response.rect.min.to_vec2();
+                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected(), app.graph.primary_origin);
+                        app.graph.route_node_input(&mut response, &space.view, snap_grid, &rects, &kind_refs, &given);
+                        app.graph.apply_wire_press(wire_selection, pending_wires);
+                        layers.style_frames(app, ui, origin);
                         Some((response, space.view, hover, drop, radius))
                     })
             },
@@ -248,10 +254,12 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
     let Some(shown) = shown else { return };
     editor.view = crate::state::graph_view(shown.output.view.unwrap_or(start_view));
     let Some(Some((response, view, hover, drop, radius))) = shown.inner else { return };
+    let swept = app.graph.screen_marquee(ui.ctx(), editor.view.zoom, editor.selection.iter().copied().map(graph_id), &mut editor.selected_wires);
     let pick = crate::graph::node_selection::marquee(swept.as_ref(), editor.selection.iter().copied().map(graph_id));
     crate::graph::node_selection::inspect_pick(app, &response.collection.events, &given, pick);
     app.graph.port_radius = radius * view.zoom as f32;
     hover.paint(ui, view.rect);
+    crate::graph::canvas::pattern_footer(app, ui, view.rect, editor.node);
 
     let mut selection = given;
     for event in &response.collection.events {
@@ -293,7 +301,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
                 }
                 _ => {}
             },
-            CollectionEvent::Dropped { at: DropAt::Spot { at, .. }, payload, .. } => dropped(app, editor, payload, *at, app.ui.prefs.snap_to_grid),
+            CollectionEvent::Dropped { at: DropAt::Spot { at, .. }, payload, .. } => dropped(app, editor, payload, *at, snap),
             CollectionEvent::EmptyContextMenu { at, .. } => editor.open_menu(to_graph(&view, *at)),
             CollectionEvent::ContextMenu(request) => editor.open_menu(to_graph(&view, request.at)),
             _ => {}
@@ -318,6 +326,7 @@ fn canvas(app: &mut MaterialCraftApp, editor: &mut PatternEditor, ui: &mut Ui) {
         editor.selected_wires = wires;
     }
     publish(app, &positions, &kinds, &ids, &rects, live, &view, &response.annotation_rects);
+    crate::graph::canvas::view_indicators::paint_editor(app, ui, &view, &response, properties, &kinds);
     let pins = layers.show_pins(app, ui, &view, false);
     if pins.picked {
         editor.selection.clear();

@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use super::{GraphCamera, ImageCamera, Prefs, Windows};
+use super::{GraphCamera, ImageCamera, Prefs, TemplateGrouping, Windows};
 use crate::docking::Dock;
+
+// The deserializer returns static keys without borrowing the settings input
+type GroupingKey = Option<&'static str>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -63,14 +66,15 @@ pub struct UiState {
     pub new_graph_category: Option<String>,
     #[serde(skip)]
     pub new_graph_source: Option<&'static str>,
-    #[serde(skip)]
-    pub new_graph_grouping: Option<&'static str>,
+    /// New Graph keeps its view across openings. A plain list uses the templates' own sections.
+    pub new_graph_list: bool,
+    #[serde(with = "grouping")]
+    pub new_graph_grouping: GroupingKey,
     #[serde(skip)]
     pub new_graph_initial_focus: bool,
     /// Visible template pictures still cooking or waiting for upload.
     #[serde(skip)]
     pub new_graph_previews_pending: usize,
-    pub new_graph_list: bool,
     /// Accepted fields while the dialog edits the visible values
     #[serde(skip)]
     pub(crate) new_graph_before: Option<crate::new_graph_dialog::NewGraph>,
@@ -95,6 +99,19 @@ pub struct UiState {
     /// The Export outputs groups closed this session
     #[serde(skip)]
     pub export_closed: std::collections::BTreeSet<String>,
+}
+
+mod grouping {
+    use super::{Deserialize, Serialize, TemplateGrouping};
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<&'static str>, D::Error> {
+        let value = serde_json::Value::deserialize(input)?;
+        Ok(serde_json::from_value::<TemplateGrouping>(value).ok().map(TemplateGrouping::key))
+    }
+
+    pub fn serialize<S: serde::Serializer>(key: &Option<&'static str>, output: S) -> Result<S::Ok, S::Error> {
+        key.and_then(TemplateGrouping::from_key).serialize(output)
+    }
 }
 
 impl Default for UiState {
@@ -132,10 +149,10 @@ impl Default for UiState {
             new_graph_linked: true,
             new_graph_category: None,
             new_graph_source: None,
+            new_graph_list: false,
             new_graph_grouping: None,
             new_graph_initial_focus: false,
             new_graph_previews_pending: 0,
-            new_graph_list: false,
             new_graph_before: None,
             new_graph_package: None,
             export: crate::export::ExportSettings::default(),

@@ -287,13 +287,22 @@ fn cook(session: &mut Session, parameters: &J) -> Result<J> {
 }
 
 /// Graph-space bounding rect of nodes `ids` (node cards are about 96×110)
-pub fn nodes_rect(s: &Session, ids: &[NodeId]) -> Option<[f32; 4]> {
-    let g = s.graph().ok()?;
-    let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    for n in g.nodes.iter().filter(|n| ids.contains(&n.id)) {
-        r = [r[0].min(n.pos[0]), r[1].min(n.pos[1]), r[2].max(n.pos[0] + 96.0), r[3].max(n.pos[1] + 110.0)];
+pub fn nodes_rect(session: &Session, ids: &[NodeId]) -> Option<[f32; 4]> {
+    let graph = session.graph().ok()?;
+    node_bounds(graph.nodes.iter().filter(|node| ids.contains(&node.id)))
+}
+
+fn node_bounds<'a>(nodes: impl Iterator<Item = &'a materialcraft_core::Node>) -> Option<[f32; 4]> {
+    const CARD_WIDTH: f32 = 96.0;
+    const CARD_HEIGHT: f32 = 110.0;
+    let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for node in nodes {
+        let [x, y] = node.pos;
+        bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x + CARD_WIDTH), bounds[3].max(y + CARD_HEIGHT)];
     }
-    (r[0] < f32::MAX).then(|| [r[0], r[1], r[2] - r[0], r[3] - r[1]])
+
+    let [left, top, right, bottom] = bounds;
+    (left < f32::MAX).then_some([left, top, right - left, bottom - top])
 }
 
 fn exposed_set(s: &mut Session, p: &J) -> Result<J> {
@@ -439,65 +448,92 @@ fn select_stream(s: &mut Session, p: &J, up: bool) -> Result<J> {
     Ok(json!({"selected": s.selection.len()}))
 }
 
-fn from_selection(s: &mut Session, p: &J) -> Result<J> {
-    let ids = ids_param(s, "graph.createFromSelection", p)?;
-    let base = crate::folder_path::name(strp(p, "name").unwrap_or("Sub_graph"))?;
-    s.edit("Create graph from selection", |s| {
-        let name = crate::folder_path::unique(&s.pkg, "", base);
-        let src = s.graph()?.clone();
-        let mut sub = materialcraft_core::Graph::new(&name);
-        sub.size = src.size;
-        sub.seed = src.seed;
-        sub.format = OutputFormat::Inherit;
-        sub.next_id = src.next_id;
-        sub.nodes = src.nodes.iter().filter(|n| ids.contains(&n.id)).cloned().collect();
-        sub.connections = src.connections.iter().filter(|c| ids.contains(&c.from) && ids.contains(&c.to)).cloned().collect();
-        let incoming: Vec<_> = src.connections.iter().filter(|c| ids.contains(&c.to) && !ids.contains(&c.from)).cloned().collect();
-        let outgoing: Vec<_> = src.connections.iter().filter(|c| ids.contains(&c.from) && !ids.contains(&c.to)).cloned().collect();
-        let rect = nodes_rect(s, &ids).unwrap_or([0.0; 4]);
-        // One graph input per incoming wire, one output per distinct outgoing port
+fn from_selection(session: &mut Session, params: &J) -> Result<J> {
+    use std::collections::{HashMap, HashSet, hash_map::Entry};
+
+    const INPUT_MARGIN: f32 = 160.0;
+    const OUTPUT_MARGIN: f32 = 80.0;
+    const PORT_SPACING: f32 = 120.0;
+    let ids = ids_param(session, "graph.createFromSelection", params)?;
+    let base = crate::folder_path::name(strp(params, "name").unwrap_or("Sub_graph"))?;
+
+    session.edit("Create graph from selection", |session| {
+        let name = crate::folder_path::unique(&session.pkg, "", base);
+        let source = session.graph()?.clone();
+        let mut extracted = Graph::new(&name);
+        extracted.size = source.size;
+        extracted.seed = source.seed;
+        extracted.format = OutputFormat::Inherit;
+        extracted.next_id = source.next_id;
+
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let copied = source.nodes.iter().filter(|node| selected.contains(&node.id));
+        let labels = copied.clone().filter(|node| node.is_graph_port()).map(|node| node.label.as_str()).collect();
+        let mut input_labels = crate::node_cmds::free_port_labels(&labels, "Input");
+        let mut output_labels = crate::node_cmds::free_port_labels(&labels, "Output");
+        extracted.nodes = copied.cloned().collect();
+        let [left, top, width, _] = node_bounds(extracted.nodes.iter()).unwrap_or_default();
+
+        // Keep boundary wires in source order so identifiers stay stable
         let mut inputs = Vec::new();
-        for (k, c) in incoming.iter().enumerate() {
-            let ident = format!("input_{}", k + 1);
-            let id = sub.add_node("input_color", [rect[0] - 160.0, rect[1] + k as f32 * 120.0]);
-            sub.node_mut(id)?.params.insert("identifier".into(), Value::Text(ident.clone()));
-            sub.connect(id, "output", c.to, &c.to_port)?;
-            inputs.push((c.from, c.from_port.clone(), ident));
-        }
-        let mut outputs: Vec<(NodeId, String, String)> = Vec::new();
-        for c in &outgoing {
-            if outputs.iter().any(|(n, p, _)| *n == c.from && *p == c.from_port) {
-                continue;
+        let mut outgoing = Vec::new();
+        for wire in &source.connections {
+            match (selected.contains(&wire.from), selected.contains(&wire.to)) {
+                (true, true) => extracted.connections.push(wire.clone()),
+                (false, true) => inputs.push((wire, format!("input_{}", inputs.len() + 1))),
+                (true, false) => outgoing.push(wire),
+                (false, false) => {}
             }
-            let ident = format!("output_{}", outputs.len() + 1);
-            let id = sub.add_node("output", [rect[0] + rect[2] + 80.0, rect[1] + outputs.len() as f32 * 120.0]);
-            let usage = materialcraft_core::ComponentUsage::ANY_INDEX;
-            sub.node_mut(id)?.params.extend([("identifier".to_string(), Value::Text(ident.clone())), ("usage".to_string(), Value::Enum(usage))]);
-            sub.connect(c.from, &c.from_port, id, "input")?;
-            outputs.push((c.from, c.from_port.clone(), ident));
         }
-        if !sub.nodes.iter().any(|node| node.def == "output") {
+
+        for (index, (wire, identifier)) in inputs.iter().enumerate() {
+            let id = extracted.add_node("input_color", [left - INPUT_MARGIN, top + index as f32 * PORT_SPACING]);
+            let input = extracted.node_mut(id)?;
+            input.label = input_labels.next().unwrap_or_default();
+            input.params.insert("identifier".into(), Value::Text(identifier.clone()));
+            extracted.connect(id, "output", wire.to, &wire.to_port)?;
+        }
+
+        // Multiple destinations share one output for each source port
+        let mut outputs = HashMap::new();
+        for wire in &outgoing {
+            let index = outputs.len();
+            let Entry::Vacant(slot) = outputs.entry((wire.from, wire.from_port.as_str())) else { continue };
+            let identifier = slot.insert(format!("output_{}", index + 1));
+            let id = extracted.add_node("output", [left + width + OUTPUT_MARGIN, top + index as f32 * PORT_SPACING]);
+            let usage = materialcraft_core::ComponentUsage::ANY_INDEX;
+            let output = extracted.node_mut(id)?;
+            output.label = output_labels.next().unwrap_or_default();
+            output.automatic_output_label = true;
+            output.params.extend([("identifier".to_string(), Value::Text(identifier.clone())), ("usage".to_string(), Value::Enum(usage))]);
+            extracted.connect(wire.from, &wire.from_port, id, "input")?;
+        }
+
+        if !extracted.nodes.iter().any(|node| node.def == "output") {
             return Err(bad("graph.createFromSelection", "the selection needs an output node or an outgoing connection before it can become an instance"));
         }
-        s.pkg.graphs.push(sub);
-        let g = s.graph_mut()?;
-        g.remove_nodes(&ids);
-        let inst = g.add_node("graph_instance", [rect[0], rect[1]]);
-        let instance = g.node_mut(inst)?;
-        // The extracted graph keeps the source seed for a standalone preview. Cancel
-        // that offset here so later parent seed edits still reach its original nodes.
-        instance.base.seed = src.seed.wrapping_neg();
+
+        session.pkg.graphs.push(extracted);
+        let parent = session.graph_mut()?;
+        parent.remove_nodes(&ids);
+        let instance_id = parent.add_node("graph_instance", [left, top]);
+        let instance = parent.node_mut(instance_id)?;
+
+        // Cancel the standalone seed offset so parent seed edits still reach the extracted nodes
+        instance.base.seed = source.seed.wrapping_neg();
         instance.params.insert("graph".into(), Value::Text(name.clone()));
-        for (from, port, ident) in inputs {
-            g.connect(from, &port, inst, &ident)?;
+        for (wire, identifier) in inputs {
+            parent.connect(wire.from, &wire.from_port, instance_id, &identifier)?;
         }
-        for c in outgoing {
-            if let Some((_, _, ident)) = outputs.iter().find(|(n, p, _)| *n == c.from && *p == c.from_port) {
-                g.connect(inst, ident, c.to, &c.to_port)?;
+
+        for wire in outgoing {
+            if let Some(identifier) = outputs.get(&(wire.from, wire.from_port.as_str())) {
+                parent.connect(instance_id, identifier, wire.to, &wire.to_port)?;
             }
         }
-        s.selection = vec![inst];
-        Ok(json!({"graph": name, "instance": inst.0}))
+
+        session.selection = vec![instance_id];
+        Ok(json!({"graph": name, "instance": instance_id.0}))
     })
 }
 

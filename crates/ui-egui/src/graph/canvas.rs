@@ -2,8 +2,8 @@ mod card_paint;
 mod grid;
 mod port_drop;
 mod port_hover;
-mod view_indicators;
-pub(crate) use card_paint::{CardPaint, card_edge_fade};
+pub(crate) mod view_indicators;
+pub(crate) use card_paint::{CardPaint, card_edge_fade, edge_fade};
 pub(crate) use grid::grid;
 pub(crate) use port_drop::PortDrop;
 pub(crate) use port_hover::PortHover;
@@ -21,7 +21,7 @@ use crate::graph_drag_payload::GraphDragPayload;
 use crate::i18n::tr;
 use crate::state::{GraphCamera, graph_zoom};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CanvasView, Selection};
+use craft_behavior::{CanvasView, CursorIcon, CursorPriority, Selection};
 use craft_theme::variant::Tone;
 use craft_ui::canvas::{Canvas, ViewCommands, ViewRequest, ViewTarget, canvas_space};
 use craft_ui::contract::{Bind, DropKind, DropPlace, Props as _, Show as _, ShowCollection as _, ShowContainer as _, SpaceAction};
@@ -33,6 +33,13 @@ use egui::{Pos2, Rect, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::collections::HashSet;
 use std::sync::Arc;
+
+/// Place a dropped card under the pointer near its top edge in graph units.
+pub(crate) fn drop_corner(at: Pos2) -> [f32; 2] {
+    const DROP_INSET: f32 = 20.0;
+
+    [at.x - super::NODE_W * 0.5, at.y - DROP_INSET]
+}
 
 /// The graph panel: active path, toolbar rows and canvas
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
@@ -66,7 +73,7 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
         }
     }
 
-    // The title path, tools and creation strip each own their vertical padding.
+    // The title path, tools and creation strip each own their vertical padding
     let gap = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     super::graph_header::show(app, ui);
@@ -78,15 +85,17 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
 
     if app.function_editor.is_some() {
         crate::function::show_graph(app, ui);
-        return;
-    }
-
-    if crate::pattern::active(app) {
+    } else if crate::pattern::active(app) {
         crate::pattern::show(app, ui);
-        return;
+    } else {
+        canvas(app, ui);
     }
 
-    canvas(app, ui);
+    // Use the active move preview after all three editors have routed their gestures
+    let moving = app.graph.node_move.is_some() || app.graph.moving.is_some();
+    if moving && app.graph.resizing.is_none() && ui.input(|input| input.pointer.primary_down()) {
+        craft_ui::runtime::cursor::request(ui.ctx(), CursorIcon::Grabbing.into(), CursorPriority::Drag);
+    }
 }
 
 /// The fit cap in points per graph unit: Fit on Screen never magnifies a small graph past it.
@@ -210,10 +219,11 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let layers = annotations::layers(app);
     let mut given = app.ui.graph_camera.view(viewport);
     let moving = app.graph.drag_offset(&ctx, &given);
-    // Hover clears a material title only while the pointer is free. Keep every
-    // title readable during a drag, including cards the pointer passes over.
+
+    // Keep titles readable under the pointer throughout a drag
     let dragging = app.graph.node_move.is_some() || ctx.input(|input| input.pointer.is_decidedly_dragging());
     let graphite = crate::appearance::is_graphite(&Env::of(ui));
+
     // Hold one snapshot for the whole pass so the kinds can borrow their authored data
     let Ok(graph) = app.session.graph() else { return };
     if app.graph.material_topology.as_ref().is_none_or(|cached| !cached.matches(app, graph)) {
@@ -223,7 +233,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let Some(topology) = app.graph.material_topology.clone() else { return };
     let mut list = node_list(app, graph, &topology, &layers, moving, graphite);
 
-    // A sizing pass does not publish its camera. Preserve the Explorer jump for the visible canvas.
+    // A sizing pass does not publish its camera. Preserve the Explorer jump for the visible canvas
     if !craft_ui::runtime::measure::active(&ctx)
         && let Some((target, node)) = app.graph.center_output.take()
         && target == materialcraft_engine::GraphTarget::active(&app.session)
@@ -261,6 +271,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let exporting = app.graph.view_export.is_some();
 
     let grid_step = f64::from(app.session.grid_size);
+    let snap_grid = app.session.snap_grid(app.ui.prefs.snap_to_grid && !app.graph.free_move);
 
     let mut shown = None;
 
@@ -290,12 +301,14 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             grid(ui, body.rect, &space, grid_step, true);
                         }
 
-                        let mut hover =
-                            if exporting { PortHover::default() } else { PortHover::at_pointer(ui, &space.view, &list.positions, &kinds, &list.kinds) };
                         let env = craft_ui::runtime::env::Env::of(ui);
                         let label_ctx = ui.ctx().clone();
                         let label_style = craft_ui::style::StyleCx::of_env(&label_ctx, &env);
+                        crate::graph::CardFace::match_dot_ports(&kinds, &list.topology.wires, &label_style, |row| &list.kinds[row].face, &list.kinds);
+                        let mut hover =
+                            if exporting { PortHover::default() } else { PortHover::at_pointer(ui, &space.view, &list.positions, &kinds, &list.kinds) };
                         let title_size = crate::graph::title_size(&label_style, space.view.zoom as f32, true);
+                        let mut pending_wires = None;
                         let mut graph = NodeGraph::new(&list.positions, &kinds, &list.topology.wires)
                             .label(tr("Node graph"))
                             .command_scope(crate::graph::editor_target::EditorTarget::Material.node_scope())
@@ -303,7 +316,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             .keeps_tab(tab_search)
                             .allow_empty(true)
                             .selection(Bind::given(selection.clone()))
-                            .wire_selection(Bind::bound(&mut wire_selection))
+                            .wire_selection(app.graph.bind_wires(ui, &mut wire_selection, &mut pending_wires))
                             .port_labels(craft_ui::graph::PortLabels::Hidden)
                             .backdrops(&backdrops)
                             .notes(&notes)
@@ -313,10 +326,10 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             .takes_drop(DropKind::new(DropPlace::Spot, |target: &ExplorerTarget, _| matches!(target, ExplorerTarget::Resource { .. })))
                             .takes_drop(DropKind::new(DropPlace::Spot, |_: &LibraryDrag, _| true));
                         graph = graph.zoom(crate::state::graph_transform(&space.view));
-                        let thumbnails = app.thumbs.nodes(&ctx);
+                        let thumbnails = app.thumbs.cards(&ctx);
                         let mut paint = CardPaint::new(graphite);
                         let fade = card_edge_fade(app, &label_ctx, &env);
-                        let response: NodeGraphResponse<()> = graph.show_items(ui, &source, &mut |id, item| {
+                        let mut response: NodeGraphResponse<()> = graph.show_items(ui, &source, &mut |id, item| {
                             let at = id.0 as usize;
                             let kind = &list.kinds[at];
                             let failed = kind.failed();
@@ -329,14 +342,15 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             let edge = fade(list.topology.ids[at].0, over, item.row.selected);
                             kind.face.prepare(over, item.row.selected, failed, title_size, edge);
                             kind.dragging.set(dragging);
-                            kind.prepare_thumbnail(app, &ctx, list.topology.ids[at], &thumbnails);
+                            kind.prepare_thumbnail(app, &ctx, &list.topology.thumbnail_graph, list.topology.ids[at], &thumbnails);
                             let node = Node::new(*id, kinds[at]);
                             node.failed(failed).bypassed(bypassed)
                         });
 
                         let radius = crate::graph::port_radius(&label_style);
                         let drop = PortDrop::at_release(ui.ctx(), &response, &space.view, &list.positions, &kinds, radius);
-                        paint.finish(ui, space.view.rect, radius);
+                        paint.finish(ui, space.view.rect, radius, app.graph.frame_owns_press());
+
                         // Exports show all nodes at full opacity
                         if !exporting {
                             super::node_fade::fade_unmatched(
@@ -350,7 +364,11 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
                             );
                         }
 
-                        annotations::style_text(ui, response.collection.response.rect.min.to_vec2(), &backdrops, &notes, layers.selected());
+                        let origin = response.collection.response.rect.min.to_vec2();
+                        app.graph.pointed_title = annotations::style_text(ui, origin, &backdrops, &notes, layers.selected(), app.graph.primary_origin);
+                        app.graph.route_node_input(&mut response, &space.view, snap_grid, &list.positions, &kinds, &selection);
+                        app.graph.apply_wire_press(&mut wire_selection, pending_wires);
+                        layers.style_frames(app, ui, origin);
                         Some((response, space.view, hover, drop, radius))
                     })
             },
@@ -364,7 +382,7 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
     if let Some((response, view, hover, drop, radius)) = shown.inner.flatten() {
         app.graph.pending_views.clear();
         app.graph.port_radius = radius * view.zoom as f32;
-        let swept = app.graph.screen_marquee(&ctx, view.zoom, app.session.selection.iter().copied(), None);
+        let swept = app.graph.screen_marquee(&ctx, view.zoom, app.session.selection.iter().copied(), &mut wire_selection);
         let pick = super::node_selection::marquee(swept.as_ref(), app.session.selection.iter().copied());
         super::node_selection::inspect_pick(app, &response.collection.events, &selection, pick);
         app.graph.selected_wires = wire_selection;
@@ -462,20 +480,37 @@ fn publish(app: &mut MaterialCraftApp, list: &mut NodeList<'_>, view: &CanvasVie
     std::mem::swap(&mut graph.material_positions, &mut list.positions);
 }
 
-/// The failed and missing node counts at the bottom left of the canvas, failures lowest; captions over the view,
-/// which sense nothing, so every press stays the canvas's.
+/// Show the inspected failure, or the only failure, even when its Properties section is collapsed
 fn footer(app: &MaterialCraftApp, ui: &mut Ui, rect: Rect) {
     let (failed, placeholders) = app.session.cook_failures();
-    if failed.is_empty() && placeholders == 0 {
+    let detail = match failed.as_slice() {
+        [(_, error)] => Some(*error),
+        _ => failed.iter().find(|(id, _)| Some(*id) == app.graph.inspected_node).map(|(_, error)| *error),
+    };
+    diagnostics(ui, rect, failed.len(), placeholders, detail);
+}
+
+/// The FX-Map canvas shows only its owner's cook diagnostic
+pub(crate) fn pattern_footer(app: &MaterialCraftApp, ui: &mut Ui, rect: Rect, owner: materialcraft_engine::core::NodeId) {
+    if let Some(error) = app.session.cooked.nodes.get(&owner).and_then(|node| node.error.as_deref()) {
+        diagnostics(ui, rect, 0, 0, Some(error));
+    }
+}
+
+/// Captions over the lower left of the view leave pointer presses to the canvas
+fn diagnostics(ui: &mut Ui, rect: Rect, failed: usize, placeholders: usize, detail: Option<&str>) {
+    if failed == 0 && placeholders == 0 && detail.is_none() {
         return;
     }
+
     let env = Env::of(ui);
     let (inset, gap) = (env.tokens.space.pad.regular, env.tokens.space.gap.tight);
     let area = rect.shrink(inset);
     if !area.is_positive() {
         return;
     }
-    // A card panned across this corner must not obscure the warning.
+
+    // A card panned across this corner must not obscure the warning
     let layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("graph-diagnostics"));
     ui.ctx().set_sublayer(ui.layer_id(), layer);
     let mut corner = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
@@ -483,14 +518,18 @@ fn footer(app: &MaterialCraftApp, ui: &mut Ui, rect: Rect) {
     corner.spacing_mut().item_spacing.y = gap;
     let mut message = |text: String, tone| {
         let ground = corner.painter().add(egui::Shape::Noop);
-        let label = Text::new(text).role(TypeRole::Caption).tone(tone).show(&mut corner);
+        let label = Text::new(text).role(TypeRole::Caption).tone(tone).elide(craft_ui::display::Elide::End).show(&mut corner);
         let color = rgba_color(env.tokens.color.surface.canvas);
         corner.painter().set(ground, egui::Shape::rect_filled(label.rect.expand(gap * 0.5), env.tokens.shape.radius.control, color));
     };
-    if !failed.is_empty() {
-        let text = format!("{} {} {}", icon::WARNING, failed.len(), tr("node(s) failed"));
+    if let Some(error) = detail {
+        message(format!("{} {}", icon::WARNING, tr(error)), Tone::Bad);
+    }
+    if failed > 1 {
+        let text = format!("{} {failed} {}", icon::WARNING, tr("node(s) failed"));
         message(text, Tone::Bad);
     }
+
     // Placeholders for missing SBS nodes are a soft warning, not a failure
     if placeholders > 0 {
         let text = format!("{} {placeholders} {}", icon::WARNING, tr("missing node(s), see the Console"));

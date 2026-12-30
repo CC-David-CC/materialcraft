@@ -225,7 +225,8 @@ fn typing_past_a_material_slider_track_recenters_it_on_the_precise_stored_value(
     harness.event(egui::Event::Text(typed.to_string()));
     harness.step();
     harness.key_press(egui::Key::Enter);
-    harness.run();
+    harness.step();
+    harness.step();
     let node = harness.state().session.graph().unwrap().node(id).unwrap();
 
     assert_eq!(node.params.get("intensity").and_then(materialcraft_engine::core::Value::as_f32), Some(typed));

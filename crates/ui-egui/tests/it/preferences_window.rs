@@ -396,20 +396,23 @@ fn application_shortcuts_apply_cancel_persist_and_reset() {
 }
 
 #[test]
-fn a_legacy_plugin_manager_binding_does_not_return_to_shortcuts() {
+fn legacy_bindings_for_removed_actions_do_not_return_to_shortcuts() {
     let pointer = serde_json::json!({"button": "Middle", "key": null, "mods": {"cmd": false, "ctrl": false, "alt": true, "shift": false}});
     let saved = serde_json::json!({
-        "windows": {"preferences": true, "pluginManager": true},
+        "windows": {"preferences": true, "pluginManager": true, "shortcuts": true},
         "preferencesPage": "shortcuts",
-        "prefs": {"invertZoom": true, "pointerShortcuts": {"ui.pluginManager": [pointer], "ui.newGraph": [pointer]}},
-        "shortcutOverrides": {"ui.pluginManager": ["Cmd+Shift+K"], "ui.newGraph": ["Cmd+Shift+J"]}
+        "prefs": {"invertZoom": true, "pointerShortcuts": {"ui.pluginManager": [pointer], "ui.help.shortcuts": [pointer], "ui.newGraph": [pointer]}},
+        "shortcutOverrides": {"ui.pluginManager": ["Cmd+Shift+K"], "ui.help.shortcuts": ["Cmd+Shift+L"], "ui.newGraph": ["Cmd+Shift+J"]}
     });
     let app = MaterialCraftApp::headless(materialcraft_engine::new_session(), serde_json::from_value(saved).unwrap());
     let restored = serde_json::to_value(&app.ui).unwrap();
+
     assert!(app.ui.prefs.invert_zoom);
     assert!(restored["windows"].get("pluginManager").is_none());
+    assert!(restored["windows"].get("shortcuts").is_none());
     for bindings in [&restored["shortcutOverrides"], &restored["prefs"]["pointerShortcuts"]] {
         assert!(bindings.get("ui.pluginManager").is_none());
+        assert!(bindings.get("ui.help.shortcuts").is_none());
         assert!(bindings.get("ui.newGraph").is_some());
     }
 
@@ -420,6 +423,7 @@ fn a_legacy_plugin_manager_binding_does_not_return_to_shortcuts() {
     harness.step();
     harness.event(Event::Text("Plugin Manager".into()));
     harness.run_steps(3);
+
     assert!(harness.query_all_by_label("No matching shortcuts").next().is_some());
 }
 

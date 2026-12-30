@@ -362,18 +362,20 @@ fn environment(app: &mut MaterialCraftApp, ui: &mut Ui) {
     set(app, "exposure", &slider(ui, "Exposure", exposure, View3d::EXPOSURE, None, 2, true));
     caption::compound(ui, |ui| {
         caption::caption(ui, tr("Rotation Angle"), false);
-        Row::new().show(ui, |ui, _| {
+        crate::properties::dial_and_sliders(ui).fill_width().show(ui, |ui, _| {
             // The panorama starts a quarter turn before the dial’s noon position
             let degrees = f64::from(env_rotation);
             let needle = (degrees - 90.0).rem_euclid(360.0);
-            let dial = AngleDial::new(Bind::given(needle))
-                .label(tr("Rotation Angle"))
-                .orientation(AngleOrientation::Clockwise)
-                .range(0.0..=360.0)
-                .value_text(format!("{}°", env_rotation))
-                .show(ui);
-            set(app, "envRotation", &dial.events.map(|next| degrees + (next - needle + 180.0).rem_euclid(360.0) - 180.0));
-            Stack::new().show(ui, |ui, _| {
+            if let Some(dial) = crate::toolbar::angle_dial(ui, || {
+                AngleDial::new(Bind::given(needle))
+                    .label(tr("Rotation Angle"))
+                    .orientation(AngleOrientation::Clockwise)
+                    .range(0.0..=360.0)
+                    .value_text(format!("{}°", env_rotation))
+            }) {
+                set(app, "envRotation", &dial.events.map(|next| degrees + (next - needle + 180.0).rem_euclid(360.0) - 180.0));
+            }
+            Stack::new().fill_width().show(ui, |ui, _| {
                 let turns = slider(ui, "Turns", env_rotation / 360.0, 0.0..=1.0, None, 3, true);
                 send(app, &turns, |value| json!({"envRotation": f64::from(*value) * 360.0}));
                 set(app, "envRotation", &slider(ui, "Degrees", env_rotation, 0.0..=360.0, None, 2, true));
@@ -437,7 +439,7 @@ fn renderer(app: &mut MaterialCraftApp, ui: &mut Ui) {
         ..
     } = app.session.view3d;
     let gpu = app.viewport_gpu_available() && !app.view3d.material_map_limit;
-    plain_page(ui, |ui| {
+    section(ui, "view3d-render-mode", tr("Render mode"), |ui| {
         set(app, "pathTracer", &checkbox(ui, "Path tracing", path_tracer, gpu));
         if app.view3d.material_map_limit {
             note(
@@ -449,13 +451,13 @@ fn renderer(app: &mut MaterialCraftApp, ui: &mut Ui) {
         } else if !gpu {
             note(ui, tr("CPU rendering is active. Path tracing, target samples and ground reflections require a compatible GPU. Saved settings are retained."));
         }
-        if app.session.view3d.override_resolution {
-            note(ui, tr("The camera currently overrides the renderer resolution."));
-        }
     });
     let path_tracer = gpu && path_tracer;
 
     section(ui, "view3d-render-resolution", tr("Resolution"), |ui| {
+        if app.session.view3d.override_resolution {
+            note(ui, tr("The camera currently overrides the renderer resolution."));
+        }
         let resolution = renderer_resolution;
         let change = checkbox(ui, "Use viewport resolution", resolution.viewport, true);
         send(app, &change, |value| json!({"rendererResolution": {"viewport": value}}));
@@ -546,12 +548,13 @@ fn material_input(app: &mut MaterialCraftApp, ui: &mut Ui, index: usize, id: &st
         note(ui, tr("This input is unavailable on the current shader."));
         return;
     };
+
     let name = index.checked_sub(1).and_then(|i| view.materials.get(i)).map_or_else(|| tr("Default").to_owned(), |added| added.name.clone());
     Text::new(format!("{} · {}", name, tr(view.shader.label()))).role(TypeRole::BodyStrong).show(ui);
     note(ui, tr("The switch and value belong to this material. All materials share graph assignments."));
     let assigned = super::pinned_material::assignments(app);
     parameter_row(app, ui, &view, index, parameter, &assigned);
-    if !crate::properties::is_pinned(app) && Button::new(tr("All material settings")).show(ui).clicked() {
+    if !crate::properties::is_pinned(app) && crate::properties::action_button(ui, tr("All material settings")).show(ui).clicked() {
         app.view3d.material_index = index;
         super::inspect(app, Subject::Material);
     }
@@ -744,10 +747,12 @@ fn assignment_info(app: &mut MaterialCraftApp, ui: &mut Ui, binding: &super::pin
         note(ui, tr("Source graph unavailable"));
         return;
     };
+
     let Ok(node) = graph.node(source.node) else {
         note(ui, tr("Source node unavailable"));
         return;
     };
+
     let label = crate::graph::node_label(node);
     let pinned = super::pinned_material::is_pinned(app);
     let mode = if binding.explicit { tr("Explicit assignment") } else { tr("Automatic assignment") };
@@ -762,7 +767,7 @@ fn assignment_info(app: &mut MaterialCraftApp, ui: &mut Ui, binding: &super::pin
     if pinned {
         note(ui, tr("The 3D view is pinned. Unpin it to change the assignment."));
     }
-    if !crate::properties::is_pinned(app) && Button::new(tr("Inspect source")).show(ui).clicked() {
+    if !crate::properties::is_pinned(app) && crate::properties::action_button(ui, tr("Inspect source")).show(ui).clicked() {
         crate::properties::inspect_owner(app, target, crate::properties::OwnerProperties::Material(source.node));
     }
     if binding.explicit && !pinned && Button::new(tr("Remove channel override")).show(ui).clicked() {

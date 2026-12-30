@@ -436,6 +436,36 @@ fn the_prompts_save_waits_for_its_dialog_and_then_quits() {
 }
 
 #[test]
+fn one_window_save_answer_opens_each_file_picker_in_turn() {
+    let (mut app, files) = scripted();
+    app.session.modified = true;
+    app.session.path = None;
+    app.run("file.newPackage", serde_json::json!({"name": "Second"})).unwrap();
+    let second = app.session.document_id;
+    app.session.modified = true;
+    let directory = tempfile::tempdir().unwrap();
+    let first_path = directory.path().join("first.mcraft");
+
+    assert_eq!(crate::unsaved::close_requested(&mut app), CloseDecision::Hold);
+    let mut harness = answer_prompt_with_save(app);
+    let app = harness.state_mut();
+
+    assert_eq!(files.open(), 1);
+    answer_all(app, &files, saved(&first_path));
+
+    assert!(first_path.is_file());
+    assert_eq!(app.session.document_id, second);
+    assert_eq!(files.open(), 1, "the second package goes straight to its own Save dialog");
+    assert_eq!(crate::unsaved::close_requested(app), CloseDecision::Hold);
+
+    answer_all(app, &files, Picked::Cancelled);
+
+    assert!(crate::unsaved::held(app).is_none());
+    assert!(app.session.modified);
+    assert!(!app.quit_confirmed);
+}
+
+#[test]
 fn canceling_the_prompts_save_dialog_keeps_the_app_open() {
     let (mut app, files) = modified_app_asking_to_quit();
     app.pending_load = Some(("waiting.sbs".into(), vec![1, 2, 3]));

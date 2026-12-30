@@ -668,6 +668,44 @@ fn graph_search_matches_the_graph_open_in_the_view() {
 }
 
 #[test]
+fn panning_over_a_graph_frame_moves_the_view_without_editing_or_selecting_the_frame() {
+    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+    let node = app.run("graph.node.add", json!({"def":"uniform", "at":[32,32]})).unwrap()["id"].clone();
+    app.run("graph.frame.add", json!({"rect":[0,0,512,320]})).unwrap();
+    app.run("graph.annotation.select", json!({})).unwrap();
+    app.run("graph.select", json!({"ids":[node]})).unwrap();
+    app.ui.frame_all = true;
+    let mut h = harness_of(app);
+    let original = h.state().session.pkg.clone();
+    let selection = h.state().session.selection.clone();
+    let delta = egui::vec2(42.0, -24.0);
+    for (button, modifiers) in [(egui::PointerButton::Middle, Modifiers::NONE), (egui::PointerButton::Secondary, Modifiers::COMMAND)] {
+        let before = h.state().graph.frames[0].1;
+        let card = h.state().graph.rects[0].1;
+        let start = before.center().lerp(before.right_center(), 0.5);
+
+        assert!(h.state().graph.view.contains(start) && !card.contains(start));
+        h.hover_at(start);
+        h.run_steps(2);
+        h.event(Event::PointerButton { pos: start, button, pressed: true, modifiers });
+        h.step();
+        for step in 1..=4 {
+            h.event(Event::PointerMoved(start + delta * (step as f32 / 4.0)));
+            h.step();
+        }
+        h.event(Event::PointerButton { pos: start + delta, button, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+        let state = h.state();
+
+        assert!(state.graph.frames[0].1.center().distance(before.center() + delta) < 1.0, "{button:?} should pan the frame");
+        assert!(state.graph.rects[0].1.center().distance(card.center() + delta) < 1.0, "{button:?} should pan the node");
+        assert_eq!(state.session.pkg, original);
+        assert_eq!(state.session.selection, selection);
+        assert_eq!(state.session.annotation_selection, None);
+    }
+}
+
+#[test]
 fn modified_right_drags_zoom_and_pan_without_opening_the_menu() {
     let mut harness = harness_of(sample_app());
     let at = harness.state().graph.view.center();

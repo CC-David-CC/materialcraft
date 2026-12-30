@@ -99,8 +99,6 @@ pub struct MaterialCraftApp {
     /// The native file panels behind the Host's file service: they open on the main thread, once per pass.
     #[cfg(not(target_arch = "wasm32"))]
     file_panels: Option<craft_dialogs::service::FilePanels>,
-    /// The open Shortcuts list.
-    pub(crate) shortcuts: Option<crate::shortcuts_list::Editor>,
     /// The window's notices.
     pub(crate) notices: craft_ui::notices::NoticeCenter,
     /// The settings document.
@@ -380,7 +378,6 @@ impl MaterialCraftApp {
             host: Arc::new(Self::host_builder().jobs(Arc::new(craft_host::InlineJobs)).build()),
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
-            shortcuts: None,
             notices: craft_ui::notices::NoticeCenter::new(),
             settings: craft_settings::SettingsStore::open(craft_settings::Location::Memory).0,
             fired: Vec::new(),
@@ -500,11 +497,13 @@ impl MaterialCraftApp {
             self.session.default_view3d = Some(view);
         }
 
-        // A retired command must not reserve a shortcut or alter canvas gesture matching.
-        self.ui.shortcut_overrides.remove("ui.pluginManager");
-        self.ui.prefs.pointer_shortcuts.remove("ui.pluginManager");
+        // A retired command must not reserve a shortcut or alter canvas gesture matching
+        for &id in crate::menus::RETIRED_COMMANDS {
+            self.ui.shortcut_overrides.remove(id);
+            self.ui.prefs.pointer_shortcuts.remove(id);
+        }
 
-        // A new `Arc` rebuilds the runtime's keymap, so only a change replaces it.
+        // A new `Arc` rebuilds the runtime's keymap, so only a change replaces it
         if *self.overrides != self.ui.shortcut_overrides {
             drop_clicks(&mut self.ui.shortcut_overrides);
             self.overrides = Arc::new(self.ui.shortcut_overrides.clone());
@@ -585,6 +584,11 @@ impl MaterialCraftApp {
                 | "graph.instance.add"
                 | "graph.node.move"
                 | "graph.frame.move"
+                | "graph.comment.add"
+                | "graph.comment.edit"
+                | "graph.pin.add"
+                | "graph.pin.edit"
+                | "library.add"
                 | "graph.wire.insertDot"
                 | "edit.paste"
                 | "edit.pasteWithoutLinks"
@@ -718,13 +722,41 @@ impl MaterialCraftApp {
             }
         }
 
+        if command == "view.2d" && !self.session.view2d.information {
+            self.view2d.sampler_paused = false;
+        }
+
+        if matches!(
+            command,
+            "graph.delete"
+                | "folder.remove"
+                | "edit.undo"
+                | "edit.redo"
+                | "edit.delete"
+                | "edit.deleteRelink"
+                | "edit.cut"
+                | "graph.createFromSelection"
+                | "graph.removeUnused"
+                | "graph.port.remove"
+                | "graph.rename"
+                | "folder.rename"
+                | "explorer.move"
+                | "file.reload"
+                | "file.newAtomicSample"
+                | "package.close"
+                | "package.closeAll"
+        ) {
+            let document = params["document"].as_u64().or(previous_document).unwrap_or(self.session.document_id);
+            self.thumbs.retire_missing_cards(&self.session, document);
+        }
+
         self.sync_after_command(command, params, previous_document);
         if matches!(command, "file.open" | "file.reload") {
             crate::windows::after_open(self);
         }
         graph::psd_exporter::after_history(self, command, params);
-        // Embedded editors publish their selection after this command returns.
-        // A clear still ends inspection, but leaves a released pin's Redo available.
+
+        // Embedded selection arrives later so clearing inspection must preserve pin redo
         match command {
             "graph.select" => {
                 let picked = match params["ids"].as_array() {
@@ -739,6 +771,10 @@ impl MaterialCraftApp {
             _ => {}
         }
         self.close_subgraph_after(command);
+        if command == "graph.removeUnused" && (result["nodes"].as_u64().unwrap_or_default() > 0 || result["functionNodes"].as_u64().unwrap_or_default() > 0) {
+            graph::saved_graph_view::retain_editor_nodes(self);
+        }
+
         graph::view_tabs::after_edit(self, command, before);
 
         // Embedded searches return matches without changing the parent selection
@@ -1044,6 +1080,8 @@ impl eframe::App for MaterialCraftApp {
             commands::states(self, ctx, &mut states);
             self.command_states = states;
             let mut root = appearance::root_env(&self.ui.prefs);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::updates_ui::layout::prepare(&mut root, self);
             root.values.set(navigation);
             root.values.set(crate::toolbar::ButtonHeld::from_input(ctx, raw));
             let mut input = craft_ui::runtime::frame::FrameInput::new(root);
@@ -1052,7 +1090,8 @@ impl eframe::App for MaterialCraftApp {
             input.host = Some(self.host.clone());
             input
         });
-        // Give the runtime AppKit's key equivalents before egui takes the frame's input.
+
+        // Give the runtime AppKit's key equivalents before egui takes the frame's input
         #[cfg(any(target_os = "macos", test))]
         if let Some(native) = &mut self.native_menu {
             native.poll(ctx);
@@ -1136,6 +1175,7 @@ impl MaterialCraftApp {
             self.view3d.release_gpu();
         }
         cook::drive(self, ctx);
+        view2d::remember_initial_image(self);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let now = std::time::Instant::now();
@@ -1210,13 +1250,22 @@ impl MaterialCraftApp {
         let in_window = self.native_menu.is_none();
         #[cfg(not(any(target_os = "macos", test)))]
         let in_window = true;
-        // A drop is judged when it arrives: egui reports it in this pass only, its files can come passes later.
+
+        // A drop is judged when it arrives: egui reports it in this pass only, its files can come passes later
         if ui.ctx().input(|i| !i.raw.dropped_files.is_empty()) {
             self.drop_refused = crate::shell::modality::Modality::capture(self, ui.ctx()).is_blocked();
         }
         let window = ui.max_rect();
-        craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
-            // The bars read session state that has no version of its own, so they run every pass.
+        let dialogs = craft_ui::shell::WindowDialogs::of(ui.ctx(), &craft_ui::runtime::env::WindowKey::main());
+        let alert = dialogs.with(|host| host.is_open::<craft_ui::dialog::HostedAlert>());
+        #[cfg(not(target_arch = "wasm32"))]
+        let update = crate::updates_ui::layout::active(self);
+        #[cfg(target_arch = "wasm32")]
+        let update = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let deferred = std::cell::Cell::new(None);
+        let shell = craft_ui::shell::AppShell::new(craft_ui::runtime::env::WindowKey::main())
+            // The bars read session state that has no version of its own, so they run every pass
             .title_bar_if(
                 !system_frame || in_window,
                 |app: &MaterialCraftApp| Some(app.menu.revision().count),
@@ -1225,11 +1274,33 @@ impl MaterialCraftApp {
                 },
             )
             .status(true, |_: &MaterialCraftApp| None, |ui, cx, app: &mut MaterialCraftApp| toolbar::status_bar(app, ui, cx))
-            .body(|ui, _, app: &mut MaterialCraftApp| docking::show(app, ui))
-            .show(ui, &mut *self);
+            .body(|ui, _, app: &mut MaterialCraftApp| {
+                docking::show(app, ui);
+                #[cfg(not(target_arch = "wasm32"))]
+                if update {
+                    deferred.set(crate::updates_ui::layout::defer(ui, &dialogs));
+                }
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        if update {
+            crate::updates_ui::layout::show(ui, &dialogs, |ui| {
+                shell.show(ui, self);
+                deferred.take()
+            });
+        } else {
+            shell.show(ui, self);
+        }
+        #[cfg(target_arch = "wasm32")]
+        shell.show(ui, self);
+        if alert || update {
+            let layers = ui.ctx().viewport(|v| v.this_pass.widgets.layer_ids().filter(|layer| layer.order == egui::Order::Foreground).collect::<Vec<_>>());
+            for layer in layers {
+                appearance::dialog::prompt_band(ui, layer);
+            }
+        }
         windows::show(self, ui);
-        // The shell takes the files its window's other targets leave, and of two window targets the last shown wins, so the
-        // veil comes after the shell.
+
+        // The last window wins drop priority so the veil follows the shell
         let veil = craft_ui::popover::DropVeil::new(i18n::tr("Drop files to open")).show_at(ui, window, |_, _| ());
         #[cfg(any(target_os = "macos", test))]
         crate::native_menu::sync(self, ui.ctx());

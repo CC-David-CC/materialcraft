@@ -56,7 +56,6 @@ pub struct View3d {
     /// Percent
     pub render_scale: u32,
     /// Renderer settings, retained independently of the camera override.
-    #[serde(default = "RenderResolution::legacy")]
     pub renderer_resolution: RenderResolution,
     /// Fit the clip planes to the scene instead of using `near_clip` and `far_clip`
     pub auto_clip: bool,
@@ -597,9 +596,21 @@ mod tests {
 
         assert_eq!((view.scene.as_str(), view.yaw, view.show_grid), ("torus", 10.0, true));
         assert!(view.effective_resolution().viewport);
-        assert_eq!(
-            View3d { scene: "rounded_cube".into(), yaw: 35.0, show_grid: false, renderer_resolution: RenderResolution::default(), ..view },
-            View3d::default()
-        );
+        assert_eq!(View3d { scene: "rounded_cube".into(), yaw: 35.0, show_grid: false, ..view }, View3d::default());
+    }
+
+    #[test]
+    fn a_saved_fixed_resolution_survives_the_viewport_default() {
+        for saved in [r#"{"rendererResolution":{"viewport":false,"size":[640,480]}}"#, r#"{"rendererResolution":{"size":[640,480]}}"#] {
+            let view: View3d = serde_json::from_str(saved).unwrap();
+            let resolution = view.sanitized().effective_resolution();
+
+            assert!(!resolution.viewport);
+            assert_eq!(resolution.size, [640, 480]);
+        }
+
+        let missing: View3d = serde_json::from_str("{}").unwrap();
+
+        assert!(missing.effective_resolution().viewport);
     }
 }

@@ -187,9 +187,14 @@ pub(crate) fn route(app: &mut MaterialCraftApp, ctx: &egui::Context, raw: &mut R
                         *slot = Some(input);
                     }
                 } else if matches!(panel, Panel::Graph | Panel::View2d) {
-                    // Unmodified middle drags stay on the shared canvas when still bound
+                    // Frames intercept middle presses before the canvas can pan
                     let middle = physical == Button::Middle;
-                    if middle && crate::gesture::Gesture::Pan.matches(&app.ui.prefs, platform, input) && input.mods.is_none() && input.key.is_none() {
+                    if middle
+                        && crate::gesture::Gesture::Pan.matches(&app.ui.prefs, platform, input)
+                        && input.mods.is_none()
+                        && input.key.is_none()
+                        && !(panel == Panel::Graph && app.graph.frames.iter().any(|(_, frame)| frame.contains(*pos)))
+                    {
                         continue;
                     }
 

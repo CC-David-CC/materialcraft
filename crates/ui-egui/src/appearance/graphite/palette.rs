@@ -29,6 +29,8 @@ impl Brightness {
         const DARK_MUTED: Rgba = rgb(0xa8a8ac);
         const MEDIUM_DARK_RAISED: Rgba = rgb(0x434750);
         const MEDIUM_DARK_MUTED: Rgba = rgb(0xb7bbc4);
+        const LIGHT_RAISED: Rgba = rgb(0xd2d7df);
+        const LIGHT_MUTED: Rgba = rgb(0x525967);
 
         match self {
             Self::Dark => Palette {
@@ -39,7 +41,7 @@ impl Brightness {
                 pressed: rgb(0x494b53),
                 muted: DARK_MUTED,
                 text: rgb(0xe8e8eb),
-                toolbar_glyph: rgb(0xafafb3),
+                toolbar_glyph: DARK_MUTED,
                 toolbar_disabled: rgb(0x6f7178),
                 asset_hover: DARK_RAISED,
                 accent: AccentColors::dark(choice, DARK_MUTED, DARK_RAISED),
@@ -51,32 +53,32 @@ impl Brightness {
                 raised: MEDIUM_DARK_RAISED,
                 pressed: rgb(0x565b67),
                 muted: MEDIUM_DARK_MUTED,
-                text: rgb(0xf7f8fa),
-                toolbar_glyph: rgb(0xbec1c7),
+                text: Rgba::WHITE,
+                toolbar_glyph: MEDIUM_DARK_MUTED,
                 toolbar_disabled: rgb(0x80848e),
                 asset_hover: MEDIUM_DARK_RAISED,
                 accent: AccentColors::medium_dark(choice, MEDIUM_DARK_MUTED, MEDIUM_DARK_RAISED),
             },
             Self::Light => Palette {
-                window: rgb(0xfafbfc),
+                window: Rgba::WHITE,
                 canvas: rgb(0xc9ced4),
                 panel: rgb(0xe6e9ee),
-                raised: rgb(0xd2d7df),
+                raised: LIGHT_RAISED,
                 pressed: rgb(0xb6bfcd),
-                muted: rgb(0x525967),
+                muted: LIGHT_MUTED,
                 text: rgb(0x22262e),
-                toolbar_glyph: rgb(0x545963),
+                toolbar_glyph: LIGHT_MUTED,
                 toolbar_disabled: rgb(0x7c8491),
-                asset_hover: rgb(0xe8eaed),
+                asset_hover: LIGHT_RAISED,
                 accent: AccentColors::light(choice),
             },
         }
     }
 
-    /// Keep neutral control fills and dialog titles separate from the light workspace.
+    /// Light titles share the window surface. Dark titles share the canvas.
     pub(super) const fn title_surface(self) -> Rgba {
         match self {
-            Self::Light => rgb(0xeff1f5),
+            Self::Light => self.palette().window,
             Self::Dark | Self::MediumDark => self.palette().canvas,
         }
     }

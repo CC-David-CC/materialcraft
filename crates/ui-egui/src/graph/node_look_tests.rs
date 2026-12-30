@@ -136,14 +136,12 @@ fn check_title_hover(frames: &mut Frames, id: NodeId, kind: NodeType<'_>) {
     assert!(title_visible(frames), "{title} should return when the pointer leaves");
 }
 
-fn card_outlines(frames: &mut Frames, card: Rect) -> Vec<egui::Color32> {
+fn card_outlines(frames: &mut Frames, card: Rect) -> Vec<egui::Stroke> {
     frames
         .draw_frame(Vec::new(), Modifiers::NONE)
         .into_iter()
         .filter_map(|part| match part.shape {
-            egui::Shape::Rect(r) if !r.stroke.is_empty() && r.rect.expand(1.0).contains_rect(card) && card.expand(1.0).contains_rect(r.rect) => {
-                Some(r.stroke.color)
-            }
+            egui::Shape::Rect(r) if !r.stroke.is_empty() && r.rect.expand(1.0).contains_rect(card) && card.expand(1.0).contains_rect(r.rect) => Some(r.stroke),
             _ => None,
         })
         .collect()
@@ -154,13 +152,19 @@ fn check_card_outlines(frames: &mut Frames, card: Rect) {
     frames.run(vec![egui::Event::PointerMoved(card.center())], Modifiers::NONE);
     settle(frames);
     assert!(frames.paints_hover_outline(card));
+    let hover = card_outlines(frames, card);
+
+    assert_eq!(hover.len(), 1);
 
     frames.click(card.center(), Modifiers::NONE);
     frames.run(vec![egui::Event::PointerGone], Modifiers::NONE);
     settle(frames);
     let outlines = card_outlines(frames, card);
     let env = craft_ui::runtime::env::Env::of_root(&frames.ctx);
-    assert_eq!(outlines, [craft_ui::style::rgba_color(env.tokens.color.text.normal)]);
+
+    assert_eq!(outlines.len(), 1);
+    assert_eq!(outlines[0].color, craft_ui::style::rgba_color(env.tokens.color.text.normal));
+    assert!(hover[0].width > outlines[0].width, "hover should have a heavier outline than selection");
 }
 
 #[test]
@@ -173,8 +177,9 @@ fn selecting_a_card_mid_hover_continues_one_edge_then_fades_it_out() {
     let card = frames.app.graph.rects.iter().find(|(node, _)| *node == id).unwrap().1;
     let alpha = |frames: &mut Frames| {
         let outlines = card_outlines(frames, card);
+
         assert!(outlines.len() <= 1, "hover and selection painted separate edges");
-        outlines.first().map_or(0, |ink| ink.a())
+        outlines.first().map_or(0, |stroke| stroke.color.a())
     };
     assert_eq!(alpha(&mut frames), 0);
     frames.run(vec![egui::Event::PointerMoved(card.center())], Modifiers::NONE);
@@ -185,6 +190,7 @@ fn selecting_a_card_mid_hover_continues_one_edge_then_fades_it_out() {
     let mut selected = entering;
     for _ in 0..8 {
         let current = alpha(&mut frames);
+
         assert!(current >= selected, "selection should continue from the hover opacity");
         selected = current;
     }
@@ -192,6 +198,7 @@ fn selecting_a_card_mid_hover_continues_one_edge_then_fades_it_out() {
 
     frames.app.run("graph.select", json!({"ids":[]})).unwrap();
     let leaving: Vec<_> = (0..16).map(|_| alpha(&mut frames)).collect();
+
     assert!(leaving.iter().any(|&a| a > 0 && a < selected));
     assert!(leaving.windows(2).all(|pair| pair[1] <= pair[0]));
     assert_eq!(leaving.last(), Some(&0));
@@ -510,6 +517,34 @@ fn function_wire_endpoint_uses_the_selected_accent_and_keeps_the_pin_type_colour
 }
 
 #[test]
+fn an_empty_fx_map_function_reports_the_failure_in_the_graph_corner_until_fixed() {
+    use materialcraft_engine::core::{PatternGraph, PatternNodeKind};
+
+    let mut frames = Frames::new(new_session());
+    let owner = add(&mut frames, "fx_map", [0.0; 2]);
+    let pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    frames.app.run("graph.pattern.set", json!({"id":owner,"pattern":pattern})).unwrap();
+    frames.app.run("graph.node.function", json!({"id":owner,"param":"randomseed","base":true,"mode":"empty"})).unwrap();
+    frames.app.session.cook();
+    let error = frames.app.session.cooked.nodes[&owner].error.clone().unwrap();
+    let warning = |frames: &Frames| {
+        let view = frames.app.graph.view;
+        frames.canvas_runs.iter().any(|(text, rect, ..)| text.contains(&error) && rect.left() < view.center().x && rect.top() > view.center().y)
+    };
+    settle(&mut frames);
+    assert!(warning(&frames), "{:?}", frames.canvas_text);
+
+    frames.app.pattern_editor = Some(crate::pattern::PatternEditor::new(frames.app.session.graph, owner));
+    settle(&mut frames);
+    assert!(warning(&frames), "{:?}", frames.canvas_text);
+
+    frames.app.run("graph.node.reset", json!({"id":owner,"param":"randomseed","base":true})).unwrap();
+    frames.app.session.cook();
+    settle(&mut frames);
+    assert!(!warning(&frames));
+}
+
+#[test]
 fn fx_map_card_title_stays_visible_on_hover() {
     use materialcraft_engine::core::{PatternGraph, PatternNodeKind};
 
@@ -824,6 +859,88 @@ fn card_ports_are_complete_and_the_reroute_has_three_separate_circles() {
     }
 }
 
+fn pin_inks(shapes: &[egui::epaint::ClippedShape], at: egui::Pos2) -> Vec<egui::Color32> {
+    use egui::Shape;
+    shapes
+        .iter()
+        .filter_map(|part| match &part.shape {
+            Shape::Circle(c) if c.center.distance(at) < 0.5 => Some(c.fill),
+            Shape::Path(path) if path.fill.a() > 0 && path.points.first()?.lerp(*path.points.last()?, 0.5).distance(at) < 0.5 => Some(path.fill),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+}
+
+#[test]
+fn reversed_reroute_chains_match_their_endpoint_sockets() {
+    let mut frames = Frames::new(new_session());
+    let source = add(&mut frames, "uniform", [0.0, 0.0]);
+    let dots = [220.0, 310.0, 400.0].map(|x| add(&mut frames, "dot", [x, 64.0]));
+    let target = add(&mut frames, "blur", [500.0, 0.0]);
+    let chain = [source, dots[0], dots[1], dots[2], target];
+    for pair in chain.windows(2).rev() {
+        frames.app.run("graph.connect", json!({"from":pair[0],"to":pair[1]})).unwrap();
+    }
+
+    frames.app.session.cook();
+    frames.app.ui.frame_all = true;
+    settle(&mut frames);
+    let shapes = frames.draw_frame(vec![egui::Event::PointerGone], Modifiers::NONE);
+
+    let wire = |id| frames.app.graph.wires.iter().find(|(wire, _)| wire.0 == id).unwrap().1;
+    let input = pin_inks(&shapes, wire(dots[0])[0]);
+    let output = pin_inks(&shapes, wire(target)[3]);
+
+    assert_ne!(input, output);
+    for pair in chain[1..].windows(2) {
+        assert_eq!(pin_inks(&shapes, wire(pair[0])[3]), input);
+        assert_eq!(pin_inks(&shapes, wire(pair[1])[0]), output);
+    }
+}
+
+#[test]
+fn a_reroute_mirrors_each_connected_socket_and_only_its_center_brightens_on_selection() {
+    let mut frames = Frames::new(new_session());
+    let source = add(&mut frames, "uniform", [0.0, 0.0]);
+    let dot = add(&mut frames, "dot", [220.0, 64.0]);
+    let target = add(&mut frames, "blur", [360.0, 0.0]);
+    for (from, to) in [(source, dot), (dot, target)] {
+        frames.app.run("graph.connect", json!({"from":from.0, "to":to.0})).unwrap();
+    }
+    frames.app.run("graph.select", json!({"ids":[]})).unwrap();
+    frames.app.session.cook();
+    frames.app.ui.frame_all = true;
+    settle(&mut frames);
+    let before = frames.draw_frame(vec![egui::Event::PointerGone], Modifiers::NONE);
+    let center = frames.app.graph.rects.iter().find(|(id, _)| *id == dot).unwrap().1.center();
+    let wire = |id| frames.app.graph.wires.iter().find(|(wire, _)| wire.0 == id).unwrap().1;
+    let [source_pin, _, _, left] = wire(dot);
+    let [right, _, _, target_pin] = wire(target);
+    let pins = |shapes: &[egui::epaint::ClippedShape]| [left, right].map(|pos| pin_inks(shapes, pos));
+    let expected = [source_pin, target_pin].map(|pos| pin_inks(&before, pos));
+
+    assert_ne!(expected[0], expected[1]);
+    assert_eq!(pins(&before), expected);
+    frames.run(vec![egui::Event::PointerMoved(center)], Modifiers::NONE);
+    settle(&mut frames);
+    let hovered = frames.draw_frame(Vec::new(), Modifiers::NONE);
+    let env = craft_ui::runtime::env::Env::of_root(&frames.ctx);
+    let highlight = craft_ui::style::rgba_color(crate::appearance::graphite::highlight_ink(&env.tokens));
+
+    assert_eq!(pin_inks(&hovered, center).last(), Some(&highlight));
+    assert_eq!(pins(&hovered), expected);
+    frames.run(vec![egui::Event::PointerGone], Modifiers::NONE);
+    frames.app.run("graph.select", json!({"ids":[dot.0]})).unwrap();
+    settle(&mut frames);
+    let after = frames.draw_frame(Vec::new(), Modifiers::NONE);
+
+    assert_eq!(pins(&after), expected);
+    assert_eq!(pin_inks(&after, center).last(), Some(&highlight));
+    let brightness = |shapes: &[egui::epaint::ClippedShape]| pin_inks(shapes, center).last().unwrap().intensity();
+
+    assert!(brightness(&after) > brightness(&before));
+}
+
 /// Highlight only the selected branch. Both ends retain their type colours and input marks.
 #[test]
 fn selecting_a_node_lights_its_wire_without_recolouring_the_sockets() {
@@ -852,6 +969,7 @@ fn selecting_a_node_lights_its_wire_without_recolouring_the_sockets() {
     }
 
     frames.app.run("graph.select", json!({"ids":[]})).unwrap();
+
     // A generic output picks up its image type on the first cook, independently of selection
     frames.app.session.cook();
     frames.app.ui.frame_all = true;
@@ -860,21 +978,11 @@ fn selecting_a_node_lights_its_wire_without_recolouring_the_sockets() {
     let end = |target| wires.iter().find(|(wire, _)| wire.0 == target).unwrap().1;
     let [from, _, _, to] = end(first);
     let other = end(second)[3];
-    let socket_inks = |shapes: &[egui::epaint::ClippedShape]| {
-        [from, to, other].map(|at| {
-            shapes
-                .iter()
-                .filter_map(|part| match &part.shape {
-                    Shape::Circle(c) if c.center.distance(at) < 0.5 => Some(c.fill),
-                    Shape::Path(path) if path.fill.a() > 0 && path.points.first()?.lerp(*path.points.last()?, 0.5).distance(at) < 0.5 => Some(path.fill),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        })
-    };
+    let socket_inks = |shapes: &[egui::epaint::ClippedShape]| [from, to, other].map(|at| pin_inks(shapes, at));
     let before = frames.draw_frame(Vec::new(), Modifiers::NONE);
     let idle = before.iter().find_map(|part| wire_ink(&part.shape, to)).expect("idle wire");
     let sockets = socket_inks(&before);
+
     assert!(sockets[1].len() > sockets[0].len(), "the image input adds a split fill and a centre mark");
 
     frames.app.run("graph.select", json!({"ids":[first.0]})).unwrap();
@@ -882,72 +990,217 @@ fn selecting_a_node_lights_its_wire_without_recolouring_the_sockets() {
     let shapes = frames.draw_frame(Vec::new(), Modifiers::NONE);
     let ink_at = |at| shapes.iter().find_map(|part| wire_ink(&part.shape, at)).expect("visible wire");
     let selected = ink_at(to);
+
     assert_ne!(selected, idle);
     assert_eq!(ink_at(other), idle);
     assert_eq!(frames.app.graph.wires, wires);
     assert_eq!(socket_inks(&shapes), sockets);
 
     let card = frames.app.graph.rects.iter().find(|(id, _)| *id == first).unwrap().1;
+
     assert!(frames.paints_node_tone(card, NodeType::Material("blur")));
+}
+
+fn badges(frames: &mut Frames, id: NodeId) -> Vec<Rect> {
+    let shapes = frames.draw_frame(Vec::new(), Modifiers::NONE);
+    let card = frames.app.graph.rects.iter().find(|(node, _)| *node == id).unwrap().1;
+    shapes
+        .iter()
+        .filter_map(|part| {
+            let egui::Shape::Circle(circle) = &part.shape else { return None };
+            let bounds = part.shape.visual_bounding_rect();
+            (part.clip_rect.contains_rect(bounds)
+                && !circle.stroke.is_empty()
+                && card.x_range().contains(circle.center.x)
+                && bounds.bottom() < card.top()
+                && bounds.bottom() > card.top() - bounds.height())
+            .then_some(bounds)
+        })
+        .collect()
 }
 
 #[test]
 fn view_badges_follow_the_pinned_image_and_material_assignments() {
-    fn badges(frames: &mut Frames, id: NodeId) -> Vec<Rect> {
-        let shapes = frames.draw_frame(Vec::new(), Modifiers::NONE);
-        let card = frames.app.graph.rects.iter().find(|(node, _)| *node == id).unwrap().1;
-        shapes
-            .iter()
-            .filter_map(|part| {
-                let egui::Shape::Circle(circle) = &part.shape else { return None };
-                let bounds = part.shape.visual_bounding_rect();
-                (part.clip_rect.contains_rect(bounds)
-                    && !circle.stroke.is_empty()
-                    && card.x_range().contains(circle.center.x)
-                    && bounds.bottom() < card.top()
-                    && bounds.bottom() > card.top() - bounds.height())
-                .then_some(bounds)
-            })
-            .collect()
-    }
-
     let mut frames = Frames::new(new_session());
     let first = add(&mut frames, "uniform", [0.0, 0.0]);
     let second = add(&mut frames, "uniform", [240.0, 0.0]);
     frames.app.run("graph.select", json!({"ids": [first]})).unwrap();
+    frames.app.run("view.2d", json!({"node": first})).unwrap();
     frames.app.run("view.3d.assign", json!({"node": first, "channel": "baseColor"})).unwrap();
     frames.app.ui.frame_all = true;
     settle(&mut frames);
 
-    let both = badges(&mut frames, first);
-    assert_eq!(both.len(), 2);
-    assert!(!both[0].intersects(both[1]));
-    assert!(badges(&mut frames, second).is_empty());
+    let all = badges(&mut frames, first);
 
-    // The badge and the space between it and the card shrink with the graph.
+    assert_eq!(all.len(), 3);
+    assert!(all.windows(2).all(|pair| !pair[0].intersects(pair[1])));
+    assert!(badges(&mut frames, second).is_empty());
+    let tree = frames.access.as_ref().unwrap();
+
+    assert!(
+        tree.keys()
+            .into_iter()
+            .filter_map(|key| tree.description_of(key))
+            .any(|text| { text.contains("Shown in the 2D and 3D views") && text.contains("Displayed in Properties") })
+    );
+    for (badge, hint) in all.iter().zip(["Displayed in 2D", "Displayed in 3D", "Displayed in Properties"]) {
+        frames.run(vec![egui::Event::PointerMoved(badge.center())], Modifiers::NONE);
+        frames.time += 1.0;
+        settle(&mut frames);
+        assert!(frames.canvas_text.iter().any(|text| text == hint), "missing {hint}: {:?}", frames.canvas_text);
+    }
+
+    // The badge and the space between it and the card shrink with the graph
     let card = |frames: &Frames| frames.app.graph.rects.iter().find(|(node, _)| *node == first).unwrap().1;
     let large = card(&frames);
     frames.app.ui.graph_camera.zoom *= 0.5;
     settle(&mut frames);
     let smaller = badges(&mut frames, first);
     let small = card(&frames);
+
     assert!(small.width() < large.width());
-    assert_eq!(smaller.len(), both.len());
+    assert_eq!(smaller.len(), all.len());
     let scale = small.width() / large.width();
-    for (before, after) in both.iter().zip(smaller) {
+    for (before, after) in all.iter().zip(smaller) {
         assert!((before.width() * scale - after.width()).abs() < 0.1);
         assert!(((before.center() - large.left_top()) * scale - (after.center() - small.left_top())).length() < 0.1);
     }
 
     assert!(crate::view2d::toggle_pin(&mut frames.app));
+    assert!(crate::properties::toggle_pin(&mut frames.app));
     frames.app.run("graph.select", json!({"ids": [second]})).unwrap();
+    frames.app.run("view.3d.assign", json!({"node": second, "channel": "roughness"})).unwrap();
+    settle(&mut frames);
+    assert_eq!(badges(&mut frames, first).len(), 3);
+    assert_eq!(badges(&mut frames, second).len(), 1, "both material sources show a 3D badge");
+
+    assert!(!crate::properties::toggle_pin(&mut frames.app));
+    settle(&mut frames);
+    assert_eq!(badges(&mut frames, first).len(), 2);
+    assert_eq!(badges(&mut frames, second).len(), 2, "Properties follows the selection again");
+
     frames.app.run("view.3d.assign", json!({"node": second, "channel": "baseColor"})).unwrap();
     settle(&mut frames);
 
     assert_eq!(badges(&mut frames, first).len(), 1);
-    assert_eq!(badges(&mut frames, second).len(), 1);
+    assert_eq!(badges(&mut frames, second).len(), 2, "two material channels on one node share its 3D badge");
 
     frames.app.ui.prefs.display_node_badges = false;
     assert!(badges(&mut frames, first).is_empty());
     assert!(badges(&mut frames, second).is_empty());
+
+    frames.app.ui.prefs.display_node_badges = true;
+    assert!(!crate::view2d::toggle_pin(&mut frames.app));
+    let dot = add(&mut frames, "dot", [215.0, 64.0]);
+    frames.app.run("graph.connect", json!({"from":first,"to":dot})).unwrap();
+    frames.app.run("graph.select", json!({"ids":[dot]})).unwrap();
+    frames.app.run("view.2d", json!({"node":dot})).unwrap();
+    frames.app.run("view.3d.assign", json!({"node":dot,"channel":"baseColor"})).unwrap();
+    settle(&mut frames);
+    assert_eq!(crate::view2d::active_target(&frames.app).unwrap().0, dot);
+    assert!(badges(&mut frames, dot).is_empty());
+}
+
+#[test]
+fn cleanup_drops_removed_fx_map_inspection_before_the_next_frame() {
+    use materialcraft_engine::core::{PatternGraph, PatternNodeKind};
+
+    let mut frames = Frames::new(new_session());
+    let owner = add(&mut frames, "fx_map", [0.0; 2]);
+    let mut pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let unused = pattern.add(PatternNodeKind::Quadrant).unwrap();
+    frames.app.run("graph.pattern.set", json!({"id":owner,"pattern":pattern})).unwrap();
+    frames.app.run("graph.select", json!({"ids":[owner]})).unwrap();
+    frames.app.pattern_editor = Some(crate::pattern::PatternEditor::new(frames.app.session.graph, owner));
+    frames.app.run("graph.select", json!({"pattern":owner,"ids":[unused]})).unwrap();
+    settle(&mut frames);
+    assert_eq!(frames.app.pattern_editor.as_ref().unwrap().inspected_node, Some(unused));
+
+    frames.app.run("graph.removeUnused", json!({"pattern":owner})).unwrap();
+
+    let editor = frames.app.pattern_editor.as_ref().unwrap();
+
+    assert!(editor.selection.is_empty());
+    assert_eq!(editor.inspected_node, None);
+    assert_eq!(frames.app.session.selection, [owner]);
+}
+
+#[test]
+fn view_badges_in_fx_maps_and_functions_follow_only_the_inspected_card() {
+    use materialcraft_engine::core::{FunctionGraph, PatternGraph, PatternNodeKind, Value};
+
+    let mut frames = Frames::new(new_session());
+    let owner = add(&mut frames, "fx_map", [0.0; 2]);
+    let pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let quadrant = pattern.nodes[0].id;
+    frames.app.run("graph.pattern.set", json!({"id":owner,"pattern":pattern})).unwrap();
+    frames.app.run("graph.select", json!({"ids":[owner]})).unwrap();
+    frames.app.run("view.2d", json!({"node":owner})).unwrap();
+    assert!(crate::properties::toggle_pin(&mut frames.app));
+    frames.app.pattern_editor = Some(crate::pattern::PatternEditor::new(frames.app.session.graph, owner));
+    frames.app.run("graph.select", json!({"pattern":owner,"ids":[quadrant]})).unwrap();
+    frames.app.ui.frame_all = true;
+    settle(&mut frames);
+    let quadrant = NodeId(u64::from(quadrant));
+
+    assert!(badges(&mut frames, quadrant).is_empty(), "the parent node is pinned");
+    assert!(!crate::properties::toggle_pin(&mut frames.app));
+    settle(&mut frames);
+    assert_eq!(badges(&mut frames, quadrant).len(), 1);
+    crate::view3d::inspect(&mut frames.app, crate::view3d::Subject::Camera);
+    assert!(badges(&mut frames, quadrant).is_empty());
+
+    frames.app.run("file.new", json!({"kind":"function"})).unwrap();
+    let mut graph = FunctionGraph::default();
+    let constant = graph.add("const_float1", &[], Some(Value::Float(0.25)));
+    frames.app.run("graph.function.set", json!({"function": graph})).unwrap();
+    frames.app.run("graph.select", json!({"ids":[constant]})).unwrap();
+    frames.app.ui.frame_all = true;
+    settle(&mut frames);
+    let constant = NodeId(u64::from(constant));
+
+    assert_eq!(badges(&mut frames, constant).len(), 1);
+    frames.app.ui.dock.close(crate::docking::Panel::Properties);
+    settle(&mut frames);
+    assert!(badges(&mut frames, constant).is_empty());
+}
+
+#[test]
+fn frame_stays_behind_the_view_badge_and_connectors_after_the_graph_surface_is_raised() {
+    use egui::Shape;
+
+    let mut frames = Frames::new(new_session());
+    let source = add(&mut frames, "uniform", [0.0, 0.0]);
+    let target = add(&mut frames, "blur", [240.0, 0.0]);
+    frames.app.run("graph.connect", json!({"from":source,"to":target})).unwrap();
+    frames.app.run("graph.frame.add", json!({"rect":[-64,-80,512,272], "color":[1,0,0,1]})).unwrap();
+    frames.app.run("view.2d", json!({"node":source})).unwrap();
+    frames.app.ui.frame_all = true;
+    settle(&mut frames);
+
+    // A recreated canvas can end up above previously registered siblings, including the passive badge layer
+    let layers = frames.ctx.memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+    for layer in layers {
+        if frames.ctx.layer_transform_to_global(layer).is_some() {
+            frames.ctx.move_to_top(layer);
+        }
+    }
+    settle(&mut frames);
+    let shapes = frames.draw_frame(Vec::new(), Modifiers::NONE);
+    let frame = frames.app.graph.frames[0].1;
+    let card = frames.app.graph.rects[0].1;
+    let backdrop = shapes
+        .iter()
+        .position(|part| matches!(&part.shape, Shape::Rect(r) if r.fill == egui::Color32::RED && r.rect.contains_rect(card)))
+        .expect("opaque frame");
+    let badge = shapes.iter().position(|part| {
+        matches!(&part.shape, Shape::Circle(c) if !c.stroke.is_empty() && card.x_range().contains(c.center.x) && c.center.y < card.top() && frame.contains(c.center))
+    }).expect("2D view badge above the card");
+    assert!(badge > backdrop, "badge {badge} was painted before the opaque frame {backdrop}");
+    for port in &frames.app.graph.ports {
+        assert!(frame.contains(port.pos));
+        let socket = shapes.iter().position(|part| matches!(&part.shape, Shape::Circle(c) if c.center.distance(port.pos) < 0.5)).unwrap();
+
+        assert!(socket > backdrop);
+    }
 }

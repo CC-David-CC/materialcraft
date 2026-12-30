@@ -13,6 +13,76 @@ fn add(session: &mut Session, def: &str) -> NodeId {
 }
 
 #[test]
+fn port_labels_share_the_graphs_free_names_across_creation_commands() {
+    let mut session = materialcraft_engine::new_session();
+    let first = add(&mut session, "output");
+    let input = add(&mut session, "input_color");
+    let output = execute(&mut session, "graph.node.add", &json!({"def":"output","params":{"identifier":"albedo"}})).unwrap();
+    let second = NodeId(output["id"].as_u64().unwrap());
+    let gray = add(&mut session, "input_grayscale");
+    let value = add(&mut session, "input_value");
+    let label = |s: &Session, id| s.graph().unwrap().node(id).unwrap().label.clone();
+
+    assert_eq!(label(&session, first), "Output");
+    assert_eq!(label(&session, second), "Output 1");
+    assert_eq!(identifier(session.graph().unwrap().node(second).unwrap()), "albedo");
+    assert_eq!([input, gray, value].map(|id| label(&session, id)), ["Input", "Input 1", "Input 2"]);
+
+    execute(&mut session, "graph.node.rename", &json!({"id":gray,"label":"Mask"})).unwrap();
+    let replacement = add(&mut session, "input_value");
+
+    assert_eq!(label(&session, replacement), "Input 1");
+    assert_eq!(label(&session, gray), "Mask");
+    assert_eq!(label(&session, value), "Input 2");
+    let named = execute(&mut session, "graph.node.add", &json!({"def":"output","label":"Roughness"})).unwrap();
+
+    assert_eq!(label(&session, NodeId(named["id"].as_u64().unwrap())), "Roughness");
+}
+
+#[test]
+fn extraction_reserves_copied_and_generated_port_labels() {
+    let mut session = materialcraft_engine::new_session();
+    let input = add(&mut session, "input_value");
+    let output = add(&mut session, "output");
+    let add_node = |session: &mut Session, def| execute(session, "graph.node.add", &json!({"def":def})).unwrap()["id"].clone();
+    let mut selected = vec![json!(input), json!(output)];
+    for _ in 0..2 {
+        let upstream = add_node(&mut session, "uniform");
+        let middle = add_node(&mut session, "blur");
+        execute(&mut session, "graph.connect", &json!({"from":upstream,"to":middle})).unwrap();
+        for _ in 0..2 {
+            let downstream = add_node(&mut session, "blur");
+            execute(&mut session, "graph.connect", &json!({"from":middle,"to":downstream})).unwrap();
+        }
+        selected.push(middle);
+    }
+
+    let result = execute(&mut session, "graph.createFromSelection", &json!({"name":"Extracted","ids":selected})).unwrap();
+    let instance = NodeId(result["instance"].as_u64().unwrap());
+
+    let parent = session.graph().unwrap();
+    for port in ["output_1", "output_2"] {
+        assert_eq!(parent.connections.iter().filter(|wire| wire.from == instance && wire.from_port == port).count(), 2);
+    }
+
+    execute(&mut session, "graph.open", &json!({"graph":"Extracted"})).unwrap();
+    let next_input = add(&mut session, "input_grayscale");
+    let next_output = add(&mut session, "output");
+
+    let graph = session.graph().unwrap();
+    for (definition, prefix) in [("input_color", "Input"), ("output", "Output")] {
+        let generated = graph.nodes.iter().filter(|node| node.def == definition && node.id != output && node.id != next_output);
+        for (index, node) in generated.enumerate() {
+            assert_eq!(node.label, format!("{prefix} {}", index + 1));
+            assert_eq!(identifier(node), format!("{}_{}", prefix.to_lowercase(), index + 1));
+            assert_eq!(node.automatic_output_label, definition == "output");
+        }
+    }
+    assert_eq!(graph.node(next_input).unwrap().label, "Input 3");
+    assert_eq!(graph.node(next_output).unwrap().label, "Output 3");
+}
+
+#[test]
 fn changing_a_declaration_cannot_break_a_shared_socket_or_is_defined_lookup() {
     let mut graph = Graph::new("Shared");
     graph.exposed.push(ExposedParameter::new("Amount", Value::Float(0.5)));

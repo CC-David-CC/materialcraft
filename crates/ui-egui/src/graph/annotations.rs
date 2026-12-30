@@ -1,6 +1,7 @@
 //! The annotations of the active editor: backdrops, notes and markers on the framework node graph.
 
 mod comment_ink;
+mod frame_paint;
 mod navigation_pin;
 pub(crate) use comment_ink::style_text;
 
@@ -9,7 +10,7 @@ use craft_ui::graph::{AnnotationEvent, AnnotationKey, AnnotationRect, Backdrop, 
 use craft_ui::style::DataColor;
 use egui::{Color32, Rect, Vec2, pos2, vec2};
 use materialcraft_engine::core::{CanvasAnnotations, Comment, Frame, Pin, linear_to_srgb};
-use materialcraft_engine::graph_grid::snap_position;
+use materialcraft_engine::graph_grid::{snap_position, translate};
 use materialcraft_engine::{AnnotationSelection, FrameContents};
 use serde_json::json;
 
@@ -75,10 +76,11 @@ impl AnnotationLayers {
 pub(crate) fn layers(app: &MaterialCraftApp) -> AnnotationLayers {
     let target = &app.graph.annotation_target;
     let CanvasAnnotations { mut frames, mut comments, mut pins } = target.items(&app.session).unwrap_or_default();
-    // Sorted on the stored rects, so a resize preview does not restack the frames under the pointer.
+
+    // Sorted on the stored rects, so a resize preview does not restack the frames under the pointer
     frames.sort_by(|first, second| (second.rect[2] * second.rect[3]).total_cmp(&(first.rect[2] * first.rect[3])));
 
-    // The contents are captured once a pass and never stored; the offset is snapped as `graph.frame.move` snaps it.
+    // The contents are captured once a pass and never stored; the offset is snapped as `graph.frame.move` snaps it
     let carried = match app.graph.moving {
         Some((AnnotationKey::Backdrop(id), by)) if !app.graph.frame_only => frames
             .iter()
@@ -97,7 +99,7 @@ pub(crate) fn layers(app: &MaterialCraftApp) -> AnnotationLayers {
             };
             return if inside { *by } else { Vec2::ZERO };
         }
-        // A comment or pin moves on its own, unsnapped, as its commit is.
+
         match app.graph.moving {
             Some((moved, by)) if moved == key => by,
             _ => Vec2::ZERO,
@@ -114,13 +116,27 @@ pub(crate) fn layers(app: &MaterialCraftApp) -> AnnotationLayers {
             frame.rect = [rect.min.x, rect.min.y, rect.width(), rect.height()];
         }
     }
+
+    // Only direct drags need snapping because a frame carries its contents together
+    let position = |key, pos| {
+        let grid = match app.graph.moving {
+            Some((moving, by)) if moving == key => {
+                // Returning to the press cancels even when the item started off the grid
+                if by.length() <= SLOP {
+                    return pos;
+                }
+
+                move_grid(app)
+            }
+            _ => None,
+        };
+        translate(pos, offset(key).into(), grid)
+    };
     for comment in &mut comments {
-        let by = offset(AnnotationKey::Note(comment.id));
-        comment.pos = [comment.pos[0] + by.x, comment.pos[1] + by.y];
+        comment.pos = position(AnnotationKey::Note(comment.id), comment.pos);
     }
     for pin in &mut pins {
-        let by = offset(AnnotationKey::Marker(pin.id));
-        pin.pos = [pin.pos[0] + by.x, pin.pos[1] + by.y];
+        pin.pos = position(AnnotationKey::Marker(pin.id), pin.pos);
     }
 
     let selected = app.session.annotation_selection.map(|selection| match selection {
@@ -143,11 +159,11 @@ pub(crate) fn apply(app: &mut MaterialCraftApp, events: &[AnnotationEvent]) {
     for event in events {
         match event {
             AnnotationEvent::Selected(key) => select(app, *key),
-            // A secondary click selects its annotation; the canvas menu opens through `canvas_events`.
+            // Only the title and move strip select the frame before opening the menu
+            AnnotationEvent::ContextMenu { key: AnnotationKey::Backdrop(_), .. } => {}
             AnnotationEvent::ContextMenu { key, .. } => select(app, Some(*key)),
             AnnotationEvent::Move { key, edit, .. } => match edit {
-                // Comments and pins preview through `moving` too, as production's drag did
-                // (`annotation_input.rs:30-32`); only a backdrop key carries contents.
+                // All annotations preview movement but only backdrops carry contents
                 EditEvent::Update { value, .. } => app.graph.moving = Some((*key, *value)),
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
                     app.graph.moving = None;
@@ -156,8 +172,7 @@ pub(crate) fn apply(app: &mut MaterialCraftApp, events: &[AnnotationEvent]) {
                 EditEvent::Cancel { .. } => app.graph.moving = None,
                 _ => {}
             },
-            // The framework reports the rect at the press plus the drag, so the preview and the commit take it as it is;
-            // the commit is the one edit, and its undo returns to the press rect.
+            // Commit the reported press-relative rect once so undo restores the press rect
             AnnotationEvent::Resize { key: AnnotationKey::Backdrop(id), edit, .. } => match edit {
                 EditEvent::Update { value, .. } => app.graph.resizing = Some((*id, *value)),
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
@@ -168,6 +183,14 @@ pub(crate) fn apply(app: &mut MaterialCraftApp, events: &[AnnotationEvent]) {
                 _ => {}
             },
             _ => {}
+        }
+    }
+    if app.graph.finish_frame_drag() {
+        if let Some((id, rect)) = app.graph.resizing.take() {
+            committed |= commit_resize(app, id, rect);
+        }
+        if let Some((key, by)) = app.graph.moving.take() {
+            committed |= commit_move(app, key, by);
         }
     }
     if committed {
@@ -206,14 +229,17 @@ fn select(app: &mut MaterialCraftApp, key: Option<AnnotationKey>) {
     app.run("graph.annotation.select", params);
 }
 
-/// Sends the move of `key` by `by`, in graph units; returns whether a command ran. A frame's offset is snapped by the
-/// engine with the same rule as the preview.
+fn move_grid(app: &MaterialCraftApp) -> Option<u32> {
+    app.session.snap_grid(app.ui.prefs.snap_to_grid && !app.graph.free_move)
+}
+
+/// Sends the move of `key` by `by`, in graph units; returns whether a command ran.
 fn commit_move(app: &mut MaterialCraftApp, key: AnnotationKey, by: Vec2) -> bool {
     if by.length() <= SLOP {
         return false;
     }
+
     let items = app.graph.annotation_target.items(&app.session).unwrap_or_default();
-    let at = |pos: [f32; 2]| [pos[0] + by.x, pos[1] + by.y];
     let (command, params) = match key {
         AnnotationKey::Backdrop(id) if app.graph.frame_only => {
             let Some(frame) = items.frames.iter().find(|frame| frame.id == id) else { return false };
@@ -221,14 +247,21 @@ fn commit_move(app: &mut MaterialCraftApp, key: AnnotationKey, by: Vec2) -> bool
             ("graph.frame.edit", json!({"id": id, "rect": [x + by.x, y + by.y, width, height]}))
         }
         AnnotationKey::Backdrop(id) => ("graph.frame.move", json!({"id": id, "by": [by.x, by.y], "snapToGrid": app.ui.prefs.snap_to_grid})),
-        AnnotationKey::Note(id) => match items.comments.iter().find(|comment| comment.id == id) {
-            Some(comment) => ("graph.comment.edit", json!({"id": id, "at": at(comment.pos)})),
-            None => return false,
-        },
-        AnnotationKey::Marker(id) => match items.pins.iter().find(|pin| pin.id == id) {
-            Some(pin) => ("graph.pin.edit", json!({"id": id, "at": at(pin.pos)})),
-            None => return false,
-        },
+        AnnotationKey::Note(id) | AnnotationKey::Marker(id) => {
+            let (command, pos) = if matches!(key, AnnotationKey::Note(_)) {
+                ("graph.comment.edit", items.comments.iter().find(|comment| comment.id == id).map(|comment| comment.pos))
+            } else {
+                ("graph.pin.edit", items.pins.iter().find(|pin| pin.id == id).map(|pin| pin.pos))
+            };
+            let Some(pos) = pos else { return false };
+            let grid = move_grid(app);
+            let at = [pos[0] + by.x, pos[1] + by.y];
+            if snap_position(at, grid) == pos {
+                return false;
+            }
+
+            (command, json!({"id": id, "at": at, "snapToGrid": grid.is_some()}))
+        }
         _ => return false,
     };
     app.run(command, params);

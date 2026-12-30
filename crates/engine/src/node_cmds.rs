@@ -100,6 +100,22 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Reuse free port labels across input types without changing wire or export identifiers.
+pub(crate) fn default_port_label(graph: &materialcraft_core::Graph, definition: &str) -> String {
+    let base = match definition {
+        "input_color" | "input_grayscale" | "input_value" => "Input",
+        "output" => "Output",
+        _ => return String::new(),
+    };
+    let used = graph.nodes.iter().filter(|node| node.is_graph_port()).map(|node| node.label.as_str()).collect();
+    free_port_labels(&used, base).next().unwrap_or_default()
+}
+
+/// Each candidate occurs once, so a batch can reserve labels by advancing its iterator.
+pub(crate) fn free_port_labels<'a>(used: &'a std::collections::HashSet<&str>, base: &'static str) -> impl Iterator<Item = String> + 'a {
+    std::iter::once(base.to_owned()).chain((1_usize..).map(move |index| format!("{base} {index}"))).filter(|label| !used.contains(label.as_str()))
+}
+
 fn add(session: &mut Session, parameters: &J) -> Result<J> {
     if session.graph()?.function.is_some() {
         return Err(bad("graph.node.add", "use function operations in a Function Graph"));
@@ -139,13 +155,16 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
         source.map_or([0.0, 0.0], |node| [node.pos[0] + 150.0, node.pos[1]])
     });
     let position = snap_position(position, session.snap_grid(boolp(parameters, "snapToGrid").unwrap_or(false)));
-    let label = strp(parameters, "label").unwrap_or("").to_string();
+    let label = strp(parameters, "label");
 
     session.edit("Add node", |session| {
         let graph = session.graph_mut()?;
+        let automatic_output_label = definition == "output" && label.is_none();
+        let label = label.map_or_else(|| default_port_label(graph, &definition), str::to_owned);
         let id = graph.add_node(&definition, position);
         let node = graph.node_mut(id)?;
         node.label = label;
+        node.automatic_output_label = automatic_output_label;
         if let Some(parameter) = catalog.param("pattern") {
             node.params.insert("pattern".into(), parameter.default.clone());
         }
@@ -236,7 +255,10 @@ fn rename(s: &mut Session, p: &J) -> Result<J> {
     let (target, id) = targeted_node(s, "graph.node.rename", p)?;
     let label = strp(p, "label").unwrap_or("").trim().to_string();
     target.edit_merged(s, &format!("rename:{}:{}", target.graph, id.0), "Rename node", |pkg| {
-        pkg.graph_mut(target.graph)?.node_mut(id)?.label = label;
+        let node = pkg.graph_mut(target.graph)?.node_mut(id)?;
+        node.label = label;
+        node.automatic_output_label = false;
+
         Ok(J::Null)
     })
 }

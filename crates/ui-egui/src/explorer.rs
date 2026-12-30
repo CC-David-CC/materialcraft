@@ -631,6 +631,28 @@ mod tests {
     }
 
     #[test]
+    fn explorer_input_and_output_rows_have_no_context_menu() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+        for (def, label) in [("input_grayscale", "Mask input"), ("output", "Mask output")] {
+            let id = app.run("graph.node.add", json!({"def":def})).unwrap()["id"].clone();
+            app.run("graph.node.rename", json!({"id":id,"label":label})).unwrap();
+        }
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).unwrap();
+            app
+        });
+        h.run_steps(4);
+        let menu_items = |h: &egui_kittest::Harness<'_, MaterialCraftApp>| h.query_all(By::new().role(Role::MenuItem)).count();
+        let menu_bar = menu_items(&h);
+        for label in ["Mask input", "Mask output"] {
+            h.get(row(label)).click_secondary();
+            h.run_steps(3);
+
+            assert_eq!(menu_items(&h), menu_bar, "{label} opened a menu");
+        }
+    }
+
+    #[test]
     fn explorer_row_override_leaves_enter_on_a_port() {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
         let id = app.run("graph.node.add", json!({"def": "output", "at": [0, 0]})).unwrap()["id"].as_u64().unwrap();

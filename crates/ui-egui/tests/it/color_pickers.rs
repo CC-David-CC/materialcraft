@@ -8,11 +8,16 @@ use materialcraft_engine::core::{NodeId, Value};
 use materialcraft_ui_egui::{MaterialCraftApp, UiState};
 use serde_json::json;
 
-fn harness(color: [f32; 4]) -> (Harness<'static, MaterialCraftApp>, NodeId) {
+fn uniform(color: [f32; 4]) -> (MaterialCraftApp, NodeId) {
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
     let id = NodeId(app.run("graph.node.add", json!({"def": "uniform"})).unwrap()["id"].as_u64().unwrap());
     app.run("graph.node.param", json!({"id": id.0, "param": "color", "value": color})).unwrap();
     app.session.reset_history();
+    (app, id)
+}
+
+fn harness(color: [f32; 4]) -> (Harness<'static, MaterialCraftApp>, NodeId) {
+    let (app, id) = uniform(color);
     let mut h = Harness::builder()
         .with_size(vec2(1600.0, 1000.0))
         .with_step_dt(1.0 / 60.0)
@@ -48,6 +53,39 @@ fn open_well(h: &mut Harness<'static, MaterialCraftApp>) {
 fn press(h: &mut Harness<'static, MaterialCraftApp>, at: Pos2, pressed: bool) {
     h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
     h.step();
+}
+
+#[test]
+fn frame_spectrum_clicks_keep_the_preview_color_on_release() {
+    let (mut h, _) = harness([0.5; 4]);
+    h.state_mut().run("graph.frame.add", json!({"rect": [0, 0, 240, 160]})).unwrap();
+    h.run_steps(6);
+    h.state_mut().session.reset_history();
+    let color = |h: &Harness<'_, MaterialCraftApp>| h.state().session.graph().unwrap().frames.last().unwrap().color;
+    let ramp = h.get_all_by_label("Color spectrum").last().unwrap().rect();
+    for fraction in [vec2(0.45, 0.44), vec2(0.22, 0.67), vec2(0.81, 0.26)] {
+        let before = color(&h);
+        let point = ramp.min + ramp.size() * fraction;
+        h.hover_at(point);
+        h.step();
+        press(&mut h, point, true);
+        let picked = color(&h);
+
+        assert_ne!(picked, before);
+        assert_eq!(picked[3], before[3]);
+
+        // Let the control read the pick back from linear storage while still pressed
+        h.run_steps(2);
+        press(&mut h, point, false);
+        h.run_steps(3);
+
+        assert_eq!(color(&h), picked);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+
+        assert_eq!(color(&h), before);
+        assert!(!h.state().session.can_undo());
+    }
 }
 
 /// Opens the Color well of the Uniform color node's Properties and drags in its area: the colour follows the pointer

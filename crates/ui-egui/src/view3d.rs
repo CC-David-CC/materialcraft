@@ -68,14 +68,14 @@ mod viewport_job;
 
 use craft_behavior::GesturePhase;
 use craft_ui::canvas::{Canvas, NavigationOptions, ToolHost, tool_pass};
-use craft_ui::contract::{Gap, LeastWidth, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Gap, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::runtime::env::Env;
 use craft_ui::sections::DropAction;
-use craft_ui::style::{StyleCx, TypeRole};
-use egui::{Align2, Rect, Ui, UiBuilder, pos2, vec2};
+use craft_ui::style::{Ink, StyleCx, TypeRole};
+use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 use materialcraft_engine::view_cmds::SCENES;
 use serde_json::json;
 
@@ -211,7 +211,7 @@ fn scene(app: &mut MaterialCraftApp, ui: &mut Ui) {
     let _ = Row::new().gap(Gap::None).sizing(Sizing::Fill).show(ui, |ui, _| {
         if app.view3d.scene_browser {
             let browser = Stack::new().sizing(Sizing::FillHeight).width(LeastWidth::SideMenu);
-            let _ = browser.pad(Pad::Control).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
+            let _ = browser.show(ui, |ui, _| {
                 scene_browser::show(app, ui);
             });
         }
@@ -263,8 +263,23 @@ fn picture_with_graph_drop(app: &mut MaterialCraftApp, ui: &mut Ui, accepting_en
                 let area = frame::shown_rect(app, rect);
                 let prepared = overlays::prepare(app, area, rect, ctx.pixels_per_point());
                 let texture = app.view3d.texture();
-                let alpha = app.session.view3d.alpha_view;
-                let unassigned = pinned_material::outputs(&app.view3d.pinned, &app.session).is_empty();
+                let mut notices = Vec::new();
+                if accepting {
+                    notices.push((tr("Drop to apply graph outputs"), body_style, None));
+                }
+                if accepting_environment {
+                    notices.push((tr("Drop to set the environment"), body_style, None));
+                }
+                if app.session.view3d.alpha_view {
+                    notices.push((tr("Alpha channel"), caption, None));
+                }
+                if pinned_material::outputs(&app.view3d.pinned, &app.session).is_empty() {
+                    notices.push((
+                        tr("Assign an image with View in 3D view, or connect Output nodes with material usages"),
+                        caption,
+                        Some(tr("Assign an image")),
+                    ));
+                }
                 let aspect =
                     ThumbAspect::new(area.width().round().clamp(1.0, f32::from(u16::MAX)) as u16, area.height().round().clamp(1.0, f32::from(u16::MAX)) as u16);
 
@@ -277,35 +292,19 @@ fn picture_with_graph_drop(app: &mut MaterialCraftApp, ui: &mut Ui, accepting_en
                         if let Some(prepared) = &prepared {
                             overlays::paint(painter, &ink, typography, prepared, rect, area);
                         }
-
-                        let mut top = caption.line_height / 2.0;
-                        let mut notice = |text: &str, style: craft_theme::TypeStyle| {
-                            view_lettering::write(painter, &ink, rect.center_top() + vec2(0.0, top), Align2::CENTER_TOP, text, style, false);
-                            top += style.line_height;
-                        };
-
-                        if alpha {
-                            notice(tr("Alpha channel"), caption);
-                        }
-
-                        if unassigned {
-                            notice(tr("Assign an image with View in 3D view, or connect Output nodes with material usages"), caption);
-                        }
-
-                        if accepting {
-                            notice(tr("Drop to apply graph outputs"), body_style);
-                        }
-                        if accepting_environment {
-                            notice(tr("Drop to set the environment"), body_style);
-                        }
                     })
                     .extent(PictureSize::Fill);
-                    let picture = match &prepared {
-                        Some(prepared) if !prepared.statistics.is_empty() => picture.description(prepared.statistics.join("\n")),
-                        _ => picture,
-                    };
+                    let statistics = prepared.iter().flat_map(|p| p.statistics.iter().map(String::as_str));
+                    let description = notices.iter().map(|&(text, ..)| text).chain(statistics).collect::<Vec<_>>();
+                    let picture = if description.is_empty() { picture } else { picture.description(description.join("\n")) };
                     picture.show(ui);
                 });
+
+                // A fitted frame can be narrower or shorter than the viewport. Notices belong to the viewport
+                if !notices.is_empty() {
+                    let painter = craft_ui::primitives::ContentPainterCx::new(ui.painter_at(rect), &env, Ink::OnPanel);
+                    view_lettering::notices(&painter, &ink, &notices, caption.line_height / 2.0);
+                }
             });
             let ended_drag = ui.input(|input| {
                 let button = egui::PointerButton::Secondary;
@@ -328,7 +327,47 @@ fn picture_with_graph_drop(app: &mut MaterialCraftApp, ui: &mut Ui, accepting_en
 #[cfg(test)]
 mod inspection_tests {
     use super::*;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
     use materialcraft_engine::core::NodeId;
+
+    #[test]
+    fn assignment_notice_fits_the_view_when_the_render_is_letterboxed() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        app.run("view.3d", json!({"overrideResolution":true,"viewportResolution":false,"renderResolution":[128,128]})).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+            })
+            .build_ui_state(|ui, app| picture(app, ui), app);
+        for (size, wrapped) in
+            [(vec2(640.0, 130.0), Some(false)), (vec2(240.0, 340.0), Some(true)), (vec2(240.0, 108.0), Some(true)), (vec2(240.0, 38.0), None)]
+        {
+            h.set_size(size);
+            h.run_steps(4);
+            let frame = h.get_by_label("Rendered frame");
+            let message = frame.accesskit_node().description().unwrap();
+
+            assert!(message.contains("connect Output nodes"));
+            let (clip, run) = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|part| match &part.shape {
+                    egui::Shape::Text(run) if run.galley.text().starts_with("Assign an image") => Some((part.clip_rect, run)),
+                    _ => None,
+                })
+                .expect("assignment notice");
+            let bounds = run.galley.rect.translate(run.pos.to_vec2());
+
+            assert!(clip.contains_rect(bounds), "{size:?}: {bounds:?} clipped by {clip:?}");
+            if let Some(wrapped) = wrapped {
+                assert_eq!(run.galley.text(), message);
+                assert_eq!(run.galley.rows.len() > 1, wrapped);
+            } else {
+                assert!(run.galley.text().len() < message.len());
+            }
+        }
+    }
 
     #[test]
     fn another_selection_discards_the_previous_3d_inspection() {

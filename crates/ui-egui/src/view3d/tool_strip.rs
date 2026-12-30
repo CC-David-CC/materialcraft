@@ -19,6 +19,7 @@ use serde_json::json;
 
 use super::{Subject, Tool};
 use crate::MaterialCraftApp;
+use crate::appearance::dialog;
 use crate::i18n::tr;
 use crate::viewport_toolbar::Toolbar;
 
@@ -235,31 +236,34 @@ fn displacement(app: &mut MaterialCraftApp, ui: &mut Ui, body: &mut BodyCx<'_>) 
         }
     });
 
-    let _ = Popover::new(tr("Displacement"), Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| {
-        let view = &app.session.view3d;
-        let raise = crate::toolbar::checkbox::toggle(ui, tr("Raise the mesh by the height output"), view.displacement);
-        if let Some(&enabled) = raise.value() {
-            app.run("view.3d", json!({"displacement": enabled}));
-        }
+    let popup = Popover::new(tr("Displacement"), Bind::bound(&mut open)).opened_by(&button);
+    let _ = dialog::popover(ui, popup).show(ui, |ui, _| {
+        dialog::fields().show(ui, |ui, _| {
+            let view = &app.session.view3d;
+            let raise = crate::toolbar::checkbox::toggle(ui, tr("Raise the mesh by the height output"), view.displacement);
+            if let Some(&enabled) = raise.value() {
+                app.run("view.3d", json!({"displacement": enabled}));
+            }
 
-        let height_scale = f64::from(app.session.view3d.height_scale_factor());
-        let field = SliderField::new(tr("Height scale"), Bind::given(height_scale), wide(View3d::HEIGHT_SCALE_FACTOR)).typed_decimals(3);
-        let scale = crate::properties::show_slider(ui, field);
-        if let Some(&value) = scale.events.value() {
-            app.run("view.3d", json!({"heightScaleFactor": value as f32}));
-        }
+            let height_scale = f64::from(app.session.view3d.height_scale_factor());
+            let field = SliderField::new(tr("Height scale"), Bind::given(height_scale), wide(View3d::HEIGHT_SCALE_FACTOR)).typed_decimals(3);
+            let scale = crate::properties::show_slider(ui, field);
+            if let Some(&value) = scale.events.value() {
+                app.run("view.3d", json!({"heightScaleFactor": value as f32}));
+            }
 
-        let height_level = f64::from(app.session.view3d.height_level);
-        let field = SliderField::new(tr("Height level"), Bind::given(height_level), wide(View3d::HEIGHT_LEVEL)).typed_decimals(2);
-        let level = crate::properties::show_slider(ui, field);
-        if let Some(&value) = level.events.value() {
-            app.run("view.3d", json!({"heightLevel": value as f32}));
-        }
+            let height_level = f64::from(app.session.view3d.height_level);
+            let field = SliderField::new(tr("Height level"), Bind::given(height_level), wide(View3d::HEIGHT_LEVEL)).typed_decimals(2);
+            let level = crate::properties::show_slider(ui, field);
+            if let Some(&value) = level.events.value() {
+                app.run("view.3d", json!({"heightLevel": value as f32}));
+            }
 
-        let tessellation = super::properties::tessellation(ui, app.session.view3d.tessellation);
-        if let Some(&value) = tessellation.value() {
-            app.run("view.3d", json!({"tessellation": value}));
-        }
+            let tessellation = super::properties::tessellation(ui, app.session.view3d.tessellation);
+            if let Some(&value) = tessellation.value() {
+                app.run("view.3d", json!({"tessellation": value}));
+            }
+        });
     });
     *body.memory_at::<bool>("displacement") = open;
 }

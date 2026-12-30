@@ -75,10 +75,10 @@ pub(super) fn install(looks: &mut Looks) {
 }
 
 /// Use the same sunken well and hairline as Search, and fill the entire square when checked.
-pub(crate) fn show_at(ui: &mut Ui, check: Checkbox<'_>, slot: egui::Rect, checked: bool) -> EditResponse<bool> {
+pub(crate) fn show_at(ui: &mut Ui, check: Checkbox<'_>, slot: egui::Rect, checked: bool, caption: Option<&egui::Response>) -> EditResponse<bool> {
     let env = Env::of(ui);
-    // Craft draws the new check mark on the release frame. Resolve its backing from the same
-    // edit, since the caller's value still describes the frame before the click.
+
+    // Use the release edit to paint the check and its background together
     let backing = (!craft_ui::runtime::measure::active(ui.ctx())).then(|| ui.painter().add(egui::Shape::Noop));
     let out = with_values(
         ui,
@@ -92,11 +92,14 @@ pub(crate) fn show_at(ui: &mut Ui, check: Checkbox<'_>, slot: egui::Rect, checke
         let radius = env.tokens.shape.radius.control;
         let checked = out.events.landed().copied().unwrap_or(checked);
         if env.enabled {
-            // Keep the mark and accessibility state immediate. Fade only the well beneath them
+            // The checked square and its clickable caption share one hover transition
+            let hovered = checked && !env.read_only && (out.response.hovered() || caption.is_some_and(egui::Response::hovered));
             let held = !env.read_only && pressed(&out.response) && super::ButtonHeld::visible(&env);
+            let hover = fade(ui.ctx(), &env, out.response.id.with("checkbox-hover"), hovered, Trigger::Hover);
             let on = fade(ui.ctx(), &env, out.response.id.with("checkbox-on"), checked, Trigger::State);
             let press = fade(ui.ctx(), &env, out.response.id.with("checkbox-press"), held, Trigger::State);
-            let mut fill = blend(rgba_color(colors.surface.sunken), rgba_color(colors.accent.fill), on);
+            let accent = blend(rgba_color(colors.accent.fill), rgba_color(colors.accent.fill_hover), hover);
+            let mut fill = blend(rgba_color(colors.surface.sunken), accent, on);
             if press > 0.0 {
                 let down = blend(rgba_color(colors.surface.title), rgba_color(super::held_accent_fill(colors)), on);
                 fill = blend(fill, down, press);
@@ -111,15 +114,16 @@ pub(crate) fn show_at(ui: &mut Ui, check: Checkbox<'_>, slot: egui::Rect, checke
     out
 }
 
-pub(crate) fn bound(ui: &mut Ui, label: &'static str, value: &mut bool) {
+pub(crate) fn bound(ui: &mut Ui, label: impl Into<Label>, value: &mut bool) {
     if let Some(next) = toggle(ui, label, *value).committed() {
         *value = *next;
     }
 }
 
-pub(crate) fn toggle(ui: &mut Ui, label: &'static str, value: bool) -> EditEvents<bool> {
+pub(crate) fn toggle(ui: &mut Ui, label: impl Into<Label>, value: bool) -> EditEvents<bool> {
     if crate::appearance::is_graphite(&Env::of(ui)) {
-        square(ui, label.into(), value, true, || Text::new(label))
+        let label = label.into();
+        square(ui, label.clone(), value, true, || Text::new(label.clone()))
     } else {
         Checkbox::new(Bind::given(value)).label(label).show(ui).events
     }
@@ -138,9 +142,17 @@ pub(crate) fn indicator(ui: &mut Ui, check: Checkbox<'_>, checked: bool) -> Edit
     if !crate::appearance::is_graphite(&env) {
         return check.show(ui).events;
     }
+
     let side = env.tokens.size.control.sm;
     let slot = Row::new().least_points(side).least_height(LeastHeight::Points(side)).show(ui, |_, _| {}).output.rect;
-    show_at(ui, check, slot, checked).events
+    show_at(ui, check, slot, checked, None).events
+}
+
+/// Keep the caption clickable without adding a keyboard stop
+pub(crate) fn caption_target(ui: &Ui, caption: &egui::Response) -> Option<egui::Response> {
+    let env = Env::of(ui);
+    (env.enabled && !env.read_only && caption.rect.is_positive() && !craft_ui::runtime::measure::active(ui.ctx()))
+        .then(|| ui.interact(caption.rect, caption.id.with("toggle"), egui::Sense::CLICK))
 }
 
 /// Use a toolbar-sized checkbox in a full control row. Craft's default label
@@ -160,15 +172,10 @@ pub(crate) fn square(ui: &mut Ui, label: Label, value: bool, enabled: bool, text
             let size = text.measure_in(ui, craft_behavior::Proposal::Ideal);
             let label_rect = cell(ui, size);
             let caption = text.show_at(ui, label_rect);
-            // Keep a single keyboard stop. Clicking the caption focuses and toggles the box.
-            let env = Env::of(ui);
-            let caption_clicked = env.enabled
-                && !env.read_only
-                && caption.rect.is_positive()
-                && !craft_ui::runtime::measure::active(ui.ctx())
-                && ui.interact(caption.rect, caption.id.with("toggle"), egui::Sense::CLICK).clicked();
+            let target = caption_target(ui, &caption);
+            let caption_clicked = target.as_ref().is_some_and(egui::Response::clicked);
             let checked = value ^ caption_clicked;
-            let mut check = show_at(ui, Checkbox::new(Bind::given(checked)).label(label.clone()), slot, checked);
+            let mut check = show_at(ui, Checkbox::new(Bind::given(checked)).label(label.clone()), slot, checked, target.as_ref());
             if caption_clicked && check.events.is_empty() {
                 check.response.request_focus();
                 check.events.push(EditEvent::set(Mixed::Same(value), !value, label.as_str().into(), None));

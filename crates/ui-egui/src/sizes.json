@@ -1,6 +1,7 @@
 {
   "all": {
     "size.dock.column": 290,
+    "size.dialog.wide": 536,
     "size.pane.gap": 2,
     "size.handle.md": 16,
     "size.thumb.lg": 68.0,

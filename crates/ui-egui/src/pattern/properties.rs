@@ -33,7 +33,6 @@ pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialc
     let Ok(snapshot) = target.get(&app.session).cloned() else { return };
     let Some(graph) = crate::properties::pattern_graph(&snapshot, owner) else { return };
     let node_data = graph.nodes.iter().find(|node| Some(node.id) == inspected);
-    let root = graph.root;
     let mut edits = Vec::new();
     let mut function_target = None;
     let active = target == materialcraft_engine::GraphTarget::active(&app.session);
@@ -43,27 +42,9 @@ pub(crate) fn show_at(app: &mut MaterialCraftApp, ui: &mut Ui, target: materialc
     let salt = (target, owner, node_data.map(|node| node.id));
     crate::properties::inspect_fields(app, ui, salt, |app, ui| {
         let Some(node) = node_data else {
-            let name = root
-                .and_then(|id| graph.nodes.iter().find(|node| node.id == id))
-                .map(|node| format!("{} #{}", tr(node.kind.label()), node.id))
-                .unwrap_or_else(|| tr("None").to_owned());
-            let _ = craft_ui::display::Text::new(format!("{} · {name}", tr("Root node"))).show(ui);
-            let _ = craft_ui::display::Text::new(format!("{} · {}", tr("Pattern nodes"), graph.nodes.len())).show(ui);
-            if let Ok(fx) = snapshot.node(owner) {
-                crate::image_input_editor::show(app, ui, target, fx);
-            }
             let _ = craft_ui::display::Text::new(tr("Select a node to edit its parameters")).show(ui);
             return;
         };
-
-        if root == Some(node.id) {
-            let _ = craft_ui::display::Text::new(tr("Root node")).show(ui);
-            ui.add_space(craft_ui::runtime::env::Env::of(ui).tokens.space.gap.tight);
-        }
-        for (slot, child) in node.children.iter().enumerate() {
-            let value = child.map(|id| format!("#{id}")).unwrap_or_else(|| tr("Unconnected").to_owned());
-            let _ = craft_ui::display::Text::new(format!("{} {slot} · {value}", tr("Child"))).show(ui);
-        }
 
         let Some(definition) = materialcraft_engine::nodes::pattern::definition(node.kind) else { return };
 
@@ -199,6 +180,30 @@ mod tests {
             .build_ui_state(|ui, app: &mut MaterialCraftApp| super::show(app, ui), app);
         harness.run();
         harness
+    }
+
+    #[test]
+    fn quadrant_rotation_stays_round_in_a_narrow_panel() {
+        let mut h = quadrant_harness();
+        let mut stacked = false;
+        for width in [320.0, 245.0, 160.0, 100.0, 320.0] {
+            h.set_size(egui::vec2(width, 1800.0));
+            h.run();
+            let dial = h.get_by_role_and_label(Role::Slider, "Pattern rotation direction").rect();
+            let turns = h.get_by_role_and_label(Role::Group, "Pattern rotation in turns").rect();
+            let degrees = h.get_by_role_and_label(Role::Group, "Pattern rotation").rect();
+            let fields = turns.union(degrees);
+
+            assert!(dial.is_positive() && (dial.width() - dial.height()).abs() <= 1.0, "{width} {dial:?}");
+            if dial.bottom() <= fields.top() {
+                assert!((dial.center().x - fields.center().x).abs() <= 1.0);
+                stacked = true;
+            } else {
+                assert!(dial.right() <= fields.left());
+                assert!((dial.center().y - fields.center().y).abs() <= 1.0);
+            }
+        }
+        assert!(stacked);
     }
 
     #[test]

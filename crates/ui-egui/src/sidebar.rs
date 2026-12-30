@@ -1,4 +1,4 @@
-//! Shared styling for the Explorer and Library trees.
+//! Shared styling for the Explorer, Library and Scene Browser trees.
 
 use std::hash::Hash;
 
@@ -9,7 +9,11 @@ use craft_ui::runtime::env::{Env, with_values};
 use craft_ui::style::{DataColor, StyleCx, rgba_color};
 use egui::{Color32, Rect, Shape, Stroke, Ui};
 
-const DISCLOSURE_STROKE: f32 = 1.6;
+pub(crate) const DISCLOSURE_STROKE: f32 = 1.6;
+
+// Leave clearance for the chevron and span its empty slot on a leaf
+const GROUP_ARM_ICONS: f32 = 0.4;
+pub(crate) const LEAF_ARM_ICONS: f32 = 1.4;
 
 /// The title already carries the full accent on light panels. Tint only the selected
 /// navigation row and keep its label, branch and disclosure in the panel's primary ink.
@@ -28,11 +32,11 @@ pub(crate) fn tree<K: Clone + Eq + Hash + Send + Sync + 'static>(
     ui: &mut Ui,
     list: List<'_, K>,
     rows: &dyn ItemSource<K>,
-    row: impl Fn(&K) -> ListRow<'static>,
+    row: impl Fn(usize) -> ListRow<'static>,
 ) -> CollectionResponse<K, RowEvent> {
     let env = Env::of(ui);
     if !crate::appearance::is_graphite(&env) {
-        return list.show_items(ui, rows, &mut |key, _| row(key));
+        return list.show_items(ui, rows, &mut |_, cx| row(cx.at));
     }
 
     let layer = ui.layer_id();
@@ -44,11 +48,11 @@ pub(crate) fn tree<K: Clone + Eq + Hash + Send + Sync + 'static>(
     let mut disclosures = Vec::new();
     let mut links = branch_links(rows);
     let show = |ui: &mut Ui| {
-        list.tree_leaves(TreeLeaves::Aligned).show_items(ui, rows, &mut |key, cx| {
+        list.tree_leaves(TreeLeaves::Aligned).show_items(ui, rows, &mut |_, cx| {
             // On narrow splits, elide the name before it runs behind the scrollbar
-            let item = row(key).label_least(LabelLeast::Short);
-            // A custom hue resolves against the global selection ink. Selected icons
-            // need the row's own text ink on the lighter navigation highlight
+            let item = row(cx.at).label_least(LabelLeast::Short);
+
+            // Selected icons need the lighter row's own foreground
             let item = if cx.row.selected { item } else { item.hue(muted, HueTarget::Icon) };
             links[cx.at].selected = cx.row.selected;
             if rows.has_children(cx.at) {
@@ -123,20 +127,19 @@ fn branches<K: Eq>(ui: &Ui, env: &Env, rows: &dyn ItemSource<K>, shown: &[ShownR
             continue;
         }
 
-        // A deep tree gives up its indent before the icon and label. Leave compressed rows clear.
+        // A deep tree gives up its indent before the icon and label. Leave compressed rows clear
         let disclosure = control.pad_x + (depth as f32 + 0.5) * control.icon;
         let label = env.tokens.size.control.sm;
         if disclosure + 1.5 * control.icon + control.gap + label + control.pad_x > item.rect.width() {
             continue;
         }
+
         let painter = ui.painter().with_clip_rect(item.visible_rect);
         let column = |depth: usize| {
             let offset = control.pad_x + (depth as f32 - 0.5) * control.icon;
             if rtl { item.rect.right() - offset } else { item.rect.left() + offset }
         };
         let x = column(depth);
-        let y = item.rect.center().y;
-        let end = if links[at].continues { item.rect.bottom() } else { y };
         let ink = if links[at].selected { selected_ink(env) } else { colors.line.control_edge };
         let stroke = egui::Stroke::new(env.tokens.stroke.thin, rgba_color(ink));
         let mut parent = links[at].parent;
@@ -147,10 +150,17 @@ fn branches<K: Eq>(ui: &Ui, env: &Env, rows: &dyn ItemSource<K>, shown: &[ShownR
             }
             parent = links[ancestor].parent;
         }
-        let arm = control.icon * if rows.has_children(at) { 0.4 } else { 1.4 };
-        painter.vline(x, item.rect.top()..=end, stroke);
-        painter.hline(if rtl { x - arm..=x } else { x..=x + arm }, y, stroke);
+        let arm = control.icon * if rows.has_children(at) { GROUP_ARM_ICONS } else { LEAF_ARM_ICONS };
+        branch(&painter, item.rect, x, if rtl { -arm } else { arm }, links[at].continues, stroke);
     }
+}
+
+/// Shared elbow and continuation for an indented item in a tree or template group.
+pub(crate) fn branch(painter: &egui::Painter, rect: Rect, x: f32, arm: f32, continues: bool, stroke: Stroke) {
+    let y = rect.center().y;
+    let end = if continues { rect.bottom() } else { y };
+    painter.vline(x, rect.top()..=end, stroke);
+    painter.hline(x.min(x + arm)..=x.max(x + arm), y, stroke);
 }
 
 fn tree_shape(shape: &mut Shape, disclosures: &[(Rect, Color32)]) {

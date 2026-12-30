@@ -11,10 +11,47 @@ pub fn warnings_for(document: &Graph, target: &FunctionGraphTarget, function: &F
     messages
 }
 
+/// Return a sampler's unwired slot in the same numbering used by the cook.
+/// A standalone function receives its images from the caller.
+pub fn missing_image_input(graph: &Graph, target: &FunctionGraphTarget, node: &materialcraft_core::FunctionNode) -> Option<i32> {
+    use materialcraft_nodes::function::FunctionScope;
+
+    if !matches!(node.op.as_str(), "samplecol" | "samplelum") || matches!(target, FunctionGraphTarget::Graph) {
+        return None;
+    }
+
+    let index = match node.value {
+        Some(Value::Int2([index, _])) => index,
+        None => 0,
+        _ => return None,
+    };
+    let Ok(slot) = u8::try_from(index) else { return Some(index) };
+
+    // Ordinary parameter functions run with an empty image context
+    match target.scope_in(graph) {
+        FunctionScope::Node | FunctionScope::RandomSeed => return Some(index),
+        FunctionScope::FxMap | FunctionScope::FxMapRandomSeed | FunctionScope::PixelProcessor | FunctionScope::ValueProcessor => {}
+    }
+
+    // The FX-Map evaluator passes the slice after background, so pattern0 is slot zero
+    let owner = graph.node(target.owner()?).ok()?;
+    let prefix = materialcraft_nodes::image_input_prefix(&owner.def)?;
+    graph.input_of(owner.id, &format!("{prefix}{slot}")).is_none().then_some(index)
+}
+
 pub fn warnings(graph: &Graph) -> Vec<(FunctionGraphTarget, Vec<String>)> {
     let mut entries = Vec::new();
     let mut inspect = |target: FunctionGraphTarget, function: &FunctionGraph| {
-        let messages = warnings_for(graph, &target, function);
+        let mut messages = warnings_for(graph, &target, function);
+        let missing: std::collections::BTreeSet<_> = function.nodes.iter().filter_map(|node| missing_image_input(graph, &target, node)).collect();
+        for index in missing {
+            if index < 0 {
+                messages.push(format!("Invalid image input {index}"));
+            } else {
+                messages.push(format!("Image input {index} · No source connected. Sampling returns zero."));
+            }
+        }
+
         if !messages.is_empty() {
             entries.push((target, messages));
         }

@@ -13,35 +13,24 @@ fn submenu(label: &str, children: Vec<craft_menu::Node>) -> craft_menu::Node {
     craft_menu::Node::submenu(crate::i18n::tr(label), children)
 }
 
-/// Shows graph context rows from a collection context request or an empty canvas request.
-pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, graph: &craft_ui::graph::NodeGraphResponse<()>, nodes: &[NodeId]) {
-    let request = graph.collection.menu.as_ref();
-    let event_at = graph.collection.events.iter().rev().find_map(|event| match event {
-        craft_ui::contract::CollectionEvent::ContextMenu(request) => Some((Some(request.key), request.at)),
-        craft_ui::contract::CollectionEvent::EmptyContextMenu { at, .. } => Some((None, *at)),
-        _ => None,
-    });
-    let target_index = event_at.and_then(|(node, _)| node).or_else(|| request.map(|request| request.key));
-    let target = target_index.and_then(|key| nodes.get(key.0 as usize).copied());
-    if let Some(node) = target
-        && app.session.selection.last() != Some(&node)
-    {
-        let mut selection = app.session.selection.clone();
-        if selection.contains(&node) {
-            selection.retain(|selected| *selected != node);
-        } else {
-            selection.clear();
-        }
-        selection.push(node);
-        app.run("graph.select", json!({"ids": selection}));
-    }
-
-    // Keep the original click position after the menu opening event expires
-    let at = app.graph.menu_at;
-    let instance = target.is_some_and(|id| app.session.graph().ok().and_then(|graph| graph.node(id).ok()).is_some_and(|node| node.def == "graph_instance"));
-    let rows = if instance { target.map_or_else(Vec::new, |node| super::instance_context_menu::rows(app, node, at)) } else { rows(app, target, at) };
+/// Keep the original node and position when the opening event expires, including a menu over a frame.
+pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, graph: &craft_ui::graph::NodeGraphResponse<()>) {
     let menu = craft_ui::menu::Menu::context(crate::i18n::tr("Graph context menu"), &graph.collection.response);
-    let _ = menu.show(ui, |ui, _| super::add_node_menu::show(ui, &rows));
+    let shown = menu.show(ui, |ui, _| {
+        let target = app.graph.menu_node;
+        let at = app.graph.menu_at;
+        let rows = if let Some(id) = target
+            && app.session.graph().ok().and_then(|graph| graph.node(id).ok()).is_some_and(|node| node.def == "graph_instance")
+        {
+            super::instance_context_menu::rows(app, id, at)
+        } else {
+            rows(app, target, at)
+        };
+        super::add_node_menu::show(ui, &rows);
+    });
+    if shown.output.closed.is_some() {
+        app.graph.menu_node = None;
+    }
 }
 
 pub(super) fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_menu::Node> {

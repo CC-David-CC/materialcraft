@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use craft_ui::primitives::{LoadedPicture, Priority, Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource, Thumbnails};
+use craft_ui::primitives::{LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use egui::ColorImage;
 use materialcraft_engine::eval::{NODE_FACE_SIDE, NodeOutput};
 use materialcraft_engine::image::Image;
@@ -13,17 +13,7 @@ pub struct NodeFace<'a, T = Image> {
     pub image: &'a T,
 }
 
-impl<T> NodeFace<'_, T>
-where
-    Self: ThumbSource<NodeThumb>,
-{
-    pub(crate) fn state(&self, ctx: &egui::Context, store: &Thumbnails<NodeThumb>, key: &NodeThumb) -> TextureState {
-        store.state(ctx, self, key, &ThumbRequest::for_cell(NODE_FACE_SIDE as f32, 1.0), Priority::VISIBLE)
-    }
-}
-
 impl ThumbSource<NodeThumb> for NodeFace<'_> {
-    // The key is the cook hash of the pixels, so one key never changes picture
     fn revision(&self, _key: &NodeThumb, _request: &ThumbRequest) -> Revision {
         Revision::new(0)
     }

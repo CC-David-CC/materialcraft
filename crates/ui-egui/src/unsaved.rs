@@ -1,7 +1,7 @@
 //! Ask before unsaved work is thrown away
 //!
-//! Closing a package, closing all packages, reverting or quitting asks Save / Don't Save / Cancel for each modified
-//! package the action touches, one at a time, with the package the question names made active
+//! Closing the window asks once for all modified packages. Close All asks about each package separately.
+//! A prompt about a single package makes that package active.
 //! Opening or creating another package retains the existing documents without asking
 //! Engine commands run by the control channel, MCP, the CLI and scripts never open a dialog
 //!
@@ -9,9 +9,9 @@
 //! the guard with the [`Guarded`] action at `app.unsaved`, carries out its steps on the session and runs the action
 //! once the guard finishes
 
-use craft_quit::{CloseGuard, CloseScope, GuardStep};
+use craft_quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
 use craft_ui::contract::Bind;
-use craft_ui::dialog::{UnsavedAnswer, UnsavedChangesDialog};
+use craft_ui::dialog::UnsavedChangesDialog;
 use craft_ui::shell::embed::CloseDecision;
 use serde_json::{Value, json};
 
@@ -22,8 +22,10 @@ pub use guarded::Guarded;
 
 /// The held action and where its prompt stands, kept at `app.unsaved` while the unsaved-changes prompt is open.
 pub(crate) struct Pending {
-    /// The documents the prompt asks about, one at a time.
+    /// The documents the prompt asks about.
     pub(crate) guard: CloseGuard<u64>,
+    /// A window close asks once for all modified packages.
+    all_packages: bool,
     /// The action the prompt holds.
     pub(crate) then: Guarded,
     /// Where the guard stands.
@@ -43,16 +45,24 @@ pub fn close_requested(app: &mut MaterialCraftApp) -> CloseDecision {
         }
         return CloseDecision::Hold;
     }
+
     if app.quit_confirmed {
         return CloseDecision::Close;
     }
+
     crate::edit_commit::flush_pending_text(app);
-    if app.unsaved.is_none() && !needs_confirmation(&app.session) {
-        return CloseDecision::Close;
+    if app.unsaved.is_none() {
+        let documents = modified_documents(app);
+        if documents.is_empty() {
+            return CloseDecision::Close;
+        }
+
+        let all_packages = documents.len() > 1;
+        start(app, Guarded::Quit, CloseGuard::new(CloseScope::Quit, documents), all_packages);
     }
-    guard(app, Guarded::Quit);
-    // An open prompt keeps its own action; a quit guard whose questions all fell away has confirmed the quit
-    if app.quit_confirmed { CloseDecision::Close } else { CloseDecision::Hold }
+
+    // An existing prompt or save keeps its own action
+    CloseDecision::Hold
 }
 
 /// What the prompt holds, for readers outside the crate.
@@ -82,7 +92,8 @@ pub fn guard(app: &mut MaterialCraftApp, action: Guarded) {
     if app.unsaved.is_some() {
         return;
     }
-    // Typed attribute text belongs to the document before the guard asks whether it is modified.
+
+    // Typed attribute text belongs to the document before the guard asks whether it is modified
     crate::edit_commit::flush_pending_text(app);
     let (scope, documents) = match &action {
         Guarded::Package { document, reload } => {
@@ -93,9 +104,12 @@ pub fn guard(app: &mut MaterialCraftApp, action: Guarded) {
         // Close All asks the close question, not the quit one
         Guarded::Menu { .. } | Guarded::OpenPath { .. } | Guarded::LoadBytes { .. } => (CloseScope::Close, modified_documents(app)),
     };
-    let guard = CloseGuard::new(scope, documents);
+    start(app, action, CloseGuard::new(scope, documents), false);
+}
+
+fn start(app: &mut MaterialCraftApp, action: Guarded, guard: CloseGuard<u64>, all_packages: bool) {
     let step = guard.current().copied().map_or(GuardStep::Finished, GuardStep::Ask);
-    advance(app, Pending { guard, then: action, step, saving: false });
+    advance(app, Pending { guard, all_packages, then: action, step, saving: false });
 }
 
 fn modified(app: &MaterialCraftApp, document: u64) -> bool {
@@ -116,14 +130,15 @@ fn advance(app: &mut MaterialCraftApp, mut pending: Pending) {
     loop {
         pending.step = match pending.step {
             GuardStep::Ask(document) => {
-                // The question names the active package; a package that is gone ends the prompt
-                if activate(app, document) {
+                // Leave the current package active when the question covers the entire window
+                if pending.all_packages || activate(app, document) {
                     app.unsaved = Some(pending);
                 } else {
                     app.pending_load = None;
                 }
                 return;
             }
+
             GuardStep::Discard(document) => {
                 if activate(app, document) {
                     let reload = matches!(pending.then, Guarded::Package { reload: true, .. });
@@ -154,6 +169,7 @@ fn advance(app: &mut MaterialCraftApp, mut pending: Pending) {
                 app.pending_load = None;
                 return;
             }
+
             GuardStep::Finished => {
                 perform(app, pending.then);
                 return;
@@ -223,32 +239,84 @@ pub(crate) fn perform(app: &mut MaterialCraftApp, action: Guarded) {
     }
 }
 
-/// The Save / Don't Save / Cancel question for the package the held action asks about
+/// The Save / Don't Save / Cancel question for the held action
 pub fn show(app: &mut MaterialCraftApp, ui: &mut egui::Ui) {
     let Some(pending) = &app.unsaved else { return };
 
     // While a save runs, the question is not open
     let GuardStep::Ask(document) = pending.step else { return };
-    let (scope, remaining) = (pending.guard.scope(), pending.guard.remaining());
-    if !activate(app, document) {
+    let (scope, remaining, all_packages) = (pending.guard.scope(), pending.guard.remaining(), pending.all_packages);
+    if !all_packages && !activate(app, document) {
         app.unsaved = None;
         app.pending_load = None;
         return;
     }
 
-    // Use the shared dialog to keep the prompt and choices consistent across apps
-    let dialog = UnsavedChangesDialog::new(scope, app.session.pkg.name.clone()).remaining(remaining);
-
-    // `app.unsaved`'s Ask step is the open state
-    let mut open = true;
-    if let Some(answer) = dialog.opened(Bind::bound(&mut open)).show(ui).answer {
+    let message = (all_packages && scope == CloseScope::Quit).then(|| {
+        crate::i18n::trf(
+            "Save changes to all {count} modified packages before quitting?\n“Don't Save” discards changes in all of them.",
+            &[("count", &remaining)],
+        )
+    });
+    if let Some(answer) = question(ui, scope, &app.session.pkg.name, message) {
         answer_prompt(app, answer);
     }
 }
 
-fn answer_prompt(app: &mut MaterialCraftApp, answer: UnsavedAnswer) {
+fn question(ui: &mut egui::Ui, scope: CloseScope, name: &str, message: Option<String>) -> Option<CloseAnswer> {
+    if crate::appearance::is_graphite(&craft_ui::runtime::env::Env::of(ui)) {
+        return graphite_question(ui, scope, name, message);
+    }
+
+    let mut dialog = UnsavedChangesDialog::new(scope, name).title(crate::i18n::tr("Unsaved Changes"));
+    if let Some(message) = message {
+        dialog = dialog.message(message);
+    }
+
+    // `app.unsaved`'s Ask step is the open state
+    let mut open = true;
+    let question = craft_ui::runtime::env::with_values(ui, crate::appearance::dialog::prompt_style, |ui| dialog.opened(Bind::bound(&mut open)).show(ui));
+    crate::appearance::dialog::prompt_band(ui, question.response.layer_id);
+
+    question.answer.map(|answer| answer.answer)
+}
+
+fn graphite_question(ui: &mut egui::Ui, scope: CloseScope, name: &str, message: Option<String>) -> Option<CloseAnswer> {
+    use craft_keymap::{Chord, Key, Mods};
+    use craft_ui::dialog::DialogWords;
+    use craft_ui::runtime::{env::Env, words::CommonWords};
+    use craft_ui::sections::{DialogRole, FooterButton};
+
+    let env = Env::of(ui);
+    let words = env.words::<DialogWords>();
+    let cancel = FooterButton::new(env.words::<CommonWords>().cancel.clone(), DialogRole::Cancel).key("cancel");
+    let message = message.unwrap_or_else(|| {
+        let template = match scope {
+            CloseScope::Close => &words.unsaved_closing,
+            CloseScope::Quit => &words.unsaved_quitting,
+            CloseScope::Revert => &words.unsaved_reverting,
+        };
+        template.fill(&[("name", name)])
+    });
+    let actions = if scope == CloseScope::Revert {
+        vec![cancel.focus_without_enter(), FooterButton::new(words.unsaved_revert.clone(), DialogRole::Destructive).key("dontSave")]
+    } else {
+        vec![
+            FooterButton::new(words.unsaved_dont_save.clone(), DialogRole::Alternate).key("dontSave").chord(Chord::new(Mods::CMD, Key::D)),
+            cancel,
+            FooterButton::new(words.unsaved_save.clone(), DialogRole::Accept).key("save"),
+        ]
+    };
+    crate::appearance::dialog::alert(ui, crate::i18n::tr("Unsaved Changes"), message, actions).map(|role| match role {
+        DialogRole::Accept => CloseAnswer::Save,
+        DialogRole::Alternate | DialogRole::Destructive => CloseAnswer::DontSave,
+        _ => CloseAnswer::Cancel,
+    })
+}
+
+fn answer_prompt(app: &mut MaterialCraftApp, answer: CloseAnswer) {
     let Some(mut pending) = app.unsaved.take() else { return };
-    pending.step = if answer.apply_to_all { pending.guard.answer_all(answer.answer) } else { pending.guard.answer(answer.answer) };
+    pending.step = if pending.all_packages { pending.guard.answer_all(answer) } else { pending.guard.answer(answer) };
     advance(app, pending);
 }
 
