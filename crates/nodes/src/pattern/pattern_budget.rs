@@ -1,5 +1,5 @@
 /// How much work one FX-Map may take, as a multiple of the ordinary limits on visits, repeated shapes and drawn pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PatternBudget(u32);
 
 impl Default for PatternBudget {

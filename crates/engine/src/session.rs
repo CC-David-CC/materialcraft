@@ -726,6 +726,7 @@ impl Session {
         let decoder = self.resource_decoder();
         let previous = (self.cooked_graph == Some(self.graph)).then_some(&self.cooked);
         let mut options = Options::session_preview(&decoder, self.environment, self.graph, &self.cache, self.blur_executor.as_ref(), previous);
+        options.pattern_budget = self.pattern_budget;
         let observer = materialcraft_eval::CookObserver { focus: None, previous_ms: self.cooked.node_times(), finished: &|_, _| {} };
         if self.cooked_graph == Some(self.graph) && !observer.previous_ms.is_empty() {
             options.observer = Some(&observer);

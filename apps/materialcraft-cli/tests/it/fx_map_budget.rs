@@ -41,10 +41,16 @@ fn heavy_project(dir: &Path) -> PathBuf {
     path
 }
 
-/// Exports with the variable and the flag given, and returns the exit code and stderr.
-fn export(project: &Path, variable: Option<&str>, flag: Option<&str>) -> (Option<i32>, String) {
+/// The command line without a budget from the environment, cooking on the CPU.
+fn command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_materialcraft-cli"));
     command.env("MATERIALCRAFT_NO_PREFS", "1").env("MATERIALCRAFT_COMPUTE", "cpu").env_remove("MATERIALCRAFT_FXMAP_BUDGET");
+    command
+}
+
+/// Exports with the variable and the flag given, and returns the exit code and stderr.
+fn export(project: &Path, variable: Option<&str>, flag: Option<&str>) -> (Option<i32>, String) {
+    let mut command = command();
     if let Some(value) = variable {
         command.env("MATERIALCRAFT_FXMAP_BUDGET", value);
     }
@@ -89,4 +95,34 @@ fn a_budget_out_of_range_is_refused_before_the_project_is_read() {
         assert_eq!(code, Some(2), "{err}");
         assert!(err.contains("MATERIALCRAFT_FXMAP_BUDGET is not"), "{err}");
     }
+}
+
+#[test]
+fn every_command_that_cooks_applies_the_budget() {
+    let dir = workdir("fx-map-budget-commands");
+    let project = heavy_project(&dir);
+    let project = project.to_str().unwrap();
+    let script = dir.join("cook.json");
+    std::fs::write(&script, serde_json::json!({"open": project, "steps": [{"id": "graph.cook"}]}).to_string()).unwrap();
+
+    // A cook reports a failed node in its reply and still exits 0
+    for arguments in [vec!["cook", project], vec!["cook", project, "--full"], vec!["run", project, "graph.cook"], vec!["batch", script.to_str().unwrap()]] {
+        let reply = |budget| {
+            let output = command().args(&arguments).args(["--fx-map-budget", budget]).output().unwrap();
+            assert!(output.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        assert!(reply("1").contains("execution budget"), "{arguments:?}");
+        let raised = reply("2");
+        assert!(!raised.contains("execution budget"), "{arguments:?}: {raised}");
+    }
+
+    let render = |budget| {
+        let image = dir.join(format!("{budget}.png"));
+        let output = command().args(["render", project]).arg(&image).args(["--view", "2d", "--size", "8x8", "--fx-map-budget", budget]).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        std::fs::read(image).unwrap()
+    };
+    assert_ne!(render("1"), render("2"), "a render shows the pattern once the budget allows it");
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -329,7 +329,13 @@ pub(crate) async fn cook_node<'a>(
     let mut key = hash_of(&(
         &node.def,
         serde_json::to_string(&parameters).unwrap_or_default(),
-        (dynamic_blend_opacity, bound_image, background_tiling),
+        (
+            dynamic_blend_opacity,
+            bound_image,
+            background_tiling,
+            // An exhausted pattern leaves a placeholder downstream, which a larger budget must replace
+            matches!(node.def.as_str(), "graph_instance" | "fx_map").then_some(options.pattern_budget),
+        ),
         (
             w,
             h,
