@@ -64,7 +64,8 @@ pub(crate) fn tick(app: &mut MaterialCraftApp, now: std::time::Instant) {
     if !due.save.contains(&document.id) {
         return;
     }
-    let folder = crate::autosave_versions::folder(&crate::user_dir("autosave"), app.session.path.as_deref(), state.workspace, document.id);
+    let root = crate::user_dir("autosave");
+    let folder = crate::autosave_versions::folder(&root, app.session.path.as_deref(), state.workspace, document.id);
     let package = app.session.pkg.clone();
     let keep = app.ui.prefs.autosave_versions.clamp(1, crate::state::Prefs::MAX_AUTOSAVE_VERSIONS);
     let (send, answer) = std::sync::mpsc::channel();
@@ -74,7 +75,7 @@ pub(crate) fn tick(app: &mut MaterialCraftApp, now: std::time::Instant) {
         "materialcraft-autosave",
         Box::new(move || {
             // The kind only: the error text can name the user's folders.
-            let result = crate::autosave_versions::save(&folder, &package, keep).map_err(|error| error.kind().to_string());
+            let result = crate::autosave_versions::save(&root, &folder, &package, keep).map_err(|error| error.kind().to_string());
             match &result {
                 Ok(()) => log::info!("Saved a recovery copy"),
                 Err(kind) => log::warn!("Could not save a recovery copy ({kind})"),

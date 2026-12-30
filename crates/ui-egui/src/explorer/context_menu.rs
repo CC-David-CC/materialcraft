@@ -59,51 +59,73 @@ fn listed(target: &ExplorerTarget) -> Vec<Row> {
     rows
 }
 
-/// The command a row of `target`'s menu fires: its id with the target. A row MaterialCraft does not offer yet keeps
-/// its label as well, which tells such rows apart.
+/// The command a row of `target`'s menu fires, including its target.
 fn command(target: &ExplorerTarget, row: &Row, path: Option<&str>) -> CommandRef {
     let mut params = json!({});
     params[TARGET] = json!(target);
     if let Some(path) = path {
         params[GRAPH] = json!(path);
     }
-    if row.id == menus::EXPLORER_UNAVAILABLE {
-        params["row"] = json!(row.label);
-    }
+
     CommandRef::with_params(row.id, params)
 }
 
+/// Build only the Save row when the toolbar targets another package.
+pub(super) fn package_save(document: u64) -> Option<CommandRef> {
+    let row = menus::EXPLORER_PACKAGE.iter().find(|row| row.id == "file.save")?;
+    Some(command(&ExplorerTarget::Package { document }, row, None))
+}
+
 /// The command row of one table row, or a separator.
-fn node(target: &ExplorerTarget, row: &Row, path: Option<&str>) -> Node {
+fn node(map: Option<&craft_keymap::Keymap>, target: &ExplorerTarget, row: &Row, path: Option<&str>, bundled: bool) -> Node {
     if row.label == "-" {
         return Node::Separator;
     }
+
     let mut item = Item::new(command(target, row, path), tr(row.label)).english(row.label);
-    if row.id == menus::EXPLORER_UNAVAILABLE {
-        item = item.enabled(false).tooltip(tr("Not available yet"));
+
+    if bundled && super::requires_writable_package(row.id) {
+        item = item.disabled_reason(tr(super::read_only_package::READ_ONLY_HINT));
     }
-    if let Some(chord) = row.shortcut.and_then(menus::parse_shortcut) {
+
+    let shortcut = match row.id {
+        "graph.open" => Some("ui.explorer.openRow"),
+        "graph.rename" | "folder.rename" => Some("ui.explorer.renameRow"),
+        "graph.delete" | "folder.remove" => Some("ui.explorer.removeRow"),
+        "file.reload" => Some("ui.explorer.reload"),
+        "package.close" => Some("ui.explorer.close"),
+        _ => None,
+    };
+    let chord = match (map, shortcut) {
+        (Some(map), Some(id)) => map.bindings(&CommandRef::new(id)).iter().find_map(|binding| binding.trigger.chord()),
+        _ => row.shortcut.and_then(menus::parse_shortcut),
+    };
+    if let Some(chord) = chord {
         item = item.shortcut(chord);
     }
+
     Node::Item(item)
 }
 
 /// The menu of `target` as command rows; consecutive rows that share a submenu become that submenu, whose rows show no
 /// shortcut.
-fn nodes(target: &ExplorerTarget, path: Option<&str>) -> Vec<Node> {
+fn nodes(map: Option<&craft_keymap::Keymap>, target: &ExplorerTarget, path: Option<&str>, bundled: bool) -> Vec<Node> {
     let rows = listed(target);
     let mut nodes = Vec::new();
     let mut at = 0;
     while at < rows.len() {
         let row = rows[at];
         let Some(label) = row.sub else {
-            nodes.push(node(target, &row, path));
+            nodes.push(node(map, target, &row, path, bundled));
             at += 1;
             continue;
         };
+
         let end = rows[at..].iter().position(|entry| entry.sub != Some(label)).map_or(rows.len(), |len| at + len);
-        let children = rows[at..end].iter().map(|entry| node(target, &Row { shortcut: None, ..*entry }, path)).collect();
-        nodes.push(Node::submenu(tr(label), children).english(label));
+        let children = rows[at..end].iter().map(|entry| node(map, target, &Row { shortcut: None, ..*entry }, path, bundled)).collect();
+
+        // Bundled-package users can open Import and Link to read why their actions are disabled
+        nodes.push(Node::submenu(tr(label), children).english(label).open_with_disabled_children(bundled && matches!(label, "Import" | "Link")));
         at = end;
     }
     nodes
@@ -122,8 +144,10 @@ fn kind(target: &ExplorerTarget) -> &'static str {
 
 /// Shows the context menu of a package, folder, graph or resource, hung from the `List`'s response. Its rows fire their
 /// commands with the target; `menus::dispatch` runs them. A node has no menu.
-pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, target: &ExplorerTarget, path: Option<&str>) {
-    let rows = nodes(target, path);
+/// `bundled` is set when the package is one of MaterialCraft's own library packages.
+pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, target: &ExplorerTarget, path: Option<&str>, bundled: bool) {
+    let map = craft_ui::runtime::commands::keymap(ui.ctx());
+    let rows = nodes(map.as_deref(), target, path, bundled);
     if !rows.is_empty() {
         let _ = Menu::context(tr(kind(target)), opener).show(ui, |ui, _| craft_menu::context::rows(ui, &rows));
     }
@@ -146,5 +170,5 @@ pub(super) fn graph_path(params: &Value) -> Option<&str> {
 
 /// True when the target's row menu lists the command and the platform does not hide it, built from the same rows as `show`.
 pub(super) fn offers(target: &ExplorerTarget, command: &str) -> bool {
-    command != menus::EXPLORER_UNAVAILABLE && listed(target).iter().any(|row| row.label != "-" && row.id == command)
+    listed(target).iter().any(|row| row.label != "-" && row.id == command)
 }

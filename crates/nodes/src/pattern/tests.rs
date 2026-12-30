@@ -3,10 +3,13 @@ use materialcraft_core::{FunctionGraph, PatternGraph, PatternNodeKind, Value};
 use std::collections::BTreeMap;
 
 mod paired_batches;
+mod probe;
 mod repeated_quadrants;
 mod sparse_quadrants;
 mod terminal_quadrants;
+mod unavailable;
 mod underfilled_quadrants;
+mod unreadable;
 
 fn coverage(shape: i32, x: f32, y: f32, variation: f32) -> f32 {
     let sample = super::shape::prepare(shape, variation);
@@ -1320,6 +1323,23 @@ fn stamp_gradients_keep_the_phase_of_extended_turns() {
 }
 
 #[test]
+fn repeated_diagonal_strokes_fit_the_pixel_budget() {
+    let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
+
+    // The wrapped bounding boxes overlap thousands of times. Only a narrow stripe draws
+    graph.nodes[0].parameters = BTreeMap::from([
+        ("patterntype".into(), Value::Int(2)),
+        ("patternsize".into(), Value::Float2([100.0, 0.02])),
+        ("patternrotation".into(), Value::Float(0.125)),
+    ]);
+
+    let image = cook_at_size(graph, &BTreeMap::new(), 0, 256).unwrap().remove(0);
+
+    assert!(image.get_gray(127, 127, false) > 0.0);
+    assert_eq!(image.get_gray(127, 32, false), 0.0);
+}
+
+#[test]
 fn rotated_stamps_use_the_pixel_center_when_snapping_the_near_vertex() {
     for (dimensions, center, size, turns, shape, pixel, expected) in [
         ([64, 32], [0.5009855, 0.012967646], [0.024458896, 0.015625], 136.94586, 10, [31, 0], 0x3dff_4c1c),
@@ -2328,6 +2348,61 @@ fn streamed_analytic_draws_keep_the_accumulated_pixels_and_bounded_work() {
 
     graph.nodes[7].parameters.insert("numberadded".into(), Value::Int(20));
     assert!(render_with_visit_limit(&graph, 64).unwrap_err().contains("execution budget"));
+}
+
+#[test]
+fn mixed_shapes_stream_in_raster_order_and_charge_deferred_draws() {
+    // Raster order draws all the squares before the pyramids despite their encounter order
+    let mut graph = nested_square_draws(24);
+    let pyramid = graph.add(PatternNodeKind::Quadrant).unwrap();
+    graph.nodes[8].children[0] = Some(pyramid);
+    graph.nodes[10].parameters = graph.nodes[9].parameters.clone();
+    graph.nodes[10].parameters.insert("patterntype".into(), Value::Int(8));
+    graph.nodes[10].parameters.insert("opacity".into(), Value::Float(0.75));
+
+    let retained = render_with_visit_limit(&graph, 1024).unwrap().remove(0);
+    let streamed = render_with_visit_limit(&graph, 64).unwrap().remove(0);
+
+    assert_eq!(streamed.data(), retained.data());
+    assert!(streamed.data().iter().any(|value| *value > 1.0));
+
+    // Reversed ranks make the repeated draws wait for the last square
+    graph.nodes[9].parameters.insert("patterntype".into(), Value::Int(8));
+    graph.nodes[10].parameters.insert("patterntype".into(), Value::Int(2));
+
+    assert!(render_with_visit_limit(&graph, 64).unwrap_err().contains("execution budget"));
+}
+
+#[test]
+fn deferred_cache_hits_leave_fresh_streamed_draws_credited() {
+    let mut graph = nested_square_draws(1);
+
+    // Spend the cached streaming allowance on repeated squares first
+    let primer = graph.add(PatternNodeKind::Iterate).unwrap();
+    let square = graph.add(PatternNodeKind::Quadrant).unwrap();
+    graph.nodes[7].children[0] = Some(primer);
+    graph.nodes[10].children[1] = Some(square);
+    graph.nodes[10].parameters.insert("numberadded".into(), Value::Int(64));
+
+    // Each remaining iteration pairs a cached pyramid with a fresh square
+    let pyramid = graph.add(PatternNodeKind::Quadrant).unwrap();
+    graph.nodes[7].parameters.insert("numberadded".into(), Value::Int(21));
+    graph.nodes[8].children[0] = Some(pyramid);
+    let mut tint = FunctionGraph::default();
+    let span = tint.add_constant(Value::Float(0.5));
+    tint.output = Some(tint.add("rand", &[span], None));
+    for index in [11, 12] {
+        graph.nodes[index].parameters = graph.nodes[9].parameters.clone();
+        let params = &mut graph.nodes[index].parameters;
+        params.insert("randominherited".into(), Value::Bool(false));
+        params.insert("opacity".into(), Value::Function(Box::new(tint.clone())));
+    }
+    graph.nodes[12].parameters.insert("patterntype".into(), Value::Int(8));
+
+    let retained = render_with_visit_limit(&graph, 1024).unwrap().remove(0);
+    let streamed = render_with_visit_limit(&graph, 64).unwrap().remove(0);
+
+    assert_eq!(streamed.data(), retained.data());
 }
 
 #[test]
@@ -3946,4 +4021,146 @@ fn a_pixel_on_the_seam_of_two_patterns_is_drawn_once() {
 
     assert_eq!(image.get(0, 0, false)[0], 1.0);
     assert_eq!(image.get(1, 1, false)[0], 1.0);
+}
+
+#[test]
+fn explicit_gpu_mode_reports_a_declined_traversal_without_replaying_on_cpu() {
+    use unavailable::Unavailable;
+
+    let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    let child = graph.add(PatternNodeKind::Quadrant).unwrap();
+    graph.nodes[0].children[0] = Some(child);
+    graph.nodes[1].parameters.insert("patterntype".into(), Value::Int(2));
+    let params = resolve_params(find("fx_map").unwrap(), &BTreeMap::from([("pattern".into(), Value::PatternGraph(Box::new(graph)))]));
+    let vars = BTreeMap::new();
+    let context = CookContext {
+        w: 8,
+        h: 8,
+        seed: 1,
+        format: materialcraft_core::OutputFormat::U16,
+        tile: false,
+        inputs: &[],
+        input_formats: &[],
+        params: &params,
+        vars: &vars,
+        resource: &|_| None,
+    };
+
+    assert!(super::cook(&context).is_ok());
+    let result = super::cook_with_material_inputs(&context, &[], false, context.format, &[], Some(&Unavailable), None);
+
+    assert!(matches!(result, Err(error) if error.contains("GPU traversal")));
+}
+
+#[test]
+fn unused_device_inputs_do_not_block_cpu_rendering() {
+    use crate::atomic::MaterialImage;
+    use craft_texture::{Image, Kind};
+    use materialcraft_core::OutputFormat;
+    use unreadable::Unreadable;
+
+    let format = OutputFormat::F32;
+    let unused = MaterialImage::new([8, 8], Kind::Gray, format, std::sync::Arc::new(Unreadable), || None);
+    let mut pattern = PatternGraph::with_root(PatternNodeKind::Quadrant);
+    pattern.nodes[0].parameters.insert("patterntype".into(), Value::Int(2));
+    let params = resolve_params(
+        find("fx_map").unwrap(),
+        &BTreeMap::from([("pattern".into(), Value::PatternGraph(Box::new(pattern))), ("color_mode".into(), Value::Bool(false))]),
+    );
+    let vars = BTreeMap::new();
+    let context = CookContext {
+        w: 8,
+        h: 8,
+        seed: 1,
+        format,
+        tile: false,
+        inputs: &[Some(Image::gray(8, 8, |_, _| 0.25)), None],
+        input_formats: &[format; 2],
+        params: &params,
+        vars: &vars,
+        resource: &|_| None,
+    };
+    let expected = super::cook(&context).unwrap().remove(0);
+
+    let (analytic, _, _) = super::cook_with_material_inputs(&context, &[], false, format, &[None, Some(&unused)], None, None).unwrap();
+    let (background, _, _) = super::cook_with_executor(&context, &[], false, format, Some(&unused), None, None).unwrap();
+
+    assert!(unused.host_pending());
+    assert_eq!(analytic.into_host().unwrap().data(), expected.data());
+    assert_eq!(background.into_host().unwrap().data(), expected.data());
+
+    let context = CookContext { inputs: &[], ..context };
+    let wrong_kind = MaterialImage::new([8, 8], Kind::Color, format, std::sync::Arc::new(Unreadable), || None);
+    let host = CookContext { inputs: &[Some(Image::filled(8, 8, Kind::Color, [1.0; 4]))], ..context };
+    let expected = super::cook(&host).unwrap().remove(0);
+    let (result, _, _) = super::cook_with_material_inputs(&context, &[], false, format, &[Some(&wrong_kind)], None, None).unwrap();
+
+    assert!(wrong_kind.host_pending());
+    assert_eq!(result.into_host().unwrap().data(), expected.data());
+    assert!(super::cook_with_material_inputs(&context, &[], false, format, &[Some(&unused)], None, None).is_err());
+}
+
+#[test]
+fn bound_draw_analysis_only_probes_texels_and_keeps_unknown_dependencies() {
+    use crate::atomic::MaterialImage;
+    use craft_texture::Kind;
+    use materialcraft_core::{OutputFormat, ValueType};
+    use probe::Probe;
+    use std::sync::{Arc, atomic::Ordering};
+
+    let mut shape = FunctionGraph::default();
+    let uv = shape.add_constant(Value::Float2([0.5; 2]));
+    let sample = shape.add("samplelum", &[uv], Some(Value::Int2([0, 1])));
+    shape.output = Some(shape.add("toint1", &[sample], None));
+
+    // Exercise the same device read limit across leaves and within a single expression.
+    let mut long_shape = FunctionGraph::default();
+    let mut total = long_shape.add_constant(Value::Float(0.0));
+    for x in 0..32 {
+        let uv = long_shape.add_constant(Value::Float2([x as f32 / 32.0, 0.5]));
+        let sample = long_shape.add("samplelum", &[uv], Some(Value::Int2([0, 1])));
+        total = long_shape.add("add", &[total, sample], None);
+    }
+    long_shape.output = Some(long_shape.add("toint1", &[total], None));
+
+    let vars = BTreeMap::from([("amount".into(), Value::Float(1.0))]);
+    let format = OutputFormat::F32;
+
+    let cases = [
+        (1, &shape, Some(0.0), false, 1),
+        (1, &shape, Some(2.0), true, 1),
+        (1, &shape, None, true, 1),
+        (64, &shape, Some(0.0), true, 64),
+        (1, &long_shape, Some(0.0), true, 32),
+    ];
+    for (leaves, shape, value, expected, samples) in cases {
+        // The probe considers both switch branches. Only the false chain executes.
+        let mut pattern = PatternGraph::with_root(PatternNodeKind::Switch);
+        let mut index = 0;
+        for remaining in (0..leaves).rev() {
+            pattern.nodes[index].parameters.insert("switch".into(), Value::Bool(false));
+            pattern.nodes[index].children[1] = Some(pattern.add(PatternNodeKind::Quadrant).unwrap());
+            let leaf = pattern.nodes.last_mut().unwrap();
+            leaf.parameters.insert("patterntype".into(), Value::Function(Box::new(shape.clone())));
+            leaf.parameters.insert("opacity".into(), Value::Function(Box::new(FunctionGraph::input("amount", ValueType::Float))));
+            if remaining > 0 {
+                pattern.nodes[index].children[0] = Some(pattern.add(PatternNodeKind::Switch).unwrap());
+                index = pattern.nodes.len() - 1;
+            }
+        }
+        let params = resolve_params(find("fx_map").unwrap(), &BTreeMap::from([("pattern".into(), Value::PatternGraph(Box::new(pattern)))]));
+        let context =
+            CookContext { w: 8, h: 8, seed: 1, format, tile: false, inputs: &[], input_formats: &[], params: &params, vars: &vars, resource: &|_| None };
+        let probe = Arc::new(Probe(value, Default::default()));
+        let image = MaterialImage::new([8, 8], Kind::Gray, format, probe.clone(), || None);
+        let (_, bound, _) = super::cook_with_material_inputs(&context, &[], false, format, &[None, Some(&image)], None, None).unwrap();
+
+        assert_eq!(bound, expected, "{leaves} leaves, {value:?}");
+        let reads = probe.1.load(Ordering::Relaxed);
+        assert!(reads > 0);
+        if samples > 1 {
+            assert!(reads < samples, "the dependency probe waited for all {reads} samples");
+        }
+        assert!(image.host_pending());
+    }
 }

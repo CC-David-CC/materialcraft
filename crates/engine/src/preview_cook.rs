@@ -38,33 +38,18 @@ impl PreviewCook {
         previous: &BTreeMap<usize, Arc<PreviewSampling>>,
         slice_ms: Option<f64>,
     ) -> Self {
-        let empty = PreviewSampling::default();
-        let cook = async |index| {
-            let mut options = options.clone();
-            if index != graph {
-                options.observer = None;
-                options.gpu_progress = None;
-            }
-            options.previous_sampling = Some(previous.get(&index).map_or(&empty, Arc::as_ref));
-            let mut cooked = materialcraft_eval::cook_with_slices(package, index, &options, cache, slice_ms).await;
-            if cooked.nodes.values().any(|node| node.error.is_some()) {
-                cooked.preview_sampling = previous.get(&index).cloned();
-            }
-            cooked
-        };
-        let mut result = Self { graph, cooked: cook(graph).await, materials: BTreeMap::new() };
-        for &index in materials {
-            if result.cancelled() {
-                break;
-            }
-            if index != graph && package.graphs.get(index).is_some() {
-                result.materials.insert(index, cook(index).await);
-            }
-        }
-        result
+        crate::PreviewTargets { graph, materials, previews: &[], image: None }.cook_with_slices(package, options, cache, previous, slice_ms).await
     }
 
     pub fn cancelled(&self) -> bool {
         self.cooked.cancelled || self.materials.values().any(|cooked| cooked.cancelled)
+    }
+
+    pub fn material_warnings(&self) -> impl Iterator<Item = String> + '_ {
+        std::iter::once((&self.graph, &self.cooked)).chain(&self.materials).flat_map(|(graph, cooked)| {
+            cooked.material_planes.iter().filter_map(move |((node, mask), result)| {
+                result.as_ref().err().map(|error| format!("3D preview, graph {graph}, output {} ({mask}): {error}", node.0))
+            })
+        })
     }
 }

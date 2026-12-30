@@ -1,15 +1,15 @@
 use super::pattern_stamp::PatternStamp;
-use crate::function::Program;
+use crate::function::ProgramCode;
 use materialcraft_core::{PatternNode, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A terminal draw can reuse its properties across positions when its programs
 /// only depend on the traversal seed, depth and inputs fixed for this cook.
-pub(super) fn reusable(program: &Program, assigned: &BTreeSet<&str>) -> bool {
+pub(super) fn reusable(program: &ProgramCode, assigned: &BTreeSet<&str>) -> bool {
     (0..program.instructions.len()).all(|index| reusable_at(program, index, assigned))
 }
 
-fn reusable_at(program: &Program, index: usize, assigned: &BTreeSet<&str>) -> bool {
+fn reusable_at(program: &ProgramCode, index: usize, assigned: &BTreeSet<&str>) -> bool {
     let Some(op) = program.instructions.get(index) else { return false };
     let id = op.definition.id;
     if matches!(id, "set" | "while" | "samplecol" | "samplelum") {
@@ -24,7 +24,7 @@ fn reusable_at(program: &Program, index: usize, assigned: &BTreeSet<&str>) -> bo
     op.call.as_ref().is_none_or(|call| reusable(&call.program, assigned))
 }
 
-pub(super) fn reusable_inputs(program: &Program, outputs: &[usize], assigned: &BTreeSet<&str>) -> bool {
+pub(super) fn reusable_inputs(program: &ProgramCode, outputs: &[usize], assigned: &BTreeSet<&str>) -> bool {
     let mut pending = outputs.to_vec();
     let mut seen = vec![false; program.instructions.len()];
     while let Some(index) = pending.pop() {
@@ -41,7 +41,7 @@ pub(super) fn reusable_inputs(program: &Program, outputs: &[usize], assigned: &B
     true
 }
 
-pub(super) fn independent_of_depth(program: &Program) -> bool {
+pub(super) fn independent_of_depth(program: &ProgramCode) -> bool {
     program.instructions.iter().all(|op| {
         !matches!(&op.value, Some(Value::Text(name)) if matches!(name.as_str(), "$depth" | "$depthpow2"))
             && op.call.as_ref().is_none_or(|call| independent_of_depth(&call.program))

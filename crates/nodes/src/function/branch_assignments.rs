@@ -1,8 +1,8 @@
-use super::Program;
+use super::ProgramCode;
 
 /// A pixel branch evaluates a shared assignment in the enclosing scope. An assignment
 /// private to one arm stays there, including when two alternatives inside that arm use it.
-pub(super) fn identify(program: &mut Program) {
+pub(super) fn identify(program: &mut ProgramCode) {
     let instructions = &program.instructions;
     if !instructions.iter().any(|op| op.definition.id == "ifelse")
         || !instructions.iter().any(|op| op.definition.id == "set" || op.call.as_ref().is_some_and(|call| call.exports))

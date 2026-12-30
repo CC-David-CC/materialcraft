@@ -35,8 +35,7 @@ impl Axis {
 
     fn neighbors(&self, step: f64) -> Vec<[Option<usize>; 3]> {
         let extent = self.positions.len() as i32;
-        // Sample at texel centers. A half-texel jump can address different offsets in each direction.
-        let offsets = [(0.5 - step).floor() as i32, 0, (0.5 + step).floor() as i32];
+        let offsets = offsets(step);
         (0..extent)
             .map(|i| {
                 offsets.map(|offset| {
@@ -65,18 +64,11 @@ impl Geometry {
         }
     }
 
-    fn propagate(&self, mut sites: Vec<Site>, first_jump: u32) -> Vec<Site> {
+    fn propagate(&self, mut sites: Vec<Site>, radius: f32) -> Vec<Site> {
         let width = self.columns.positions.len();
         let height = self.rows.positions.len();
-        let longest = width.max(height) as f64;
         let mut next = vec![EMPTY; sites.len()];
-        let jumps = (0..=first_jump.ilog2()).rev().map(|power| {
-            let fraction = f64::from(1u32 << power) / longest;
-            [fraction * width as f64, fraction * height as f64]
-        });
-        // A final unit step fills missed sites on open fields. It changes measured winners on tiled fields.
-        let refine = (!self.columns.tiled && !self.rows.tiled).then_some([1.0; 2]);
-        for [step_x, step_y] in jumps.chain(refine) {
+        for [step_x, step_y] in steps([width as u32, height as u32], radius, [self.columns.tiled, self.rows.tiled]) {
             let xs = self.columns.neighbors(step_x);
             let ys = self.rows.neighbors(step_y);
             next.par_chunks_mut(width).enumerate().for_each(|(y, output)| {
@@ -136,8 +128,7 @@ pub(super) fn render(mask: &Image, source: Option<&Image>, radius: f32, tile: [b
         return Ok(source.cloned().unwrap_or_else(|| Image::filled(width, height, Kind::Gray, [1.0; 4])));
     }
     // In stretched space the same UV displacement spans different texel counts on the two axes.
-    let short_side = width.min(height) as f32;
-    let units = if stretched { [short_side / width as f32, short_side / height as f32] } else { [1.0; 2] };
+    let units = units([width, height], stretched);
     let reach = radius / units[0].min(units[1]);
     // With a subpixel reach on both axes no site can reach a neighboring texel. This also keeps a
     // tiny positive radius from overflowing its reciprocal at a site of distance zero.
@@ -155,10 +146,7 @@ pub(super) fn render(mask: &Image, source: Option<&Image>, radius: f32, tile: [b
     let w = width as usize;
     let initial = mask.data().iter().enumerate().map(|(i, &v)| if v >= 0.5 { [(i % w) as u16, (i / w) as u16] } else { EMPTY }).collect();
     let geometry = Geometry { columns: Axis::new(width, tile[0], units[0]), rows: Axis::new(height, tile[1], units[1]), metric };
-    let long_side = width.max(height);
-    let search_span = radius * (long_side as f32 / short_side);
-    let first_jump = (search_span.ceil() as u32).clamp(1, long_side).next_power_of_two();
-    let sites = geometry.propagate(initial, first_jump);
+    let sites = geometry.propagate(initial, radius);
     let inverse_radius = radius.recip();
     let site_distance = |x: u32, y: u32| {
         let site = sites[y as usize * w + x as usize];
@@ -185,4 +173,27 @@ pub(super) fn render(mask: &Image, source: Option<&Image>, radius: f32, tile: [b
         let weight = if tiled { 1.0 - (1.0 - mask_weight(distance)) } else { (1.0 - distance * inverse_radius).clamp(0.0, 1.0) };
         attenuate(pixel, source.is_gray(), weight)
     }))
+}
+
+pub(super) fn units([width, height]: [u32; 2], stretched: bool) -> [f32; 2] {
+    let short_side = width.min(height) as f32;
+    if stretched { [short_side / width as f32, short_side / height as f32] } else { [1.0; 2] }
+}
+
+pub(super) fn steps([width, height]: [u32; 2], radius: f32, tile: [bool; 2]) -> impl Iterator<Item = [f64; 2]> {
+    let long_side = width.max(height);
+    let search_span = radius * (long_side as f32 / width.min(height) as f32);
+    let first_jump = (search_span.ceil() as u32).clamp(1, long_side).next_power_of_two();
+    let jumps = (0..=first_jump.ilog2()).rev().map(move |power| {
+        let fraction = f64::from(1u32 << power) / f64::from(long_side);
+        [fraction * f64::from(width), fraction * f64::from(height)]
+    });
+
+    // A final unit step fills missed sites on open fields. It changes measured winners on tiled fields
+    jumps.chain((tile == [false; 2]).then_some([1.0; 2]))
+}
+
+pub(super) fn offsets(step: f64) -> [i32; 3] {
+    // Sample at texel centers. A half-texel jump can address different offsets in each direction
+    [(0.5 - step).floor() as i32, 0, (0.5 + step).floor() as i32]
 }

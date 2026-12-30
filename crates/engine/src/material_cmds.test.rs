@@ -55,6 +55,37 @@ fn fixture() -> Session {
 }
 
 #[test]
+fn published_visibility_tracks_presets_and_overrides() {
+    let mut source = fixture();
+    execute(&mut source, "graph.exposed.add", &json!({"id":"details","default":Value::Bool(false)})).unwrap();
+    execute(&mut source, "graph.exposed.edit", &json!({"id":"tint","visibleIf":"input.details"})).unwrap();
+    let graph = source.graph_mut().unwrap();
+    graph.presets[0].values.insert("details".into(), Value::Bool(true));
+    for name in ["curvature", "mesh"] {
+        let id = source.graph().unwrap().nodes.iter().find(|node| materialcraft_eval::identifier(node) == name).unwrap().id;
+        execute(&mut source, "graph.node.port_settings", &json!({"id":id,"visibleIf":"input.details"})).unwrap();
+    }
+
+    let bytes = material_bytes(&source, source.graph).unwrap();
+    let mut opened = crate::new_session();
+    file_cmds::open_bytes(&mut opened, &bytes, Some("Oak.mcmat".into())).unwrap();
+    let check = |info: &J, shown: bool| {
+        for (collection, key, name) in [("parameters", "id", "tint"), ("inputs", "identifier", "curvature"), ("outputs", "identifier", "mesh")] {
+            let row = info[collection].as_array().unwrap().iter().find(|row| row[key] == name).unwrap();
+            assert_eq!(row["visible"], shown, "{name}");
+        }
+    };
+    check(&material_bake::info(&opened, &J::Null).unwrap(), false);
+    for (values, shown) in [(json!({}), true), (json!({"details":false}), false)] {
+        let request = json!({"profile":"maps","preset":"Dark","values": values});
+        let (files, report) = material_bake::export(&opened, &request, |path| panic!("unexpected image read: {path}")).unwrap();
+        check(&report["material"], shown);
+        assert!(files.iter().any(|file| file.file == "mesh.png"), "hiding the preview must leave the exported map intact");
+    }
+    check(&material_bake::info(&opened, &J::Null).unwrap(), false);
+}
+
+#[test]
 fn published_entry_cooks_independently_with_values_sizes_and_image_inputs() {
     let source = fixture();
     let bytes = material_bytes(&source, source.graph).unwrap();
@@ -459,6 +490,10 @@ fn material_resize_uses_overridden_size_expression_without_editing_the_document(
     let mut session = fixture();
     let graph = session.graph_mut().unwrap();
     graph.exposed.push(ExposedParameter {
+        user_data: String::new(),
+        widget: None,
+        visible_if: String::new(),
+        option_values: Vec::new(),
         id: "axes".into(),
         label: "Axes".into(),
         default: Value::Int2([4, 5]),
@@ -480,6 +515,7 @@ fn material_resize_uses_overridden_size_expression_without_editing_the_document(
     let cooked = options.cook(&session, session.graph, None, None).unwrap();
     let output = session.graph().unwrap().nodes.iter().find(|node| node.def == "output").unwrap();
     let image = cooked.image(output.id, 0).unwrap();
+
     assert_eq!((image.width(), image.height()), (64, 16), "resize must preserve the overridden aspect ratio");
     assert_eq!(session.pkg, before);
 }

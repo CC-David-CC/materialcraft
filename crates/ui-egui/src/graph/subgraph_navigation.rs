@@ -16,9 +16,15 @@ pub(crate) fn parent(app: &mut MaterialCraftApp) {
         app.function_editor = None;
     } else if crate::pattern::active(app) {
         app.pattern_editor = None;
-    } else if let Some(parent) = app.graph_parents.pop()
-        && open_document_graph(app, parent.document, parent.graph)
-    {
+    } else if let Some(parent) = app.graph_parents.pop() {
+        // An internal return crosses the same graph.open boundary as opening a different root
+        let header_path = std::mem::take(&mut app.graph.header_path);
+        let opened = open_document_graph(app, parent.document, parent.graph);
+        app.graph.header_path = header_path;
+        if !opened {
+            return;
+        }
+
         app.session.selection = parent
             .selection
             .into_iter()
@@ -38,6 +44,7 @@ pub(crate) fn parent(app: &mut MaterialCraftApp) {
         app.graph.framed_graph = Some(parent.graph);
         app.ui.frame_all = false;
     }
+
     app.ui.dock.focus(Panel::Graph);
 }
 
@@ -49,24 +56,50 @@ pub(crate) fn open_function(app: &mut MaterialCraftApp, node: materialcraft_engi
     app.ui.dock.focus(Panel::Graph);
 }
 
-pub(crate) fn open_instance(app: &mut MaterialCraftApp, graph: usize) {
-    let parent = GraphParent::capture(app);
+/// An inspector may be showing another graph or package. Bind the canvas to that host before any edits.
+pub(crate) fn open_graph_base(app: &mut MaterialCraftApp, host: materialcraft_engine::GraphTarget, parameter: materialcraft_engine::core::BaseParameter) {
+    let target = materialcraft_engine::FunctionGraphTarget::GraphBase { parameter };
+    if let Err(error) = host.get(&app.session).and_then(|graph| target.in_graph(graph)) {
+        app.toast(error.to_string(), true);
+        return;
+    }
+
+    crate::edit_commit::flush_pending_text(app);
+    if host != materialcraft_engine::GraphTarget::active(&app.session) && app.run("graph.open", json!({"document":host.document,"graph":host.graph})).is_none()
+    {
+        return;
+    }
+    if host != materialcraft_engine::GraphTarget::active(&app.session) || target.current(&app.session).is_err() {
+        app.toast(crate::i18n::tr("The owning graph is no longer available").to_owned(), true);
+        return;
+    }
+
+    crate::view3d::uninspect(app);
+    app.begin_inspection();
+    app.pattern_editor = None;
+    app.function_editor = Some(FunctionEditor::graph_base(host.graph, parameter));
+    super::view_tabs::reveal(app);
+}
+
+pub(crate) fn open_instance(app: &mut MaterialCraftApp, node: materialcraft_engine::core::NodeId, graph: usize) {
+    let parent = GraphParent::capture(app, node);
     if open_graph(app, graph) {
         app.graph_parents.push(parent);
         app.ui.dock.focus(Panel::Graph);
     }
 }
 
-pub(crate) fn open_external_instance(app: &mut MaterialCraftApp, result: &serde_json::Value, graph: usize) {
-    let parent = GraphParent::capture(app);
+pub(crate) fn open_external_instance(app: &mut MaterialCraftApp, node: materialcraft_engine::core::NodeId, result: &serde_json::Value, graph: usize) {
+    let parent = GraphParent::capture(app, node);
     let parents = std::mem::take(&mut app.graph_parents);
     let opened = if let Some(document) = result.get("document").and_then(serde_json::Value::as_u64) {
         open_document_graph(app, document, graph)
     } else if let Some(path) = result.get("path").and_then(serde_json::Value::as_str) {
-        app.run("file.open", json!({"path": path})).is_some() && open_graph(app, graph)
+        super::view_tabs::navigate(app, "file.open", json!({"path": path})).is_some() && open_graph(app, graph)
     } else {
         false
     };
+
     app.graph_parents = parents;
     if opened {
         app.graph_parents.push(parent);
@@ -78,7 +111,8 @@ pub(crate) fn open_external_instance(app: &mut MaterialCraftApp, result: &serde_
 
 fn open_document_graph(app: &mut MaterialCraftApp, document: u64, graph: usize) -> bool {
     let parents = std::mem::take(&mut app.graph_parents);
-    let opened = (document == app.session.document_id || app.run("package.activate", json!({"document": document})).is_some()) && open_graph(app, graph);
+    let opened = (document == app.session.document_id || super::view_tabs::navigate(app, "package.activate", json!({"document": document})).is_some())
+        && open_graph(app, graph);
     app.graph_parents = parents;
     opened
 }
@@ -86,70 +120,10 @@ fn open_document_graph(app: &mut MaterialCraftApp, document: u64, graph: usize) 
 fn open_graph(app: &mut MaterialCraftApp, index: usize) -> bool {
     let parents = std::mem::take(&mut app.graph_parents);
     let material = app.session.material_preview.clone();
-    let opened = app.run("graph.open", json!({"graph": index})).is_some();
+    let opened = super::view_tabs::navigate(app, "graph.open", json!({"graph": index})).is_some();
     app.graph_parents = parents;
     app.session.material_preview = material;
     opened
-}
-
-/// The breadcrumb's entries; each value is the number of `parent()` steps back to that level, and the open level
-/// never reports.
-pub(crate) fn crumbs(app: &MaterialCraftApp) -> Vec<craft_ui::contract::Entry<usize>> {
-    let mut path: Vec<(String, usize)> = Vec::new();
-    let levels =
-        usize::from(app.function_editor.as_ref().is_some_and(|editor| editor.target != FunctionTarget::Graph)) + usize::from(crate::pattern::active(app));
-    let parents = app.graph_parents.len();
-    for (index, parent) in app.graph_parents.iter().enumerate() {
-        if let Some(label) = app
-            .session
-            .open_packages()
-            .into_iter()
-            .find(|entry| entry.0 == parent.document)
-            .and_then(|entry| entry.1.graphs.get(parent.graph))
-            .map(|graph| graph.name.clone())
-        {
-            path.push((label, levels + (parents - index)));
-        }
-    }
-    if let Ok(graph) = app.session.graph() {
-        path.push((graph.name.clone(), levels));
-        let owner = app.function_editor.as_ref().and_then(|editor| editor.node).or_else(|| app.pattern_editor.as_ref().map(|editor| editor.node));
-        if let Some(node) = owner.and_then(|id| graph.node(id).ok()) {
-            let pattern_is_below_function =
-                crate::pattern::active(app) && app.function_editor.as_ref().is_some_and(|editor| editor.target != FunctionTarget::Graph);
-            let owner_level = levels - usize::from(pattern_is_below_function);
-            path.push((super::node_label(node), owner_level));
-        }
-    }
-    if let Some(editor) = &app.function_editor {
-        match &editor.target {
-            FunctionTarget::Pattern { node, parameter } => {
-                let label = app
-                    .pattern_editor
-                    .as_ref()
-                    .and_then(|editor| editor.current(app))
-                    .and_then(|graph| graph.nodes.iter().find(|item| item.id == *node))
-                    .map(|node| node.kind.label());
-                let pattern_level = usize::from(app.pattern_editor.is_some());
-                if let Some(label) = label {
-                    path.push((label.into(), pattern_level));
-                }
-                path.push((parameter.clone(), 0));
-            }
-            FunctionTarget::Dynamic(parameter) => {
-                let descriptor = editor
-                    .node
-                    .and_then(|id| app.session.graph().ok()?.node(id).ok())
-                    .and_then(|node| materialcraft_engine::nodes::ParameterDescriptor::for_node(&app.session.pkg, node, parameter));
-                path.push((descriptor.map_or_else(|| parameter.clone(), |descriptor| descriptor.label), 0));
-            }
-            FunctionTarget::Base(parameter) => path.push((parameter.label().into(), 0)),
-            FunctionTarget::Parameter(parameter) if parameter != "function" => path.push((parameter.clone(), 0)),
-            _ => {}
-        }
-    }
-    let last = path.len().saturating_sub(1);
-    path.into_iter().enumerate().map(|(index, (label, steps))| craft_ui::contract::Entry::new(if index == last { 0 } else { steps }, label)).collect()
 }
 
 /// Returns `steps` levels up.

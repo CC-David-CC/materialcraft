@@ -7,6 +7,34 @@ use materialcraft_engine::{
 use serde_json::json;
 
 #[test]
+fn selecting_any_explicitly_assigns_an_empty_input_usage() {
+    use materialcraft_engine::core::ComponentUsage;
+
+    let xml = br#"<package><content><graph><identifier v="Images"/><paraminputs><paraminput>
+        <identifier v="map"/><uid v="3"/><type v="1"/></paraminput></paraminputs><compNodes><compNode><uid v="4"/>
+        <compImplementation><compInputBridge><entry v="3"/></compInputBridge></compImplementation></compNode></compNodes></graph></content></package>"#;
+    let mut session = Session::new(read_sbs(xml, "unassigned.sbs", &|_| None).unwrap().pkg);
+    let id = session.graph().unwrap().nodes[0].id;
+    let assign = json!({"id": id.0, "param": "usage", "value": ComponentUsage::ANY_INDEX});
+    execute(&mut session, "graph.node.param", &assign).unwrap();
+    let saved = read_sbs(&write_sbs(&session.pkg).unwrap(), "assigned.sbs", &|_| None).unwrap().pkg;
+
+    assert_eq!(saved.graphs[0].nodes[0].port_metadata.as_ref().unwrap().usages[0].name, ComponentUsage::ANY.id);
+}
+
+#[test]
+fn fresh_input_values_keep_their_default_without_changing_legacy_zeroes() {
+    let mut session = materialcraft_engine::new_session();
+    session.graph_mut().unwrap().add_node("input_value", [0.0; 2]);
+    execute(&mut session, "graph.node.add", &json!({"def": "input_value"})).unwrap();
+    execute(&mut session, "graph.node.add", &json!({"def": "input_value", "params": {"default": 0.0}})).unwrap();
+    let loaded = read_sbs(&write_sbs(&session.pkg).unwrap(), "values.sbs", &|_| None).unwrap();
+    let defaults: Vec<_> = loaded.pkg.graphs[0].nodes.iter().filter(|node| node.def == "input_value").map(|node| &node.params["default"]).collect();
+
+    assert_eq!(defaults, [&Value::Float(0.0), &Value::Float(1.0), &Value::Float(0.0)]);
+}
+
+#[test]
 fn new_processors_start_with_empty_functions_and_preserve_them_in_sbs() {
     use materialcraft_engine::{FunctionGraphTarget, core::NodeId};
 
@@ -255,4 +283,130 @@ fn selected_node_graph_is_resolved_without_changing_the_document() {
     assert_eq!(execute(&mut session, "graph.node.edit", &json!({})).unwrap(), json!({"kind": "graph", "node": node, "graph": 1, "document": 0, "path": null}));
     assert_eq!(session.pkg, original);
     assert_eq!(session.history(), history);
+}
+
+#[test]
+fn renaming_a_connected_value_input_updates_its_own_scope_and_wire_together() {
+    let mut session = Session::with_library(atomic_sample().unwrap(), Default::default());
+    let id = session.graph().unwrap().nodes.iter().find(|n| n.def == "value_processor").unwrap().id;
+    session.cook();
+    let before = session.cooked.value(id, 0).unwrap().clone();
+    let edit = json!({"id":id,"name":"brightness","rename":"strength"});
+    execute(&mut session, "graph.node.value_input", &edit).unwrap();
+    session.cook();
+    assert_eq!(session.cooked.value(id, 0), Some(&before));
+    let graph = session.graph().unwrap();
+    assert!(graph.input_of(id, "strength").is_some());
+    assert!(graph.input_of(id, "brightness").is_none());
+    assert!(graph.nodes.iter().any(|n| n.def == "pixel_processor" && n.input_values.contains_key("brightness")));
+    assert!(execute(&mut session, "graph.node.value_input", &json!({"id":id,"name":"strength","type":"Integer"})).is_err());
+    execute(&mut session, "edit.undo", &json!({})).unwrap();
+    assert!(session.graph().unwrap().input_of(id, "brightness").is_some());
+}
+
+#[test]
+fn extra_instance_inputs_are_connectable_without_overwriting_the_source_interface() {
+    let mut parent = Graph::new("Caller");
+    let mut child = Graph::new("Source");
+    let input = child.add_node("input_grayscale", [0.0; 2]);
+    child.node_mut(input).unwrap().params.insert("identifier".into(), Value::Text("mask".into()));
+    let scalar = parent.add_node("input_value", [0.0; 2]);
+    let instance = parent.add_node("graph_instance", [0.0; 2]);
+    parent.node_mut(instance).unwrap().params.insert("graph".into(), Value::Text(child.name.clone()));
+    let mut package = Package::new("Inputs");
+    package.graphs.extend([parent, child]);
+    let mut session = Session::with_library(package, Default::default());
+    let add = |name: &str| json!({"id":instance,"name":name,"type":"Float"});
+    assert!(execute(&mut session, "graph.node.value_input", &add("mask")).is_err());
+    execute(&mut session, "graph.node.value_input", &add("mix")).unwrap();
+    execute(&mut session, "graph.connect", &json!({"from":scalar,"to":instance,"toPort":"mix"})).unwrap();
+    assert!(session.graph().unwrap().input_of(instance, "mix").is_some());
+    assert!(session.input_ports(instance).contains(&"mask".to_owned()));
+}
+
+#[test]
+fn native_gradient_strength_and_crop_shape_affect_pixels_after_reopening() {
+    use materialcraft_engine::core::Gradient;
+    let mut graph = Graph::new("Controls");
+    graph.size = [3, 3];
+    let source = graph.add_node("uniform", [0.0; 2]);
+    let uniform = graph.node_mut(source).unwrap();
+    uniform.params.insert("color_mode".into(), Value::Bool(false));
+    uniform.params.insert("color".into(), Value::Color([0.25; 4]));
+    let ramp = graph.add_node("gradient_map", [0.0; 2]);
+    let mut gradient = Gradient::default();
+    gradient.keys[0].midpoint = 0.75;
+    graph.node_mut(ramp).unwrap().params.insert("gradient".into(), Value::Gradient(gradient));
+    graph.node_mut(ramp).unwrap().params.insert("interpolation".into(), Value::Enum(1));
+    graph.connect(source, "output", ramp, "input").unwrap();
+    let blend = graph.add_node("blend", [0.0; 2]);
+    graph.connect(ramp, "output", blend, "foreground").unwrap();
+    let mut package = Package::new("Controls");
+    package.graphs.push(graph);
+    let mut session = Session::with_library(package, Default::default());
+    let sample = |s: &mut Session| {
+        s.cook();
+        let graph = s.graph().unwrap();
+        let id = graph.nodes.iter().find(|n| n.def == "blend").unwrap().id;
+        let image = s.cooked.image(id, 0).unwrap();
+        [image.get(0, 0, false), image.get(4, 4, false)]
+    };
+    let set = |s: &mut Session, id, key: &str, value: serde_json::Value| {
+        execute(s, "graph.node.param", &json!({"id":id,"param":key,"value":value})).unwrap();
+    };
+    let legacy = sample(&mut session);
+    set(&mut session, ramp, "smoothness", json!(1.0));
+    assert_eq!(sample(&mut session), legacy);
+    set(&mut session, ramp, "smoothness", json!(0.0));
+    let linear = sample(&mut session);
+    set(&mut session, ramp, "smoothness", json!(0.5));
+    let partial = sample(&mut session);
+    assert!(legacy[1][0] < partial[1][0] && partial[1][0] < linear[1][0]);
+    set(&mut session, ramp, "interpolation", json!(0));
+    assert_eq!(sample(&mut session), linear);
+    set(&mut session, ramp, "interpolation", json!(1));
+    set(&mut session, blend, "crop_shape", json!("ellipse"));
+    let round = sample(&mut session);
+    assert!(round[0][3] < round[1][3]);
+    assert_eq!(round[1], partial[1]);
+    let read = read_sbs(&write_sbs(&session.pkg).unwrap(), "controls.sbs", &|_| None).unwrap();
+    assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+    assert_eq!(sample(&mut Session::with_library(read.pkg, Default::default())), round);
+    set(&mut session, blend, "crop", json!([0.0, 0.25, 0.0, 0.25]));
+    set(&mut session, blend, "crop_shape", json!("disabled"));
+    assert_eq!(sample(&mut session), partial);
+    set(&mut session, blend, "crop_shape", json!("unknown"));
+    session.cook();
+    assert!(session.cooked.nodes[&blend].error.is_some());
+}
+
+#[test]
+fn an_inactive_parameter_driver_and_its_fallback_stay_with_their_document() {
+    let make_graph = || {
+        let mut graph = Graph::new("Filter");
+        let id = graph.add_node("blur", [0.0; 2]);
+        graph.node_mut(id).unwrap().params.insert("intensity".into(), Value::Float(1.25));
+        (graph, id)
+    };
+    let mut package = Package::new("Owner");
+    let (graph, id) = make_graph();
+    package.graphs.push(graph);
+    let mut session = Session::with_library(package, Default::default());
+    let owner = session.document_id;
+    execute(&mut session, "file.newPackage", &json!({"name":"Other","empty":true})).unwrap();
+    session.pkg.graphs.push(make_graph().0);
+    let active = session.document_id;
+    let mut params = json!({"document":owner,"graph":0,"id":id,"param":"intensity","mode":"constant","value":7.0});
+    execute(&mut session, "graph.node.function", &params).unwrap();
+    assert!(session.graph().unwrap().node(id).unwrap().functions.is_empty());
+    let info = execute(&mut session, "graph.node.parameterInfo", &params).unwrap();
+    assert!(!info["function"].is_null());
+    assert!(!info["error"].is_null());
+    params["remove"] = json!(true);
+    execute(&mut session, "graph.node.function", &params).unwrap();
+    let info = execute(&mut session, "graph.node.parameterInfo", &params).unwrap();
+    assert_eq!(info["value"], json!(Value::Float(1.25)));
+    execute(&mut session, "edit.undo", &json!({"document":owner})).unwrap();
+    assert!(!execute(&mut session, "graph.node.parameterInfo", &params).unwrap()["function"].is_null());
+    assert_eq!(session.document_id, active);
 }

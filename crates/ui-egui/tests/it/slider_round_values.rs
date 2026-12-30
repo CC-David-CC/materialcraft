@@ -5,7 +5,7 @@ use egui_kittest::{
     kittest::{By, Queryable},
 };
 use materialcraft_engine::core::{NodeId, Value};
-use materialcraft_ui_egui::{MaterialCraftApp, UiState};
+use materialcraft_ui_egui::MaterialCraftApp;
 use serde_json::json;
 
 /// The step the Properties slider gives an angle, in degrees (one decimal).
@@ -17,7 +17,7 @@ const FINE_STEP: f32 = 0.001;
 const AIM_OFFSET_STEPS: f32 = 0.1;
 
 fn harness(ppp: f32, definition: &str) -> (Harness<'static, MaterialCraftApp>, NodeId) {
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), super::input_test_ui());
     let id = NodeId(app.run("graph.node.add", json!({"def":definition})).unwrap()["id"].as_u64().unwrap());
     app.session.reset_history();
     let mut h = Harness::builder()
@@ -66,8 +66,10 @@ fn drag(h: &mut Harness<'static, MaterialCraftApp>, label: &str, index: usize, f
     h.step();
     h.event(Event::PointerButton { pos: target, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.step();
-    // Past the double-click time, so the next press starts a drag of its own.
-    h.run_steps(30);
+    // Advance past the double-click interval in a single frame.
+    h.input_mut().time = Some(h.ctx.input(|input| input.time) + 0.5);
+    h.step();
+    h.input_mut().time = None;
 }
 
 /// Drags the first slider named `label`, over `-half_span..=half_span`, to `value` by the slider's own geometry: the
@@ -83,16 +85,20 @@ fn drag_to(
     probe: impl Fn(&Harness<'static, MaterialCraftApp>) -> f32,
 ) -> f32 {
     reveal(h, label);
-    // The slider's track travel insets each end by half the thumb, so measure its value scale with a probe drag.
+
+    // A probe drag accounts for the half-thumb inset at both ends
     let rect = slider(h, label, 0);
     drag(h, label, 0, 0.2, rect.center().x + rect.width() / 4.0);
     let probed = probe(h);
-    let points_per_unit = rect.width() / 4.0 / probed;
-    // An end of the range is reached by dragging past it, which holds the value there.
+    drag(h, label, 0, 0.2, rect.center().x);
+    let center = probe(h);
+    let points_per_unit = rect.width() / 4.0 / (probed - center);
+
+    // Dragging past an endpoint clamps the displayed value
     let past_end = if value.abs() >= half_span { 4.0 * value.signum() } else { 0.0 };
-    let x = rect.center().x + (value + AIM_OFFSET_STEPS * step) * points_per_unit + past_end;
+    let x = rect.center().x + (value - center + AIM_OFFSET_STEPS * step) * points_per_unit + past_end;
     drag(h, label, 0, 0.1, x);
-    probed
+    center
 }
 
 /// The angle in degrees.
@@ -115,16 +121,24 @@ fn offset(h: &Harness<'static, MaterialCraftApp>, id: NodeId) -> [f32; 2] {
 #[test]
 fn dragging_can_reach_exact_round_angles_at_multiple_pixel_scales() {
     for ppp in [1.0, 2.0] {
+        let (mut h, id) = harness(ppp, "directional_blur");
         for degrees in [90.0, -90.0, 0.0, 360.0, -360.0] {
-            let (mut h, id) = harness(ppp, "directional_blur");
-            let probed = drag_to(&mut h, "Angle", degrees, 360.0, ANGLE_STEP, |h| angle(h, id));
+            if degrees < 0.0 {
+                // Typing a negative turn extends the track below its initial zero
+                h.state_mut().run("graph.node.param", json!({"id": id.0, "param": "angle", "value": -1.0})).unwrap();
+                h.run_steps(3);
+            }
+            let probed = drag_to(&mut h, "Angle", degrees, if degrees < 0.0 { 1080.0 } else { 360.0 }, ANGLE_STEP, |h| angle(h, id));
             let params = &h.state().session.graph().unwrap().node(id).unwrap().params;
+
             assert_eq!(params.get("angle"), Some(&Value::Float(degrees / 360.0)), "angle={degrees}, pixels_per_point={ppp}");
             if degrees == 90.0 {
-                // The drag is one undo step: undo returns to the probe's value, redo to the round one.
+                // One undo restores the probe value and redo restores the rounded value
                 h.state_mut().run("edit.undo", json!({})).unwrap();
+
                 assert_eq!(angle(&h, id), probed);
                 h.state_mut().run("edit.redo", json!({})).unwrap();
+
                 assert_eq!(angle(&h, id), 90.0);
             }
         }
@@ -134,7 +148,92 @@ fn dragging_can_reach_exact_round_angles_at_multiple_pixel_scales() {
 #[test]
 fn fractional_parameter_values_remain_reachable() {
     let (mut h, id) = harness(1.0, "transformation");
-    drag_to(&mut h, "Y", 0.25, 1.0, FINE_STEP, |h| offset(h, id)[1]);
-    drag_to(&mut h, "X", -0.5, 1.0, FINE_STEP, |h| offset(h, id)[0]);
+    drag_to(&mut h, "Y", 0.25, 0.5, FINE_STEP, |h| offset(h, id)[1]);
+    drag_to(&mut h, "X", -0.5, 0.5, FINE_STEP, |h| offset(h, id)[0]);
+
     assert_eq!(offset(&h, id), [-0.5, 0.25]);
+}
+
+#[test]
+fn region_sliders_edit_individual_edges_in_document_order() {
+    for (def, groups) in [("blend", &["crop"][..]), ("fx_map", &["render_region", "tiling_region"][..])] {
+        let (mut h, id) = harness(1.0, def);
+        for (index, group) in groups.iter().enumerate() {
+            let edges = || By::new().role(egui::accesskit::Role::Slider).label("Bottom");
+            h.get_all(edges()).nth(index).unwrap().scroll_to_me();
+            h.run_steps(3);
+            let tracks = ["Left", "Right", "Top", "Bottom"].map(|label| slider(&h, label, index));
+
+            assert!(tracks.iter().all(|rect| rect.is_positive()), "{def} {group}: all four tracks are visible");
+            assert!(tracks.windows(2).all(|pair| (pair[0].left() - pair[1].left()).abs() < 1.0), "{def} {group}: edge tracks share a label column: {tracks:?}");
+            assert!(tracks.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()));
+            let rect = slider(&h, "Bottom", index);
+            drag(&mut h, "Bottom", index, 0.8, rect.center().x);
+            let def = materialcraft_engine::nodes::find(def).unwrap();
+            let initial = def.param(group).unwrap().default.as_vec4().unwrap();
+            let region = |h: &Harness<'_, MaterialCraftApp>| {
+                let node = h.state().session.graph().unwrap().node(id).unwrap();
+                node.params.get(*group).and_then(Value::as_vec4).unwrap_or(initial)
+            };
+            assert_eq!(region(&h)[..3], initial[..3]);
+            assert!(region(&h)[3] > 0.0 && region(&h)[3] < 1.0);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+
+            assert_eq!(region(&h), initial);
+            assert!(!h.state().session.can_undo());
+        }
+    }
+}
+
+#[test]
+fn the_dial_reports_and_sets_absolute_document_degrees() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+
+    let (mut h, id) = harness(1.0, "directional_blur");
+    let current = |h: &mut Harness<'static, MaterialCraftApp>| {
+        reveal(h, "Angle");
+        h.get(By::new().role(Role::Slider).label("Angle direction")).accesskit_node().numeric_value()
+    };
+    let before = current(&mut h);
+
+    assert_eq!(before, Some(f64::from(angle(&h, id))));
+
+    h.get(By::new().role(Role::Slider).label("Angle direction")).set_value_accesskit(450.0);
+    h.run_steps(3);
+
+    assert_eq!(angle(&h, id), 450.0);
+    assert_eq!(current(&mut h), Some(450.0));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+
+    assert_eq!(Some(f64::from(angle(&h, id))), before);
+}
+
+#[test]
+fn typing_past_a_material_slider_track_recenters_it_on_the_precise_stored_value() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    let intensity = materialcraft_engine::nodes::find("directional_warp").unwrap().param("intensity").unwrap();
+    let typed = intensity.max + 20.12567;
+    let (mut harness, id) = harness(1.0, "directional_warp");
+    reveal(&mut harness, "Intensity");
+    let field = harness.get_by_role_and_label(Role::SpinButton, "Intensity");
+    field.click();
+    harness.step();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    harness.event(egui::Event::Text(typed.to_string()));
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    let node = harness.state().session.graph().unwrap().node(id).unwrap();
+
+    assert_eq!(node.params.get("intensity").and_then(materialcraft_engine::core::Value::as_f32), Some(typed));
+    let track = harness.get_by_role_and_label(Role::Slider, "Intensity");
+
+    assert_eq!(
+        (track.accesskit_node().min_numeric_value(), track.accesskit_node().max_numeric_value()),
+        (Some(f64::from(intensity.min)), Some(f64::from(typed) * 2.0 - f64::from(intensity.min)))
+    );
 }

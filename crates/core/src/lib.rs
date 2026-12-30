@@ -1,93 +1,45 @@
+//! Editing and preview extensions for MaterialCraft. The shared library supplies the document
+//! values, annotation types, port metadata and parameters. The editable graph owns nodes with
+//! explicit image slots, and its package includes publication and resource attributes.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-mod attributes;
-mod base_parameter;
-mod base_parameters;
-mod canvas_annotations;
-mod color;
-mod comment;
 mod component_usage;
-mod connection;
-mod core_error;
-mod curve;
-mod curve_point;
-mod evaluation_environment;
-mod exposed_parameter;
-mod frame;
-mod function_graph;
-mod function_node;
-mod gradient;
-mod gradient_key;
+mod dependency_site;
 mod graph;
 mod graph_index;
-mod graph_instance;
-mod graph_kind;
-mod graph_port;
+mod graph_port_metadata;
 mod material_channel;
 mod missing_node;
 mod node;
-mod node_id;
-mod output_format;
 mod package;
-mod parameter_editor;
-mod parameter_inheritance;
-mod pattern_graph;
-mod pattern_node;
-mod pattern_node_kind;
-mod pin;
-pub use canvas_annotations::CanvasAnnotations;
-mod parent_extent;
-mod preset;
 mod resource;
-mod resource_bytes;
-mod size_mode;
-mod value;
-mod value_type;
 
-pub use attributes::Attributes;
-pub use base_parameter::BaseParameter;
-pub use base_parameters::BaseParameters;
-pub use color::{linear_to_srgb, parse_color, srgb_to_linear};
-pub use comment::Comment;
+pub use craft_material_document::{
+    Attributes, BaseParameter, BaseParameters, CanvasAnnotations, Comment, Connection, CoreError, Curve, CurvePoint, DEFAULT_PARENT_SIZE, DotPortal,
+    EvaluationEnvironment, ExposedParameter, Frame, FunctionGraph, FunctionNode, GRAPH_TYPES, Gradient, GradientKey, GraphInputWidget, GraphInstance,
+    GraphKind, GraphPort, GraphPortMetadata, GraphSizeOffset, MAX_SIZE_LOG2, MIN_SIZE_LOG2, MISSING_NODE, MetadataEntry, MetadataKind, NodeId, OutputFormat,
+    PACKAGE_EXT, ParameterEditor, ParameterInheritance, ParentExtent, PatternGraph, PatternNode, PatternNodeKind, Pin, PngRasterInfo, Preset, ResourceBytes,
+    Result, SizeMode, UsageBinding, Value, ValueType, linear_to_srgb, offset_dimensions, offset_dimensions_with_clipping, parse_color, png_raster_info,
+    png_sample_format, srgb_to_linear, visibility,
+};
+
 pub use component_usage::ComponentUsage;
-pub use connection::Connection;
-pub use core_error::CoreError;
-pub use curve::Curve;
-pub use curve_point::CurvePoint;
-pub use evaluation_environment::EvaluationEnvironment;
-pub use exposed_parameter::ExposedParameter;
-pub use frame::Frame;
-pub use function_graph::FunctionGraph;
-pub use function_node::FunctionNode;
-pub use gradient::Gradient;
-pub use gradient_key::GradientKey;
-pub use graph::{DEFAULT_PARENT_SIZE, Graph, GraphData, MAX_SIZE_LOG2, MIN_SIZE_LOG2};
+pub use dependency_site::{DependencyAliases, DependencySite};
+pub use graph::{Graph, GraphData, GraphTemplate};
 pub use graph_index::GraphIndex;
-pub use graph_instance::GraphInstance;
-pub use graph_kind::GraphKind;
-pub use graph_port::GraphPort;
 pub use material_channel::MaterialChannel;
-pub use missing_node::{MISSING_NODE, missing_ports};
+pub use missing_node::missing_ports;
 pub use node::Node;
-pub use node_id::NodeId;
-pub use output_format::OutputFormat;
-pub use package::{PACKAGE_EXT, Package};
-pub use parameter_editor::ParameterEditor;
-pub use parameter_inheritance::ParameterInheritance;
-pub use parent_extent::ParentExtent;
-pub use pattern_graph::PatternGraph;
-pub use pattern_node::PatternNode;
-pub use pattern_node_kind::PatternNodeKind;
-pub use pin::Pin;
-pub use preset::Preset;
-pub use resource::{PngRasterInfo, Resource, png_raster_info, png_sample_format};
-pub use resource_bytes::ResourceBytes;
-pub use size_mode::{GraphSizeOffset, SizeMode, offset_dimensions, offset_dimensions_with_clipping};
-pub use value::Value;
-pub use value_type::ValueType;
+pub use package::{Package, metadata_resource_path};
+pub use resource::Resource;
 
-pub type Result<T> = std::result::Result<T, CoreError>;
+/// Preserve an intentionally blank label in the document while naming its controls.
+pub fn exposed_label(input: &ExposedParameter) -> &str {
+    if input.label.is_empty() { &input.id } else { &input.label }
+}
 
-#[cfg(test)]
-mod value_tests;
+/// Imported zero-based dropdowns use enum indices in place of explicit integer codes.
+pub fn has_choice_list(input: &ExposedParameter) -> bool {
+    input.has_integer_list() || (matches!(input.default, Value::Enum(_)) && !input.options.is_empty())
+}

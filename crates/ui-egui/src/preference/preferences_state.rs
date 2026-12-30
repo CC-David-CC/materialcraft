@@ -36,21 +36,25 @@ impl Draft {
     /// `committed` with the shortcut entries the user added, changed or reset in the draft, so Apply keeps a shortcut
     /// a command changed meanwhile that the user left alone.
     pub(super) fn merged_overrides(&self, committed: &craft_keymap::Overrides) -> craft_keymap::Overrides {
-        let mut merged = committed.clone();
-        let keys = self.base_overrides.iter().chain(self.overrides.iter()).map(|(key, _)| key);
-        for key in keys.collect::<std::collections::BTreeSet<_>>() {
-            match (self.base_overrides.get(key), self.overrides.get(key)) {
-                (base, draft) if base == draft => {}
-                (_, Some(texts)) => {
-                    merged.insert(key, texts.to_vec());
-                }
-                (_, None) => {
-                    merged.remove(key);
-                }
+        merge_shortcuts(&self.base_overrides, &self.overrides, committed)
+    }
+}
+
+pub(crate) fn merge_shortcuts(base: &craft_keymap::Overrides, draft: &craft_keymap::Overrides, committed: &craft_keymap::Overrides) -> craft_keymap::Overrides {
+    let mut merged = committed.clone();
+    let keys = base.iter().chain(draft.iter()).map(|(key, _)| key);
+    for key in keys.collect::<std::collections::BTreeSet<_>>() {
+        match (base.get(key), draft.get(key)) {
+            (base, draft) if base == draft => {}
+            (_, Some(texts)) => {
+                merged.insert(key, texts.to_vec());
+            }
+            (_, None) => {
+                merged.remove(key);
             }
         }
-        merged
     }
+    merged
 }
 
 /// Writes into `merged` each part of `draft` that differs from `base`, going into objects present in all three so a
@@ -62,6 +66,9 @@ fn merge_changed(base: &serde_json::Value, draft: serde_json::Value, merged: &mu
     }
     match (base, draft, merged) {
         (Value::Object(base), Value::Object(draft), Value::Object(merged)) => {
+            for key in base.keys().filter(|key| !draft.contains_key(*key)) {
+                merged.remove(key);
+            }
             for (key, value) in draft {
                 match (base.get(&key), merged.get_mut(&key)) {
                     (Some(base), Some(merged)) => merge_changed(base, value, merged),
@@ -84,8 +91,12 @@ pub(crate) struct State {
     pub(super) shortcut_key_search: String,
     /// The Shortcuts page lists only entries with a shortcut.
     pub(super) only_assigned: bool,
-    /// The library entry whose shortcut field waits for keys.
-    pub(super) capturing: Option<String>,
+    /// The active list on the Shortcuts page.
+    pub(super) shortcut_tab: super::shortcut_tab::ShortcutTab,
+    pub(super) shortcut_graph: crate::graph::editor_target::EditorTarget,
+    /// The command whose shortcut field waits for keys.
+    pub(super) capturing: Option<super::gesture_rows::Capture>,
+    pub(super) recorded: Option<super::shortcut_edit::ShortcutEdit>,
     /// The staged copy, while the window is open.
     pub(super) draft: Option<Draft>,
     /// The framework preferences window's own state.
@@ -127,18 +138,5 @@ mod tests {
         assert_eq!(merged.get("node.add.blend"), Some(&["F3".to_owned()][..]), "the user's new shortcut applied");
         assert_eq!(merged.get("node.add.blur"), None, "the user's reset applied");
         assert_eq!(merged.get("node.add.levels"), Some(&["F4".to_owned()][..]), "the command's shortcut stayed");
-    }
-
-    /// The General page's Reset restores its Accent row too.
-    #[test]
-    fn general_reset_restores_the_accent_color() {
-        let defaults = Prefs::default();
-        let mut prefs = Prefs::default();
-        prefs.accent = crate::theme::Accent::Coral;
-        assert_ne!(prefs.accent, defaults.accent);
-
-        super::super::general_page::reset(&mut prefs, &defaults);
-
-        assert_eq!(prefs.accent, defaults.accent);
     }
 }

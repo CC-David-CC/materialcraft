@@ -166,3 +166,49 @@ fn each_instance_image_pin_preserves_its_own_sampling_properties() {
         }
     }
 }
+
+#[test]
+fn switching_primary_input_recomputes_inherited_dimensions_and_bypass_source() {
+    use materialcraft_core::SizeMode;
+    let mut parent = Graph::new("Caller");
+    let mut child = Graph::new("Two images");
+    let first = child.add_node("input_color", [0.0; 2]);
+    let second = child.add_node("input_color", [0.0; 2]);
+    let image = child.add_node("uniform", [0.0; 2]);
+    let output = child.add_node("output", [0.0; 2]);
+    child.connect(image, "output", output, "input").unwrap();
+    let instance = parent.add_node("graph_instance", [0.0; 2]);
+    let node = parent.node_mut(instance).unwrap();
+    node.params.insert("graph".into(), Value::Text(child.name.clone()));
+    node.base.size_mode = SizeMode::RelativeToInput;
+    node.base.size = [0; 2];
+    for (id, name, size, color) in [(first, "small", 3, 0.2), (second, "large", 5, 0.8)] {
+        child.node_mut(id).unwrap().params.insert("identifier".into(), Value::Text(name.into()));
+        let source = parent.add_node("uniform", [0.0; 2]);
+        let n = parent.node_mut(source).unwrap();
+        n.base.size_mode = SizeMode::Absolute;
+        n.base.size = [size; 2];
+        n.params.insert("color".into(), Value::Color([color; 4]));
+        parent.connect(source, "output", instance, name).unwrap();
+    }
+    let mut package = Package::new("Primary image");
+    package.graphs.extend([parent, child]);
+    let options = Options::new(&|_| None);
+    let cache = Mutex::new(Cache::default());
+    for bypass in [false, true] {
+        package.graphs[0].node_mut(instance).unwrap().disabled = bypass;
+        let mut render = |id| {
+            package.graphs[1].primary_input = Some(id);
+            let cooked = cook(&package, 0, &options, &cache);
+            assert!(cooked.nodes[&instance].error.is_none(), "{:?}", cooked.nodes[&instance].error);
+            let image = cooked.image(instance, 0).unwrap();
+            (image.width(), image.get(0, 0, false)[0])
+        };
+        let small = render(first);
+        let large = render(second);
+        assert!(large.0 > small.0);
+        if bypass {
+            assert!(large.1 > small.1);
+        }
+    }
+}

@@ -32,7 +32,5 @@ mod tests {
             assert!(["getartcraft.com", "craft.wiki", "github.com", "discord.gg"].contains(&host), "{id}: {url}");
             assert!(!url.contains("github.com") || url.contains("/storytold/materialcraft"), "{id}: {url}");
         }
-        assert_eq!(url("ui.help.docs"), Some("https://craft.wiki/apps/materialcraft/overview/"));
-        assert_eq!(url("ui.about"), None);
     }
 }

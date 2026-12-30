@@ -1,4 +1,4 @@
-use super::{EvaluationState, Program, instruction::Instruction, product_sum::ProductSum, returned_product::float_width};
+use super::{EvaluationState, ProgramCode, instruction::Instruction, product_sum::ProductSum, returned_product::float_width};
 use materialcraft_core::Value;
 use std::collections::BTreeMap;
 
@@ -82,7 +82,7 @@ impl Drop for Uses {
 }
 
 impl Uses {
-    fn analyze(program: &Program, caller_reads: &dyn Fn(&str) -> u8) -> Self {
+    fn analyze(program: &ProgramCode, caller_reads: &dyn Fn(&str) -> u8) -> Self {
         let len = program.instructions.len();
         let mut uses = Self {
             reads: BTreeMap::new(),
@@ -201,21 +201,21 @@ impl Uses {
     }
 }
 
-fn has_assignment(program: &Program) -> bool {
+fn has_assignment(program: &ProgramCode) -> bool {
     program.instructions.iter().any(|op| {
         (op.definition.id == "set" && op.inputs.first().and_then(|&i| program.instructions.get(i)).and_then(product).is_some())
             || op.call.as_ref().is_some_and(|call| super::with_call_stack(|| has_assignment(&call.program)))
     })
 }
 
-pub(super) fn identify(program: &mut Program) {
+pub(super) fn identify(program: &mut ProgramCode) {
     if program.instructions.iter().any(|op| op.call.is_some()) && has_assignment(program) {
         let uses = Uses::analyze(program, &|_| 0);
         install(program, &uses, &uses.reads, BTreeMap::new());
     }
 }
 
-fn install(program: &mut Program, uses: &Uses, observed: &ReadMasks, mut names: BTreeMap<String, Binding>) -> BTreeMap<String, Binding> {
+fn install(program: &mut ProgramCode, uses: &Uses, observed: &ReadMasks, mut names: BTreeMap<String, Binding>) -> BTreeMap<String, Binding> {
     let instructions = &program.instructions;
     // A dynamic branch can skip a write. Only a unique, executed assignment is eligible in that case.
     if !uses.ordered {

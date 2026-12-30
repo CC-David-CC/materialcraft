@@ -103,9 +103,8 @@ fn instance_navigation_preserves_parent_view_and_material_across_renames() {
     assert_eq!(app.session.material_preview, material);
     assert!(menus::enabled(&app, "ui.graph.parent"));
     app.run("graph.rename", json!({"graph": 0, "name": "Renamed parent"})).unwrap();
-    let crumbs = super::subgraph_navigation::crumbs(&app);
-    assert!(crumbs.iter().any(|entry| entry.label().as_str() == "Renamed parent"));
-    assert!(crumbs.iter().any(|entry| entry.label().as_str() == "Child"));
+
+    assert_eq!(super::graph_header::labels(&app), ["Renamed parent", "Child"]);
     menus::invoke(&mut app, &context, "ui.graph.parent");
     assert_eq!(app.session.graph, 0);
     assert_eq!(app.session.selection, vec![owner]);
@@ -114,6 +113,7 @@ fn instance_navigation_preserves_parent_view_and_material_across_renames() {
     assert!(!menus::enabled(&app, "ui.graph.parent"));
     menus::invoke(&mut app, &context, "graph.node.edit");
     app.run("graph.open", json!({"graph": 0})).unwrap();
+
     assert!(!menus::enabled(&app, "ui.graph.parent"));
 }
 
@@ -123,8 +123,7 @@ fn dynamic_parameter_functions_return_to_the_owning_node() {
     let owner = NodeId(app.run("graph.node.add", json!({"def": "blur"})).unwrap()["id"].as_u64().unwrap());
     app.run("graph.node.function", json!({"id": owner, "param": "intensity"})).unwrap();
     super::subgraph_navigation::open_function(&mut app, owner, FunctionTarget::Dynamic("intensity".into()));
-    let crumbs = super::subgraph_navigation::crumbs(&app);
-    assert_eq!(crumbs.iter().rev().take(2).map(|entry| entry.label().as_str()).collect::<Vec<_>>(), ["Intensity", "Blur"]);
+    assert_eq!(super::graph_header::labels(&app).last().unwrap(), "Intensity [Blur]");
     let context = egui::Context::default();
     menus::invoke(&mut app, &context, "edit.selectAll");
     menus::invoke(&mut app, &context, "edit.delete");
@@ -167,15 +166,21 @@ fn parent_dimensions_share_the_quick_node_row_and_reset_with_one_undo() {
     use egui::{Modifiers, accesskit::Role};
 
     let mut frames = Frames::new(new_session());
+
+    // A narrower toolbar folds the parent size
+    frames.size.x = 2400.0;
+    frames.run(Vec::new(), Modifiers::NONE);
+    frames.run(Vec::new(), Modifiers::NONE);
     let pick = |frames: &mut Frames, axis: &str, value: &str| {
         let field = frames.rect_of(Role::ComboBox, axis);
         frames.click(field.center(), Modifiers::NONE);
         let option = frames.rect_of(Role::ListBoxOption, value);
         frames.click(option.center(), Modifiers::NONE);
     };
+
     let size = |frames: &Frames| frames.app.session.graph().unwrap().size_px();
     let lock = frames.rect_of(Role::Button, "Lock parent width and height");
-    let reset = frames.rect_of(Role::Button, "Reset parent size to 256 × 256");
+    let reset = frames.rect_of(Role::Button, "Reset to default value");
     let width = frames.rect_of(Role::ComboBox, "Parent width");
     let height = frames.rect_of(Role::ComboBox, "Parent height");
     let blur = frames.rect_of(Role::Button, "Blur");
@@ -188,11 +193,14 @@ fn parent_dimensions_share_the_quick_node_row_and_reset_with_one_undo() {
     pick(&mut frames, "Parent width", "512");
     assert_eq!(size(&frames), [512, 128]);
     frames.click(reset.center(), Modifiers::NONE);
+
     assert_eq!(size(&frames), [256, 256]);
     frames.app.session.undo().unwrap();
+
     assert_eq!(size(&frames), [512, 128]);
     frames.run(Vec::new(), Modifiers::NONE);
     frames.click(lock.center(), Modifiers::NONE);
+
     assert_eq!(size(&frames), [512, 512]);
 }
 
@@ -201,6 +209,10 @@ fn two_parent_size_picks_stay_two_undo_steps() {
     use super::frames::Frames;
     let mut frames = Frames::new(new_session());
     frames.app.run("graph.size", json!({"log2": [10, 10]})).unwrap();
+
+    // A narrower toolbar folds the parent size
+    frames.size.x = 2400.0;
+    frames.run(Vec::new(), egui::Modifiers::NONE);
     frames.run(Vec::new(), egui::Modifiers::NONE);
     let lock = frames.rect_of(egui::accesskit::Role::Button, "Lock parent width and height");
     frames.click(lock.center(), egui::Modifiers::NONE);
@@ -213,8 +225,10 @@ fn two_parent_size_picks_stay_two_undo_steps() {
     frames.click(width.center(), egui::Modifiers::NONE);
     let option = frames.rect_of(egui::accesskit::Role::ListBoxOption, "256");
     frames.click(option.center(), egui::Modifiers::NONE);
+
     assert_eq!(frames.app.session.history().len(), before + 2);
     frames.app.session.undo().unwrap();
+
     assert_eq!(frames.app.session.graph().unwrap().size, [9, 10]);
 }
 

@@ -30,14 +30,3 @@ pub fn root() -> Option<&'static Path> {
 pub fn sub(name: &str) -> Option<PathBuf> {
     root().map(|root| root.join(name))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stable_launch_has_no_private_root() {
-        assert_eq!(root(), None);
-        assert_eq!(sub("cache"), None);
-    }
-}

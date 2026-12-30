@@ -6,6 +6,4 @@ pub enum Tool {
     Camera,
     /// Orbit the first point light and move it nearer or farther
     Light,
-    /// Click the mesh to select it
-    Select,
 }

@@ -26,7 +26,8 @@ pub(super) fn read_document(
         text,
         warnings: &mut warnings,
         dependencies: HashMap::new(),
-        graph_names: HashMap::new(),
+        graph_names: HashSet::new(),
+        unique_materials: HashMap::new(),
         resource_names: HashMap::new(),
         external_resource_names: HashMap::new(),
         direct_resource_names: HashMap::new(),
@@ -40,6 +41,8 @@ pub(super) fn read_document(
     // Load resources before resolving graph references
     let content = doc.content();
     let mut pkg = Package::new(&package_name);
+    pkg.description = child_value(doc.root(), "desc").unwrap_or_default().into();
+    pkg.metadata = super::port_metadata::read_entries(doc.root(), &reader.dependencies);
     pkg.format_version = doc.format_version().filter(|version| !version.trim().is_empty()).map(str::to_string);
     let mut graph_elements: Vec<(String, XmlNode)> = Vec::new();
     if let Some(content) = content {
@@ -53,7 +56,10 @@ pub(super) fn read_document(
     for (path, graph) in &graph_elements {
         let identifier = child_value(*graph, "identifier").unwrap_or("").trim();
         let name = if identifier.is_empty() { "Graph" } else { identifier }.to_string();
-        reader.graph_names.insert(path.clone(), path.clone());
+        reader.graph_names.insert(path.clone());
+        if !graph.has_tag_name("function") {
+            reader.unique_materials.entry(name.clone()).and_modify(|unique| *unique = None).or_insert_with(|| Some(path.clone()));
+        }
         names.push(name);
     }
 

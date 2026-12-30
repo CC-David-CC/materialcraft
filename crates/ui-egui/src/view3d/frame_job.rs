@@ -5,7 +5,6 @@ use std::sync::mpsc::Receiver;
 use super::frame::Frame;
 
 /// A full-quality frame rendering on a worker thread. Dropping it cancels the render
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) struct FrameJob {
     /// What the frame shows (the view's content key)
     pub(super) key: u64,

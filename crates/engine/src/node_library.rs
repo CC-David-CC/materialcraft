@@ -1,4 +1,4 @@
-//! The node library. Every SBS package in the library folder (`assets/sbs`, or the bundled copies)
+//! The node library. Each MaterialCraft or SBS package discovered outside the app's graph starter folder
 //! is loaded once per process and lends its graphs: function graphs go under Functions (sorted by
 //! their classification tags, with folder fallbacks), other graphs under the category their
 //! attributes name (`library_category`); graphs marked hidden stay out. Native nodes, function operations,
@@ -26,7 +26,7 @@ use std::sync::Arc;
 pub const CATEGORIES: &[(&str, &[&str])] = &[
     ("Graph items", &[]),
     ("Atomic nodes", &[]),
-    ("FxMap nodes", &[]),
+    ("FX-Map nodes", &[]),
     ("Function nodes", &["Constant", "Vector", "Variables", "Samplers", "Cast", "Operator", "Logical", "Comparison", "Function", "Control"]),
     ("Texture generators", &["Noises", "Patterns"]),
     ("Filters", &["Adjustments", "Blending", "Blurs", "Channels", "Effects", "Normal map", "Tiling", "Transforms"]),
@@ -39,6 +39,12 @@ pub const CATEGORIES: &[(&str, &[&str])] = &[
     ("PBR materials", &["Bricks", "Concrete", "Fabric", "Ground", "Metal", "Paper", "Pavement", "Tiles", "Wood", "Stone"]),
     ("Values", &["Constant"]),
 ];
+
+/// The current name of a library category that MaterialCraft renamed, for a saved choice or a request that still
+/// uses the old spelling ("FxMap nodes" is now "FX-Map nodes").
+pub fn current_category(name: &str) -> &str {
+    if name == "FxMap nodes" { "FX-Map nodes" } else { name }
+}
 
 /// Older layouts name categories MaterialCraft has renamed: (old, current)
 const RENAMED: &[(&str, &str)] = &[("SDF functions", "MCF functions")];
@@ -145,14 +151,16 @@ impl NodeLibrary {
         let mut out = NodeLibrary::default();
         let mut seen = BTreeSet::new();
         let unique: Vec<_> = files.iter().filter(|uri| seen.insert(*uri)).collect();
-        let load = |uri: &String| library_source::load(uri, previous);
+        let read_package = library::package_reader();
+        let load = |uri: &String| library_source::load(uri, previous, &read_package);
+
         #[cfg(not(target_arch = "wasm32"))]
         let loaded: Vec<_> = {
             use rayon::prelude::*;
-            // Catalog readers can also be called by a cook worker. Use a separate pool so waiting for
-            // the shared library cannot block the workers that must finish constructing it.
+
+            // Use a separate pool so a cook worker can wait for the library safely
             const MAX_PARSERS: usize = 8;
-            let workers = std::thread::available_parallelism().map_or(1, usize::from).min(unique.len()).min(MAX_PARSERS);
+            let workers = rayon::current_num_threads().min(crate::CookResources::available_threads() as usize).min(unique.len()).min(MAX_PARSERS);
             if workers > 1
                 && let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(workers).build()
             {
@@ -163,10 +171,12 @@ impl NodeLibrary {
         };
         #[cfg(target_arch = "wasm32")]
         let loaded = unique.iter().map(|uri| load(uri));
+
         for (uri, result) in unique.iter().copied().zip(loaded) {
             match result {
                 Ok(library_source::Loaded::Package(package, source)) => {
                     out.warnings.extend(source.warnings.iter().cloned());
+                    out.packages.extend(source.dependencies.clone());
                     out.sources.insert(uri.clone(), source);
                     out.packages.insert(uri.clone(), package);
                 }
@@ -230,6 +240,7 @@ impl NodeLibrary {
                     return;
                 }
             }
+
             out.push(entry);
         };
 
@@ -239,6 +250,13 @@ impl NodeLibrary {
         }
 
         push(&mut out, entry("node:dot".into(), "Dot node", "Graph items", "A reroute point for wires.", LibraryItem::Node { def: "dot".into() }, None));
+        for (_, filename) in materialcraft_geom::view::ENVIRONMENTS {
+            let item = LibraryItem::Environment { file: (*filename).into() };
+            push(
+                &mut out,
+                entry(format!("environment:{filename}"), filename, "3D view/HDRI environments", "Drop onto the 3D view to set its environment.", item, None),
+            );
+        }
 
         for placement in &self.placements {
             if let LayoutItem::Instance { package, graph, .. } | LayoutItem::FunctionInstance { package, graph } = &placement.item {
@@ -276,10 +294,35 @@ impl NodeLibrary {
 
         for kind in PatternNodeKind::ALL.into_iter().filter(|kind| *kind != PatternNodeKind::Dot) {
             let id = format!("pattern:{}", kind.native_id());
-            push(&mut out, entry(id, kind.label(), "FxMap nodes", "", LibraryItem::Pattern { kind }, None));
+            push(&mut out, entry(id, kind.label(), "FX-Map nodes", "", LibraryItem::Pattern { kind }, None));
         }
 
         for (path, package) in dependencies.iter().filter(|(path, _)| path.starts_with("sbs://")) {
+            for resource in &package.resources {
+                let attributes = &resource.attributes;
+                if attributes.hide_in_library
+                    || !matches!(
+                        materialcraft_formats::resource_kind(&resource.file),
+                        materialcraft_formats::ResourceKind::Bitmap | materialcraft_formats::ResourceKind::Svg
+                    )
+                {
+                    continue;
+                }
+
+                let item = LibraryItem::ImageResource {
+                    package: path.clone(),
+                    resource: resource.name.clone(),
+                    file: resource.file.clone(),
+                    author: attributes.author.clone(),
+                    tags: attributes.tags.clone(),
+                    user_data: attributes.user_data.clone(),
+                };
+                let label = if attributes.label.is_empty() { &resource.name } else { &attributes.label };
+                let category = if attributes.category.is_empty() { "Other" } else { &attributes.category };
+                let missing = resource.bytes.is_empty().then(|| "Missing resource".to_string());
+                push(&mut out, entry(format!("image:{path}#{}", resource.sbs_path()), label, category, &attributes.description, item, missing));
+            }
+
             // Loose functions beside material graphs are those graphs' helpers
             let helpers_hidden = package.graphs.iter().any(|graph| graph.function.is_none());
             for graph in &package.graphs {

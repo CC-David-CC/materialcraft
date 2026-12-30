@@ -15,38 +15,48 @@ impl Request {
     /// A draft can resolve an unknown extent or supply detail missing from a small cached image
     pub fn for_resize(app: &crate::MaterialCraftApp) -> Option<Self> {
         const SLOW_PREVIEW_MS: f32 = 500.0;
-        let s = &app.session;
-        let previous = s.cooked.parent_size?;
-        let size = s.graph().ok()?.parent_size_px();
-        let (id, port, old) = s.view2d_output()?;
+        let session = &app.session;
+        let previous = session.cooked.parent_size?;
+        let size = session.graph().ok()?.parent_size_px();
         if previous == size || !app.ui.dock.is_visible(crate::docking::Panel::View2d) {
             return None;
         }
+
+        let (id, port) = crate::view2d::active_target(app)?;
+        let result = session.cooked.nodes.get(&id)?;
+        let extent = |port: usize| result.outputs.get(port)?.image_info().map(|(size, _)| (port, size));
+        let (port, [old_width, old_height]) = extent(port).or_else(|| extent(0))?;
         let screen_side = (app.view2d.viewport_side? / 2).max(1);
-        let old_side = old.width().max(old.height());
-        let relative = s.cooked.nodes.get(&id)?.output_base(port)?.scales_with_parent;
+        let old_side = old_width.max(old_height);
+        let relative = result.output_base(port)?.scales_with_parent;
         let pixels = if relative {
             // A four-pixel source can be resized instantly, but it cannot describe the material
             if !(size[0] > previous[0] || size[1] > previous[1]) || size[0].max(size[1]) <= screen_side {
                 return None;
             }
+
             screen_side
         } else {
-            if s.cooked.ms < SLOW_PREVIEW_MS || !app.ui.image_camera.fit {
+            if session.cooked.ms < SLOW_PREVIEW_MS || !app.ui.image_camera.fit {
                 return None;
             }
+
             // A temporary mip can spend roughly a quarter second on the material's measured workload
             const DRAFT_TIME_MS: f32 = 250.0;
-            let estimated = (old_side as f32 * (DRAFT_TIME_MS / s.cooked.ms.max(1.0)).sqrt()) as u32;
+            let estimated = (old_side as f32 * (DRAFT_TIME_MS / session.cooked.ms.max(1.0)).sqrt()) as u32;
             screen_side.min(estimated).max(1)
         };
+
         let side = 1u32 << pixels.ilog2();
         if (relative && side <= old_side) || (!relative && side >= old_side) {
             return None;
         }
+
         // Eight screen-sized RGBA planes can retain the small shared ancestors for this pass
-        let cache_bytes =
-            (u64::from(side) * u64::from(side)).saturating_mul(8 * 4 * size_of::<f32>() as u64).min(u64::from(s.cook_resources.cache_mib) << 20) as usize;
+        const DRAFT_PLANES: u64 = 8;
+        let cache_bytes = (u64::from(side) * u64::from(side))
+            .saturating_mul(DRAFT_PLANES * 4 * size_of::<f32>() as u64)
+            .min(u64::from(session.cook_resources.cache_mib) << 20) as usize;
         Some(Request { node: id, side, cache_bytes })
     }
 
@@ -61,8 +71,10 @@ impl Request {
         preview.observer = None;
         preview.only = Some(vec![self.node]);
         preview.max_size = Some(self.side);
+        preview.preserve_preview_lookups = true;
         let empty = PreviewSampling::default();
         preview.previous_sampling = Some(&empty);
+
         // The temporary picture must not evict the full-size cache or set up a GPU device
         preview.blur_executor = None;
         let cache = Mutex::new(Cache::new(self.cache_bytes));
@@ -70,6 +82,7 @@ impl Request {
         if cooked.cancelled || cancelled() {
             return None;
         }
+
         let picture = cooked.nodes.remove(&self.node).filter(|node| node.error.is_none())?;
         Some((self.node, picture))
     }

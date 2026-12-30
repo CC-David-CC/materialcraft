@@ -9,7 +9,7 @@ pub fn library() -> Arc<NodeLibrary> {
     static LIBRARY: OnceLock<Arc<NodeLibrary>> = OnceLock::new();
     LIBRARY
         .get_or_init(|| {
-            let read = materialcraft_formats::sbs::read_sbs(include_bytes!("../../../../assets/sbs/functions.sbs"), "sbs://functions.sbs", &|_| None).unwrap();
+            let read = materialcraft_formats::project::read(include_bytes!("../../../../assets/sbs/functions.mcraft"), "functions.mcraft").unwrap();
             assert!(read.warnings.is_empty(), "{:?}", read.warnings);
             let mut library = NodeLibrary::default();
             library.packages.insert("sbs://functions.sbs".into(), Arc::new(read.pkg));

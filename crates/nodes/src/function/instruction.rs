@@ -7,6 +7,7 @@ pub(crate) struct Instruction {
     pub inputs: Vec<usize>,
     pub value: Option<Value>,
     pub type_code: u32,
+    pub(super) folded: Option<Box<Value>>,
     /// Pure expression with only literal inputs. Its arithmetic rounds before pixel evaluation.
     pub literal: bool,
     /// A pattern condition also folds when its inputs come from unwired function arguments.
@@ -31,6 +32,7 @@ impl Instruction {
             inputs,
             value,
             type_code,
+            folded: None,
             literal: false,
             pattern_literal: false,
             literal_divisor: false,

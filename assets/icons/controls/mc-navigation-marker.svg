@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 46">
+  <defs>
+    <linearGradient id="cap" x2="0" y2="1">
+      <stop stop-color="#fcfcfc"/>
+      <stop offset="1" stop-color="#e6e6e6"/>
+    </linearGradient>
+    <linearGradient id="shaft" x2="0" y2="1">
+      <stop stop-color="#c9c9c9"/>
+      <stop offset="0.06" stop-color="#d4d4d4"/>
+      <stop offset="0.71" stop-color="#a9a9a9"/>
+      <stop offset="1" stop-color="#c8c8c8"/>
+    </linearGradient>
+  </defs>
+  <circle class="fixed" cx="23" cy="7" r="6.4" fill="#c7c7c7"/>
+  <circle class="fixed" cx="23" cy="7" r="5.2" fill="url(#cap)"/>
+  <path class="fixed" d="M16.6 17.8H29.4L24.9 37L23.6 43.2V45H22.4V43.2L21.1 37Z" stroke="#c8c8c8" stroke-width=".9" fill="url(#shaft)" stroke-linejoin="round"/>
+</svg>

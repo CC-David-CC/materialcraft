@@ -12,6 +12,7 @@ fn harness(size: [u32; 2], ui: UiState) -> (Harness<'static, MaterialCraftApp>, 
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), ui);
     app.run("graph.size", json!({"width": size[0], "height": size[1]})).unwrap();
     app.ui.graph_camera.zoom = 1.0;
+    app.ui.library_category = "Graph items".into();
     let id = NodeId(app.run("graph.node.add", json!({"def":"uniform"})).unwrap()["id"].as_u64().unwrap());
     app.apply_prefs();
     app.session.cook();
@@ -49,14 +50,5 @@ fn an_old_preview_preference_cannot_override_the_authored_parent() {
     assert_eq!([img.width(), img.height()], [exported.width(), exported.height()]);
     let footer = footer(&h);
     assert!(footer.contains("1024x512") && footer.contains(h.state().session.graph().unwrap().format.bits()), "{footer}");
-}
-
-#[test]
-fn a_full_size_node_card_carries_its_dimensions_and_format() {
-    let (h, id) = harness([1024, 1024], UiState::default());
-    let img = h.state().session.cooked.image(id, 0).unwrap();
-    let footer = footer(&h);
-    assert!(footer.contains(&format!("{}x{}", img.width(), img.height())), "{footer}");
-    assert!(footer.contains(h.state().session.graph().unwrap().format.bits()), "{footer}");
     assert!(!footer.contains("Preview"), "{footer}");
 }

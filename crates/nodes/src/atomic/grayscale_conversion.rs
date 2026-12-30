@@ -19,12 +19,7 @@ pub(super) fn definition() -> NodeDefinition {
 
 fn grayscale_conversion(context: &CookContext) -> CookResult {
     let image = context.any_or(0, Kind::Color, [0.0, 0.0, 0.0, 1.0]).to_color();
-    let weights = context
-        .value("weights")
-        .and_then(materialcraft_core::Value::as_vec4)
-        .unwrap_or_else(|| [context.f("red"), context.f("green"), context.f("blue"), context.f("alpha")]);
-    let flatten = context.b("flatten_alpha");
-    let matte = context.f("matte");
+    let (weights, flatten, matte) = controls(context);
     Ok(vec![image.map(Kind::Gray, |pixel| {
         // Preserve the fused, ordered dot product through float image storage
         let mut value = pixel.into_iter().zip(weights).fold(0.0, |sum, (channel, weight)| channel.mul_add(weight, sum));
@@ -33,4 +28,14 @@ fn grayscale_conversion(context: &CookContext) -> CookResult {
         }
         [value, 0.0, 0.0, 0.0]
     })])
+}
+
+pub(super) fn controls(context: &CookContext<'_>) -> ([f32; 4], bool, f32) {
+    let weights = context
+        .value("weights")
+        .and_then(materialcraft_core::Value::as_vec4)
+        .unwrap_or_else(|| [context.f("red"), context.f("green"), context.f("blue"), context.f("alpha")]);
+    let flatten = context.b("flatten_alpha");
+    let matte = context.f("matte");
+    (weights, flatten, matte)
 }

@@ -9,7 +9,7 @@ const SIDE: u32 = 8;
 static TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn cache(root: &Path) -> PreviewDiskCache {
-    PreviewDiskCache { root: root.to_owned(), renderer: [1; 32], settings: PreviewCacheSettings::new(Default::default()), epoch: 0 }
+    PreviewDiskCache::open(root.to_owned(), PreviewCacheSettings::new(Default::default()))
 }
 
 fn pixels() -> Vec<u8> {
@@ -70,8 +70,9 @@ fn real_library_previews_survive_relaunch() {
     if let Some(root) = std::env::var_os(CHILD) {
         let library = materialcraft_engine::NodeLibrary::shared();
         let phase = std::env::var("MATERIALCRAFT_TEST_DISK_PHASE").unwrap();
-        let cache = PreviewDiskCache::open(PathBuf::from(root), PreviewCacheSettings::new(Default::default())).unwrap();
+        let cache = PreviewDiskCache::open(PathBuf::from(root), PreviewCacheSettings::new(Default::default()));
         let cancel = Cancel::new();
+
         for (package, graph) in
             [("sbs://blur_hq.sbs", "blur_hq"), ("sbs://noise_clouds_3_v2.sbs", "clouds_3"), ("sbs://materials/pbr/bricks_001.sbs", "bricks_001")]
         {
@@ -88,6 +89,7 @@ fn real_library_previews_survive_relaunch() {
 
             eprintln!("{phase} {graph}: {:?}", started.elapsed());
         }
+
         return;
     }
 
@@ -105,7 +107,7 @@ fn real_library_previews_survive_relaunch() {
 }
 
 #[test]
-fn keys_separate_sources_sizes_and_renderer_builds() {
+fn keys_separate_sources_sizes_and_renderer_revisions() {
     let _serial = TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().unwrap();
     let mut cache = cache(root.path());
@@ -114,7 +116,7 @@ fn keys_separate_sources_sizes_and_renderer_builds() {
     assert_ne!(original, cache.path([2; 32], SIDE));
     assert_ne!(original, cache.path([1; 32], SIDE + 1));
 
-    cache.renderer = [2; 32];
+    cache.renderer_revision += 1;
 
     assert_ne!(original, cache.path([1; 32], SIDE));
 }
@@ -427,9 +429,10 @@ fn library_tiles_recook_only_the_assets_affected_by_an_edit() {
         }
         return;
     };
+
     let root = PathBuf::from(std::env::var_os("MC_TEST_TILE_SIDECAR_ROOT").unwrap());
     assert_eq!(root, formats::sbs::library::root());
-    let cache = PreviewDiskCache::open(root.join("reference-cache"), PreviewCacheSettings::new(Default::default())).unwrap();
+    let cache = PreviewDiskCache::open(root.join("reference-cache"), PreviewCacheSettings::new(Default::default()));
     let mut session = materialcraft_engine::new_session();
     let ctx = egui::Context::default();
     let jobs = Arc::new(craft_host::ManualJobs::new());
@@ -438,6 +441,7 @@ fn library_tiles_recook_only_the_assets_affected_by_an_edit() {
     let mut thumbs = Thumbs::default();
     thumbs.enable_persistence(Default::default());
     let render_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
     let show_tiles = |library: &Arc<NodeLibrary>| {
         let requested = Cell::new(0);
         let mut source = thumbs.library_source(library);
@@ -454,6 +458,7 @@ fn library_tiles_recook_only_the_assets_affected_by_an_edit() {
                 }
             });
             deltas.extend(frame.textures_delta.set.iter().map(|(id, changes)| (*id, changes.len())));
+
             // This headless frame records each upload in lieu of a renderer consuming it
             frame.textures_delta.clear();
             jobs.run_all();
@@ -462,15 +467,19 @@ fn library_tiles_recook_only_the_assets_affected_by_an_edit() {
                 return (requested.get(), uploads);
             }
         }
+
         panic!("visible library tiles never settled");
     };
+
     let native_files = || {
         let directory = root.join("native-cache/previews");
         if !directory.exists() {
             return 0;
         }
+
         fs::read_dir(directory).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "png")).count()
     };
+
     let restart = phase == "restart";
     let cancel = Cancel::new();
     let mut previous: Option<([u64; 3], Vec<Vec<u8>>)> = None;
@@ -483,11 +492,13 @@ fn library_tiles_recook_only_the_assets_affected_by_an_edit() {
             4 => write_bitmap(&root, "solo", true),
             _ => {}
         }
+
         execute(&mut session, "library.reload", &serde_json::json!({})).unwrap();
         let library = &session.library;
         let before = native_files();
         let (jobs, uploads) = show_tiles(library);
         visible_work.push((jobs, uploads, native_files() - before));
+
         let revisions = GRAPHS.map(|graph| library.preview_revision(PACKAGE, graph));
         let count = Cell::new(0);
         let mut outputs = Vec::new();
@@ -508,6 +519,7 @@ fn library_tiles_recook_only_the_assets_affected_by_an_edit() {
             }
             outputs.push(pixels);
         }
+
         if let Some((old_revisions, old_pixels)) = previous {
             let changed_pixels: Vec<_> = (0..GRAPHS.len()).filter(|&i| outputs[i] != old_pixels[i]).collect();
             let changed_textures: Vec<_> = (0..GRAPHS.len()).filter(|&i| revisions[i] != old_revisions[i]).collect();
@@ -519,17 +531,20 @@ fn library_tiles_recook_only_the_assets_affected_by_an_edit() {
             assert_eq!(changed_pixels, expected);
             assert_eq!(changed_textures, expected, "the displayed texture revisions must track the rendered pixels");
         }
+
         previous = Some((revisions, outputs));
         let native = render_count.swap(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(native, count.get(), "native tile cooks at stage {stage}");
         renders.push(native);
     }
+
     if restart {
         assert_eq!(renders, [0], "a new process must reuse all three cached tiles after the sidecar edits");
         assert_eq!(visible_work, [(3, 3, 0)], "a fresh context uploads the three persisted tiles");
         println!("library-tile-restart-renders,{renders:?}, jobs/uploads/new-files={visible_work:?}");
         return;
     }
+
     println!("library-tile-renders,{renders:?}");
     println!("library-tile-jobs/uploads/new-files,{visible_work:?}");
     assert_eq!(visible_work, [(3, 3, 3), (0, 0, 0), (0, 0, 0), (2, 2, 2), (1, 1, 1)]);
@@ -560,6 +575,7 @@ fn library_scroll_document_switch_and_reload_share_one_texture_without_disk() {
             if !visible {
                 return;
             }
+
             for _ in 0..3 {
                 if let TextureState::Ready(tile) = store.state(ui.ctx(), &source, &key, &ThumbRequest::exact(64.0, 1.0), Priority::VISIBLE) {
                     tile_id.set(Some(tile.id));
@@ -584,13 +600,15 @@ fn library_scroll_document_switch_and_reload_share_one_texture_without_disk() {
     assert!(jobs.run_next());
     assert!(frame_for_tile(&session, true));
     let settled_uploads = uploads.get();
-    // The tile leaves the visible rows, then returns in the same document.
+
+    // Hide and revisit the tile before replacing the document and library
     assert!(!frame_for_tile(&session, false));
     assert!(frame_for_tile(&session, true));
     materialcraft_engine::execute(&mut session, "file.newPackage", &serde_json::json!({})).unwrap();
     let after_switch = frame_for_tile(&session, true);
     materialcraft_engine::execute(&mut session, "library.reload", &serde_json::json!({})).unwrap();
     let after_reload = frame_for_tile(&session, true);
+
     println!("library-memory-renders,{},tile-uploads={},switch-ready={after_switch},reload-ready={after_reload}", renders.get(), tile_uploads.get());
     assert!(after_switch && after_reload);
     assert_eq!(renders.get(), 1);

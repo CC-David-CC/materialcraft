@@ -140,9 +140,10 @@ pub(crate) async fn cook_with_digests(
         calls.deadline.set(crate::now_ms() + slice);
     }
     let work = Mutex::default();
-    let measured;
-    let options = if options.blur_executor.is_some() {
+    let mut measured;
+    let options = if options.blur_executor.is_some() || options.editor.is_some() {
         measured = Options { device_work: Some(&work), ..options.clone() };
+        measured.bind_preview_sampling();
         &measured
     } else {
         options

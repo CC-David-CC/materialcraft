@@ -36,7 +36,7 @@ impl ParameterDescriptor {
 
     pub fn for_node(package: &Package, node: &Node, parameter: &str) -> Option<Self> {
         if node.def == "grayscale_conversion" && parameter == "weights" {
-            // A single function can drive the four channel controls together.
+            // A single function can drive the four channel controls together
             return Some(Self {
                 id: parameter.into(),
                 label: "RGBA weights".into(),
@@ -63,7 +63,7 @@ impl ParameterDescriptor {
             {
                 return Some(Self {
                     id: input.id.clone(),
-                    label: input.label.clone(),
+                    label: materialcraft_core::exposed_label(input).into(),
                     default: graph.input_value(parameter).unwrap_or(&input.default).clone(),
                     min: input.min,
                     max: input.max,
@@ -115,7 +115,16 @@ impl ParameterDescriptor {
             min: definition.min,
             max: definition.max,
             options: definition.options.iter().map(|option| (*option).into()).collect(),
-            supports_function: !definition.resource && ValueType::of(&definition.default).is_some() && !matches!(parameter, "identifier" | "graph"),
+            supports_function: !definition.resource
+                && ValueType::of(&definition.default).is_some()
+                && !matches!(parameter, "identifier" | "graph")
+                && !constant_metadata(&node.def, parameter),
         })
     }
+}
+
+/// Files store image port metadata only as constants, so functions or bindings would be lost on save.
+fn constant_metadata(definition: &str, parameter: &str) -> bool {
+    matches!(definition, "output" | "input_color" | "input_grayscale") && matches!(parameter, "description" | "group" | "user_data")
+        || definition == "output" && matches!(parameter, "export_format" | "mipmaps")
 }

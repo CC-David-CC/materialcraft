@@ -1,10 +1,10 @@
-use super::{EvaluationContext, Program, SystemVariable, operation};
+use super::{EvaluationContext, ProgramCode, SystemVariable, operation};
 use crate::random::FunctionRandom;
 use materialcraft_core::Value;
 use std::collections::BTreeMap;
 
 /// Count reads for arithmetic contraction without changing the evaluation of the condition.
-pub(super) fn live_readers(program: &Program, context: &EvaluationContext<'_>) -> Option<Vec<bool>> {
+pub(super) fn live_readers(program: &ProgramCode, context: &EvaluationContext<'_>) -> Option<Vec<bool>> {
     let instructions = &program.instructions;
     if !instructions.iter().any(|op| matches!(op.definition.id, "and" | "or"))
         || instructions.iter().any(|op| op.call.is_some() || matches!(op.definition.id, "set" | "rand" | "while" | "sequence"))
@@ -34,7 +34,7 @@ pub(super) fn live_readers(program: &Program, context: &EvaluationContext<'_>) -
             SystemVariable::Tiling.resolve(context).ok().flatten()
         } else if matches!(op.type_code, 4 | 16) && op.depends_only_on_operands() {
             let inputs: Option<Vec<_>> = op.inputs.iter().map(|&input| known.get(input)?.clone()).collect();
-            inputs.and_then(|args| operation::evaluate(op, &args, &mut variables, &mut random, context, None).ok())
+            inputs.and_then(|args| operation::evaluate(op, &args, &mut variables, &mut random, context, None, None).ok())
         } else {
             None
         };

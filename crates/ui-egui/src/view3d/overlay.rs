@@ -65,12 +65,18 @@ pub(super) struct Overlay {
 }
 
 impl Overlay {
-    pub fn of(sight: &Sight, view: &View3d, selected: bool) -> Overlay {
+    pub fn of(sight: &Sight, view: &View3d, lights: &[PointLight], selected: bool) -> Overlay {
         let mut overlay = Overlay::default();
-        let (low, high) = sight.scene.mesh.bounds();
+        let (low, high) = sight.scene.bounds;
 
         if view.show_grid {
-            overlay.grid(sight);
+            overlay.grid(sight, view.show_axis);
+        }
+        if view.show_axis {
+            for (direction, ink) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(AXES) {
+                let end = direction * GRID_REACH;
+                overlay.line(sight, -end, end, ink, 1.5, 1.0);
+            }
         }
         if view.bounding_box {
             overlay.cuboid(sight, low, high, OverlayInk::Bounds, true);
@@ -80,7 +86,7 @@ impl Overlay {
             overlay.cuboid(sight, center - half, center + half, OverlayInk::Selection, false);
         }
         if view.light_helpers {
-            for light in &view.lights {
+            for light in lights {
                 overlay.light(sight, light);
             }
         }
@@ -112,21 +118,24 @@ impl Overlay {
         }
     }
 
-    /// A grid through the middle of the scene, fading toward its edge, with the world axes in their colors
-    fn grid(&mut self, sight: &Sight) {
+    /// A neutral grid through the middle of the scene, fading toward its edge.
+    fn grid(&mut self, sight: &Sight, show_axis: bool) {
         let step = GRID_REACH / GRID_LINES as f32;
 
         for index in -GRID_LINES..=GRID_LINES {
+            // The axes already occupy the two center lines
+            if index == 0 && show_axis {
+                continue;
+            }
+
             let offset = index as f32 * step;
             let fade = 1.0 - (1.0 - GRID_EDGE_SHARE) * (index.abs() as f32 / GRID_LINES as f32);
             let strength = if index % GRID_MAJOR == 0 { 1.0 } else { 0.5 };
-            let (along_x, along_z, width, share) =
-                if index == 0 { (OverlayInk::AxisX, OverlayInk::AxisZ, 1.5, 1.0) } else { (OverlayInk::Grid, OverlayInk::Grid, 1.0, fade * strength) };
+            let share = fade * strength;
 
-            self.line(sight, Vec3::new(-GRID_REACH, 0.0, offset), Vec3::new(GRID_REACH, 0.0, offset), along_x, width, share);
-            self.line(sight, Vec3::new(offset, 0.0, -GRID_REACH), Vec3::new(offset, 0.0, GRID_REACH), along_z, width, share);
+            self.line(sight, Vec3::new(-GRID_REACH, 0.0, offset), Vec3::new(GRID_REACH, 0.0, offset), OverlayInk::Grid, 1.0, share);
+            self.line(sight, Vec3::new(offset, 0.0, -GRID_REACH), Vec3::new(offset, 0.0, GRID_REACH), OverlayInk::Grid, 1.0, share);
         }
-        self.line(sight, Vec3::new(0.0, -GRID_REACH, 0.0), Vec3::new(0.0, GRID_REACH, 0.0), OverlayInk::AxisY, 1.5, 1.0);
     }
 
     /// The twelve edges of a box, with a mark on each corner the camera sees when `corners` is set

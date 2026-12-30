@@ -14,6 +14,32 @@ fn node(session: &mut Session, definition: &str) -> NodeId {
 }
 
 #[test]
+fn choice_function_constants_must_fit_in_a_signed_integer() {
+    let mut session = new_session();
+    let owner = node(&mut session, "blend");
+    let mut parameters = json!({"id": owner, "param": "mode", "mode": "constant", "value": i32::MAX});
+
+    let created = execute(&mut session, "graph.node.function", &parameters).unwrap();
+    let original = session.pkg.clone();
+    let function = &session.graph().unwrap().node(owner).unwrap().functions["mode"];
+    let output = function.output.unwrap();
+    assert_eq!(function.node(output).unwrap().value, Some(Value::Int(i32::MAX)));
+
+    let beyond_limit = i32::MAX as u32 + 1;
+    parameters["value"] = json!(beyond_limit);
+    assert!(execute(&mut session, "graph.node.function", &parameters).is_err());
+    assert_eq!(session.pkg, original);
+
+    parameters["function"] = json!(FunctionGraph::constant(Value::Enum(beyond_limit)));
+    assert!(execute(&mut session, "graph.node.function", &parameters).is_err());
+    assert_eq!(session.pkg, original);
+
+    let parameters = json!({"target": created["target"], "edit": {"action": "value", "id": output, "value": Value::Enum(beyond_limit)}});
+    assert!(execute(&mut session, "graph.function.edit", &parameters).is_err());
+    assert_eq!(session.pkg, original);
+}
+
+#[test]
 fn output_size_function_controls_resolution_and_survives_sbs() {
     let mut session = new_session();
     command(&mut session, "graph.size", json!({"width": 64, "height": 64}));
@@ -272,6 +298,10 @@ fn instance_parameter_functions_work_without_stored_literals_and_use_instance_si
     source.node_mut(color).unwrap().params.insert("color_mode".into(), Value::Bool(false));
     source.node_mut(color).unwrap().functions.insert("color".into(), FunctionGraph::input("amount", ValueType::Float4));
     source.exposed.push(materialcraft_engine::core::ExposedParameter {
+        user_data: String::new(),
+        widget: None,
+        visible_if: String::new(),
+        option_values: Vec::new(),
         connectable: false,
         description: String::new(),
         editor: None,
@@ -489,4 +519,18 @@ fn input_value_default_functions_follow_the_selected_value_type() {
     let result = &session.cook().nodes[&owner];
     assert_eq!(result.error, None);
     assert_eq!(result.outputs[0].as_value(), Some(&Value::Int2([3, 5])));
+}
+
+#[test]
+fn image_input_metadata_rejects_functions() {
+    let mut session = new_session();
+    for definition in ["input_color", "input_grayscale"] {
+        let owner = node(&mut session, definition);
+        for parameter in ["description", "group", "user_data"] {
+            let function = FunctionGraph::constant(Value::Text("Metadata".into()));
+
+            assert!(execute(&mut session, "graph.node.function", &json!({"id": owner, "param": parameter, "function": function})).is_err());
+            assert!(!session.graph().unwrap().node(owner).unwrap().functions.contains_key(parameter));
+        }
+    }
 }

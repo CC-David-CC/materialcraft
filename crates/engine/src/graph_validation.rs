@@ -1,6 +1,11 @@
 use materialcraft_core::{FunctionGraph, PatternGraph, Value};
 
 fn function_structure(graph: &FunctionGraph) -> Result<(), String> {
+    // SBS stores function choice constants as signed integers
+    if graph.nodes.iter().any(|node| matches!(node.value, Some(Value::Enum(index)) if i32::try_from(index).is_err())) {
+        return Err("function choice constant exceeds the signed 32-bit integer range".into());
+    }
+
     materialcraft_nodes::function::node_types(graph)?;
     if graph.output.is_some() && materialcraft_nodes::function::output_node(graph).is_none() {
         return Err("Dot nodes cannot be function outputs".into());
@@ -31,6 +36,8 @@ fn values<'a>(values: impl Iterator<Item = &'a Value>) -> Result<(), String> {
     let mut pending: Vec<_> = values.collect();
     while let Some(value) = pending.pop() {
         match value {
+            Value::Curve(curve) if curve.points.len() > 4096 => return Err("A curve supports up to 4096 points".into()),
+            Value::Gradient(gradient) if gradient.keys.len() > 4096 => return Err("A gradient supports up to 4096 stops".into()),
             Value::Function(graph) => {
                 function_structure(graph)?;
                 pending.extend(graph.nodes.iter().filter_map(|node| node.value.as_ref()));

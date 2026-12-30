@@ -17,8 +17,7 @@ pub(super) fn definition() -> NodeDefinition {
 
 fn hsl(context: &CookContext) -> CookResult {
     let image = context.any_or(0, Kind::Color, [0.0; 4]).to_color();
-    let hue_shift = context.f("hue") * 12.0 - 6.0;
-    let [saturation_shift, lightness_shift] = ["saturation", "lightness"].map(|name| (context.f(name) - 0.5) * 2.0);
+    let [hue_shift, saturation_shift, lightness_shift] = shifts(context);
 
     Ok(vec![image.map(Kind::Color, |[red, green, blue, alpha]| {
         let gain = red.max(green).max(blue).max(1.0);
@@ -58,4 +57,10 @@ fn hsl(context: &CookContext) -> CookResult {
         let blue = (hue - 2.0 / 3.0).abs().mul_add(-6.0, 2.0);
         [channel(red), channel(green), channel(blue), alpha]
     })])
+}
+
+pub(super) fn shifts(context: &CookContext<'_>) -> [f32; 3] {
+    let hue_shift = context.f("hue") * 12.0 - 6.0;
+    let [saturation_shift, lightness_shift] = ["saturation", "lightness"].map(|name| (context.f(name) - 0.5) * 2.0);
+    [hue_shift, saturation_shift, lightness_shift]
 }

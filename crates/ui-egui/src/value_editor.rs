@@ -3,9 +3,8 @@
 //! sends them through `edit_commit::send` and the undo step closes on commit.
 
 use craft_behavior::value::EditEvents;
-use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, FieldLayout, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft_ui::form::Field;
+use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::text::{NumberField, TextField};
 use egui::Ui;
@@ -30,6 +29,15 @@ pub(crate) fn show(ui: &mut Ui, value: &Value) -> EditEvents<Value> {
 enum Parts<'a> {
     Floats(&'a mut [f32]),
     Ints(&'a mut [i32]),
+}
+
+impl Parts<'_> {
+    fn numbers(self) -> (Vec<f64>, bool) {
+        match self {
+            Self::Floats(values) => (values.iter().map(|&v| f64::from(v)).collect(), false),
+            Self::Ints(values) => (values.iter().map(|&v| f64::from(v)).collect(), true),
+        }
+    }
 }
 
 /// The components of `value` and their captions; `None` for a value that is not a number or a vector of them.
@@ -67,13 +75,76 @@ pub(crate) fn with_component(value: &Value, index: usize, number: f64) -> Value 
     value
 }
 
+/// Function constants and Input Value defaults use scalar or vector tracks. An authored clamp also bounds typing.
+pub(crate) fn literal(ui: &mut Ui, value: &Value, track: std::ops::RangeInclusive<f64>, clamp: bool) -> EditEvents<Value> {
+    let limits = match value {
+        Value::Float(_) | Value::Float2(_) | Value::Float3(_) | Value::Float4(_) => f64::from(f32::MIN)..=f64::from(f32::MAX),
+        Value::Int(_) | Value::Int2(_) | Value::Int3(_) | Value::Int4(_) => f64::from(i32::MIN)..=f64::from(i32::MAX),
+        _ => return show(ui, value),
+    };
+
+    let limits = if clamp { track.clone() } else { limits };
+    component_sliders(ui, value, None, track, limits)
+}
+
+/// A track and editable number for each component, in document order. Typing can reach the full model limits
+/// independently of the pointer grid. Only the component being edited changes.
+pub(crate) fn component_sliders(
+    ui: &mut Ui,
+    value: &Value,
+    names: Option<&[&str]>,
+    track: std::ops::RangeInclusive<f64>,
+    limits: std::ops::RangeInclusive<f64>,
+) -> EditEvents<Value> {
+    let mut shown = value.clone();
+    let Some((parts, axes)) = parts(&mut shown) else { return EditEvents::new() };
+    let (numbers, integer) = parts.numbers();
+    let named = names.is_some();
+    let names = names.unwrap_or(axes);
+    let mut events = EditEvents::new();
+    let mut rows = |ui: &mut Ui| {
+        let layout = (named && names.len() > 1).then(|| {
+            let labels = names.iter().map(|name| tr(name)).collect::<Vec<_>>();
+            crate::properties::output_size::AxisRows::new(ui, &labels, &[], false)
+        });
+        for (index, (number, name)) in numbers.iter().copied().zip(names).enumerate() {
+            let name = tr(name);
+            let row = |ui: &mut Ui| {
+                let range = crate::properties::parameter::soft_track(ui, (index, name), track.clone(), number, &limits, false);
+                let field = SliderField::new(name.to_owned(), Bind::given(number), range).layout(SliderFieldLayout::Inline).typed_range(limits.clone());
+                let field = if integer { field.step(1.0).typed_decimals(0) } else { field.step(0.001).pointer_model_step(0.001).round_trip_f32(true) };
+                crate::properties::slider_events(ui, |ui| {
+                    if let Some(layout) = &layout {
+                        let rect = layout.row(ui, index, name, "", true);
+                        field.field_sizing(Sizing::Content).show_at(ui, rect)
+                    } else {
+                        field.show(ui)
+                    }
+                })
+            };
+            let edit = if names.len() == 1 || named {
+                row(ui)
+            } else {
+                Field::new(name.to_owned()).layout(FieldLayout::Beside).show(ui, |ui, _| row(ui)).inner.unwrap_or_default()
+            };
+            events.extend(edit.map(|number| with_component(value, index, number)));
+        }
+    };
+    if names.len() == 1 {
+        rows(ui);
+    } else {
+        FieldGroup::new(tr("Components")).show(ui, |ui, _| rows(ui));
+    }
+    events
+}
+
 fn fields(ui: &mut Ui, value: &Value) -> EditEvents<Value> {
     match value {
         Value::Bool(on) => {
             let side = SideLabel::new().layout(FieldLayout::After).kind(LabelKind::Hidden);
             Field::new(tr("Value"))
                 .side(side)
-                .show(ui, |ui, _| Checkbox::new(Bind::given(*on)).label(tr("Value")).show(ui).events.map(Value::Bool))
+                .show(ui, |ui, _| crate::toolbar::checkbox::toggle(ui, tr("Value"), *on).map(Value::Bool))
                 .inner
                 .unwrap_or_default()
         }
@@ -86,15 +157,13 @@ fn fields(ui: &mut Ui, value: &Value) -> EditEvents<Value> {
 fn numbers(ui: &mut Ui, value: &Value) -> EditEvents<Value> {
     let mut shown = value.clone();
     let Some((components, captions)) = parts(&mut shown) else { return EditEvents::new() };
-    let (numbers, integer): (Vec<f64>, bool) = match components {
-        Parts::Floats(components) => (components.iter().map(|&c| f64::from(c)).collect(), false),
-        Parts::Ints(components) => (components.iter().map(|&c| f64::from(c)).collect(), true),
-    };
+    let (numbers, integer) = components.numbers();
     let mut events = EditEvents::new();
     let vector = captions.len() > 1;
     for (index, (number, caption)) in numbers.into_iter().zip(captions).enumerate() {
         let caption = tr(caption);
-        // A single number fills the row under its caption; a component carries its letter in its field's leading slot.
+
+        // Vector components use their field’s leading slot for the axis name
         let edits = if vector {
             Field::new(caption)
                 .layout(FieldLayout::Inside)
@@ -129,5 +198,5 @@ fn number_field(ui: &mut Ui, caption: &'static str, number: f64, integer: bool) 
     } else {
         field.step(0.01).max_decimals(3)
     };
-    field.show(ui).edit.events
+    crate::properties::number_events(field.show(ui), ui)
 }

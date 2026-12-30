@@ -1,6 +1,7 @@
+mod declaration;
 use crate::{
     Result, Session, cmd,
-    commands::{CommandSpec, bad, has_graph, strp},
+    commands::{CommandSpec, always, bad, has_graph, strp},
     parameter_target::ParameterTarget,
 };
 use materialcraft_core::{ExposedParameter, FunctionGraph, ParameterEditor, Value, ValueType};
@@ -8,6 +9,25 @@ use serde_json::{Value as J, json};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "graph.exposed.edit",
+            "Edit graph input",
+            [],
+            None,
+            "{document?,graph?,id,identifier?,label?,description?,group?,userData?,connectable?,visibleIf?,default?,type?,editor?,min?,max?,clamp?,step?,choices?: [[code,label]],widgetOption?: [key,value],index?}",
+            always,
+            declaration::edit
+        ),
+        cmd!(
+            "graph.exposed.reset",
+            "Reset graph input",
+            [],
+            None,
+            "{document?,graph?,id?} removes the override of one or all inputs",
+            always,
+            declaration::reset
+        ),
+        cmd!("graph.preset.edit", "Edit preset", [], None, "{document?,graph?,name,rename?,duplicate?,index?}", always, declaration::preset),
         cmd!(
             "graph.exposed.prepare",
             "Prepare graph input",
@@ -22,8 +42,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Expose parameter",
             [],
             None,
-            "{id?, label?, group?, description?, default?, min?, max?, editor?, clamp?, step?, bind?: {node, param}}",
-            has_graph,
+            "{document?, graph?, id?, label?, group?, description?, userData?, visibleIf?, connectable?, default?, min?, max?, editor?, clamp?, step?, bind?: {node, param}}",
+            always,
             add
         ),
     ]
@@ -35,11 +55,12 @@ fn prepare(session: &mut Session, parameters: &J) -> Result<J> {
 }
 
 fn add(session: &mut Session, parameters: &J) -> Result<J> {
+    let owner = crate::GraphTarget::resolve(session, parameters)?;
     let (input, target) = prepare_input(session, parameters)?;
     let value_type = ValueType::of(&input.default).ok_or_else(|| bad("graph.exposed.add", "input must have a scalar or vector type"))?;
     let identifier = input.id.clone();
-    session.edit("Expose parameter", |session| {
-        let graph = session.graph_mut()?;
+    owner.edit(session, "Expose parameter", |package| {
+        let graph = package.graph_mut(owner.graph)?;
         graph.exposed.push(input);
         if let Some(target) = target {
             target.set_function(graph, FunctionGraph::input(&identifier, value_type))?;
@@ -65,6 +86,11 @@ fn number(parameters: &J, name: &str) -> Result<Option<f32>> {
 
 fn prepare_input(session: &Session, parameters: &J) -> Result<(ExposedParameter, Option<ParameterTarget>)> {
     let command = "graph.exposed.add";
+    let owner = crate::GraphTarget::resolve(session, parameters)?;
+    let graph = owner.get(session)?;
+    if owner != crate::GraphTarget::active(session) && parameters.get("bind").is_some() {
+        return Err(bad(command, "open the source graph before exposing a node parameter"));
+    }
     let target = parameters
         .get("bind")
         .map(|binding| {
@@ -83,7 +109,7 @@ fn prepare_input(session: &Session, parameters: &J) -> Result<(ExposedParameter,
 
     let identifier = match strp(parameters, "id").map(str::trim).filter(|identifier| !identifier.is_empty()) {
         Some(identifier) => {
-            if session.graph()?.exposed.iter().any(|input| input.id == identifier) {
+            if graph.exposed.iter().any(|input| input.id == identifier) {
                 return Err(bad(command, format!("an input is already called `{identifier}`")));
             }
 
@@ -91,7 +117,6 @@ fn prepare_input(session: &Session, parameters: &J) -> Result<(ExposedParameter,
         }
         None => {
             let target = target.as_ref().ok_or_else(|| bad(command, "id is required"))?;
-            let graph = session.graph()?;
             let base = target.identifier();
             (0..=graph.exposed.len())
                 .map(|suffix| if suffix == 0 { base.to_string() } else { format!("{base}_{suffix}") })
@@ -132,13 +157,16 @@ fn prepare_input(session: &Session, parameters: &J) -> Result<(ExposedParameter,
         let (_, source) = materialcraft_eval::instance_graph(&session.pkg, node)?;
         source.exposed.iter().find(|input| input.id == target.identifier())
     });
+    let list = source_input.filter(|input| input.has_integer_list());
+    let choices = list.map_or_else(|| ParameterEditor::choices(&default), ExposedParameter::editor_choices);
     let editor = parameters
         .get("editor")
         .filter(|value| !value.is_null())
         .map(|value| serde_json::from_value::<ParameterEditor>(value.clone()).map_err(|_| bad(command, "unknown parameter editor")))
         .transpose()?
+        .or_else(|| list.map(ExposedParameter::editor))
         .or_else(|| source_input.and_then(|input| input.editor));
-    if editor.is_some_and(|editor| !ParameterEditor::choices(&default).contains(&editor)) {
+    if editor.is_some_and(|editor| !choices.contains(&editor)) {
         return Err(bad(command, "editor does not support this parameter type"));
     }
 
@@ -150,9 +178,20 @@ fn prepare_input(session: &Session, parameters: &J) -> Result<(ExposedParameter,
     } else {
         default
     };
-    let input = ExposedParameter {
+    let connectable =
+        parameters.get("connectable").map(|value| value.as_bool().ok_or_else(|| bad(command, "connectable must be a Boolean"))).transpose()?.unwrap_or(false);
+    if connectable && graph.function.is_none() {
+        return Err(bad(command, "add a value input node for a material socket"));
+    }
+
+    let mut input = ExposedParameter {
+        user_data: strp(parameters, "userData").or_else(|| source_input.map(|input| input.user_data.as_str())).unwrap_or_default().into(),
+        widget: None,
+        visible_if: strp(parameters, "visibleIf").unwrap_or_default().into(),
+        // Preserve label and value pairs only for dropdowns
+        option_values: list.filter(|_| editor == Some(ParameterEditor::Dropdown)).map_or_else(Vec::new, |input| input.option_values.clone()),
         id: identifier.clone(),
-        connectable: false,
+        connectable,
         label: strp(parameters, "label").unwrap_or_else(|| descriptor.as_ref().map_or(identifier.as_str(), |descriptor| descriptor.label.as_str())).into(),
         group: strp(parameters, "group").unwrap_or("").into(),
         description: strp(parameters, "description")
@@ -168,14 +207,20 @@ fn prepare_input(session: &Session, parameters: &J) -> Result<(ExposedParameter,
         default,
         min: number(parameters, "min")?.unwrap_or_else(|| descriptor.as_ref().map_or(0.0, |descriptor| descriptor.min)),
         max: number(parameters, "max")?.unwrap_or_else(|| descriptor.as_ref().map_or(1.0, |descriptor| descriptor.max)),
-        options: descriptor.map_or_else(Vec::new, |descriptor| descriptor.options),
+        options: if list.is_some() && editor != Some(ParameterEditor::Dropdown) {
+            Vec::new()
+        } else {
+            descriptor.map_or_else(Vec::new, |descriptor| descriptor.options)
+        },
     };
     if input.min > input.max {
         return Err(bad(command, "minimum must not exceed maximum"));
     }
+
     if input.step.is_some_and(|step| step <= 0.0) {
         return Err(bad(command, "step must be greater than zero"));
     }
 
+    input.clamp_default();
     Ok((input, target))
 }

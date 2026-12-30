@@ -42,6 +42,8 @@ craft-zip = { workspace = true }
 craft-quit = { workspace = true, features = ["ui"] }
 
 [build-dependencies]
+serde_json.workspace = true
+toml = "1"
 craft-i18n-build = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -63,8 +65,6 @@ materialcraft-automation = { workspace = true }
 # Browser file I/O (web_files.rs): async pickers and Blob downloads.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 craft-platform = { workspace = true, features = ["browser"] }
-wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Navigator"] }
 
 [dev-dependencies]
 craft-ui = { workspace = true, features = ["testing"] }
@@ -78,5 +78,10 @@ zip = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3"
 eframe = { workspace = true, features = ["x11"] }
-# Offscreen renders of the real UI (tests/snapshot.rs).
+# Offscreen UI testing and rendering.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
+# A compute device for the resident 2D view picture tests (view2d/device_display.rs).
+craft-gpu-device = { workspace = true }
+materialcraft-render = { workspace = true, features = ["test-support"] }
+# Simulate display-device teardown without a physical adapter
+wgpu = { workspace = true, features = ["noop"] }

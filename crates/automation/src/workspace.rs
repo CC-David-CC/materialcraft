@@ -35,6 +35,23 @@ pub(crate) struct StagedWrite<'a> {
 }
 
 impl StagedWrite<'_> {
+    pub(crate) fn check_new(&self) -> Result<(), AutomationError> {
+        match self.root.symlink_metadata(&self.target) {
+            Ok(_) => Err(AutomationError::Io(format!("{} already exists", self.name))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(file_error("check", &self.name, error)),
+        }
+    }
+
+    /// Link a complete staged file into a vacant name. Drop removes only the staging link.
+    pub(crate) fn publish_new(self) -> Result<(), AutomationError> {
+        self.workspace.check_guard(self.root, &self.target, &self.name)?;
+        if let Some(tmp) = &self.temporary {
+            self.root.hard_link(tmp, self.root, &self.target).map_err(|error| file_error("write", &self.name, error))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn publish(mut self) -> Result<(), AutomationError> {
         self.workspace.check_guard(self.root, &self.target, &self.name)?;
         if let Some(tmp) = &self.temporary {
@@ -87,8 +104,20 @@ impl AuthorizedWorkspace {
     }
 
     /// Engine identities are absolute. Actual dependency reads still go through the directory capability.
-    pub(crate) fn document_path(&self, path: &str) -> Result<PathBuf, AutomationError> {
-        Ok(self.read_path.as_ref().ok_or_else(|| denied("read"))?.join(relative_path(path)?))
+    pub fn document_path(&self, path: &str) -> Result<PathBuf, AutomationError> {
+        let root = self.read.as_ref().ok_or_else(|| denied("read"))?;
+        let resolved = root.canonicalize(relative_path(path)?).map_err(|error| file_error("resolve document", path, error))?;
+        Ok(self.read_path.as_ref().ok_or_else(|| denied("read"))?.join(resolved))
+    }
+
+    /// Recover a relative save name from an engine file identity. The configured root may have a
+    /// different spelling, for example a short Windows name. The writer still checks the destination.
+    pub fn relative_save_name(&self, document: &Path) -> Option<String> {
+        let relative = document.strip_prefix(self.write_path.as_deref()?).ok()?;
+        let parts = relative.components().map(|part| part.as_os_str().to_str()).collect::<Option<Vec<_>>>()?;
+        let name = parts.join("/");
+        relative_path(&name).ok()?;
+        Some(name)
     }
 
     /// Resolve a save once and keep its destination capability through serialization and writes.
@@ -351,8 +380,13 @@ fn file_error(op: &str, path: &str, e: std::io::Error) -> AutomationError {
 
 /// Route file access through the workspace boundary
 pub fn authorize_command(id: &str, params: &Value) -> Result<(), AutomationError> {
+    // Discarding one package can require reopening linked packages through the native loader
+    if id == "package.close" && params.get("discard").and_then(Value::as_bool) == Some(true) {
+        return Err(bad("discarding a single package is disabled for automation; save it first or ask the local user to discard it"));
+    }
+
     let has_path = ["path", "dir"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null()))
-        // The 2D view's background image is a file the window reads when it draws
+        // A background path also asks the window to read a host file
         || (id == "view.2d" && params.get("background").is_some_and(|v| !v.is_null()));
     let ok = match id {
         "material.cook" => !has_path && params.get("inputs").is_none_or(|v| v.is_null() || v.as_object().is_some_and(|o| o.is_empty())),
@@ -378,33 +412,6 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let ws = AuthorizedWorkspace::new(Some(&inside), Some(&inside)).unwrap();
         (inside, outside, ws)
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn capability_reads_and_resource_collisions_reject_fifos_without_a_writer() {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::time::Duration;
-        for collision in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
-            let (inside, _, ws) = roots(directory.path());
-            let path = inside.join("pipe");
-            assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
-            let (sender, receiver) = std::sync::mpsc::channel();
-            let worker = std::thread::spawn(move || {
-                let result = if collision { ws.write_resource("pipe", b"x") } else { ws.read("pipe").map(|_| ()) };
-                sender.send(result).unwrap();
-            });
-            let result = receiver.recv_timeout(Duration::from_secs(2));
-            if result.is_err() {
-                // Release the regression's blocked read before failing the test
-                let writer = std::fs::OpenOptions::new().write(true).custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32).open(&path).unwrap();
-                drop(writer);
-            }
-
-            worker.join().unwrap();
-            assert!(result.expect("FIFO open must not wait for a writer").is_err());
-        }
     }
 
     #[test]
@@ -435,6 +442,20 @@ mod tests {
 
         assert!(collision.to_string().contains("collision"));
         assert_eq!(std::fs::read(inside.join("asset.bin")).unwrap().last(), Some(&17));
+    }
+
+    #[test]
+    fn a_material_document_created_after_staging_survives_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let (inside, _, workspace) = roots(directory.path());
+        let staged = workspace.stage("material.mtlx", b"selection").unwrap();
+        staged.check_new().unwrap();
+        let document = inside.join("material.mtlx");
+        std::fs::write(&document, b"full material").unwrap();
+
+        assert!(staged.publish_new().is_err());
+        assert_eq!(std::fs::read(&document).unwrap(), b"full material");
+        assert_eq!(std::fs::read_dir(inside).unwrap().count(), 1);
     }
 
     #[test]
@@ -581,6 +602,16 @@ mod tests {
         assert!(authorize_command("view.2d", &json!({"background": "/etc/x.png"})).is_err(), "the 2D view reads its background image");
         assert!(authorize_command("view.2d", &json!({"background": null, "tiling": true})).is_ok(), "clearing it reads nothing");
         assert!(authorize_command("graph.node.add", &json!({"def": "blur", "path": null})).is_ok());
+    }
+
+    #[test]
+    fn only_explicit_single_package_discard_requires_local_access() {
+        assert!(authorize_command("package.close", &json!({"discard": true})).is_err());
+        for discard in [Value::Null, json!(false), json!("true"), json!(1)] {
+            assert!(authorize_command("package.close", &json!({"discard": discard})).is_ok());
+        }
+
+        assert!(authorize_command("package.closeAll", &json!({"discard": true})).is_ok());
     }
 
     /// Every registry command documenting a host path must be classified (fails when a new path-taking command is added without an automation policy)

@@ -34,6 +34,10 @@ impl<'a> GraphIndex<'a> {
         self.incoming.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    pub fn outgoing(&self, id: NodeId) -> &[&'a Connection] {
+        self.outgoing.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     pub fn input_of(&self, id: NodeId, port: &str) -> Option<&'a Connection> {
         self.incoming(id).iter().copied().find(|connection| connection.to_port == port)
     }

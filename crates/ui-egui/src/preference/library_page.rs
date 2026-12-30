@@ -1,12 +1,12 @@
 //! Preferences ▸ Library: the library's previews, their cache and its layout
 
+use craft_theme::Variant;
 use craft_ui::buttons::Button;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::patterns::preferences::{GroupSpec, PageSpec, PrefValue, RowKind, RowSpec};
 use egui::Ui;
 
 use super::preferences_page::{LIBRARY, LIBRARY_TITLE};
-use crate::MaterialCraftApp;
 use crate::i18n::tr;
 use crate::state::Prefs;
 
@@ -28,20 +28,24 @@ fn previews_range() -> std::ops::RangeInclusive<i64> {
 }
 
 pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
-    let rebuild = RowSpec::new(REBUILD, tr("Rebuild thumbnails"), RowKind::CustomRows).help(tr("Previews rebuild as they come into view."));
+    let rebuild =
+        RowSpec::new(REBUILD, tr("Cache maintenance"), RowKind::Custom).keywords(tr("Rebuild thumbnails")).help(tr("Previews rebuild as they come into view."));
     #[cfg(not(target_arch = "wasm32"))]
     let cache = vec![
-        rebuild,
         RowSpec::new(DISK, tr("Disk limit (MiB, 0 = off)"), RowKind::int(i64::from(prefs.library_cache.disk_mib), disk_range())),
         RowSpec::new(PREVIEWS, tr("Maximum stored previews"), RowKind::int(i64::from(prefs.library_cache.max_previews), previews_range())),
+        rebuild,
     ];
     #[cfg(target_arch = "wasm32")]
-    let cache = vec![rebuild];
+    let cache = {
+        let _ = prefs;
+        vec![rebuild]
+    };
 
     let mut page = PageSpec::new(LIBRARY, tr(LIBRARY_TITLE), Vec::new());
     page.groups = vec![
         GroupSpec::new(Some(tr("Library preview cache")), cache),
-        GroupSpec::new(Some(tr("Layout")), vec![RowSpec::new(LIST, tr("Show the library as a list"), RowKind::Bool(prefs.library_list))]),
+        GroupSpec::new(Some(tr("Layout")), vec![RowSpec::new(LIST, tr("Items"), RowKind::Custom).keywords(tr("Show the library as a list"))]),
     ];
     page
 }
@@ -66,9 +70,13 @@ pub(super) fn set(prefs: &mut Prefs, key: &str, value: PrefValue) {
 }
 
 /// The Rebuild thumbnails button throws the stored previews away at once, not on Apply: it changes no preference.
-pub(super) fn custom_row(app: &mut MaterialCraftApp, ui: &mut Ui, key: &str) -> bool {
-    if key == REBUILD && Button::new(tr("Rebuild thumbnails")).show(ui).clicked() {
-        app.run("library.cache.clear", serde_json::json!({}));
+pub(super) fn custom_row(model: &mut super::PrefsDraft<'_>, ui: &mut Ui, key: &str) -> bool {
+    if key == LIST {
+        return super::check(ui, tr("Show the library as a list"), &mut model.draft_mut().prefs.library_list);
+    }
+
+    if key == REBUILD && Button::new(tr("Rebuild thumbnails")).variant(Variant::PRIMARY).show(ui).clicked() {
+        model.app.run("library.cache.clear", serde_json::json!({}));
     }
     false
 }
@@ -76,4 +84,6 @@ pub(super) fn custom_row(app: &mut MaterialCraftApp, ui: &mut Ui, key: &str) -> 
 pub(super) fn reset(prefs: &mut Prefs, defaults: &Prefs) {
     prefs.library_cache = defaults.library_cache;
     prefs.library_list = defaults.library_list;
+    prefs.library_icons = defaults.library_icons;
+    prefs.library_labels = defaults.library_labels;
 }

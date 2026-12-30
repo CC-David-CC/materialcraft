@@ -55,6 +55,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::resource_commands::specs());
         v.extend(crate::package_commands::specs());
         v.extend(crate::package_file_commands::specs());
+        v.extend(crate::package_property_commands::specs());
         v.extend(crate::folder_commands::specs());
         v.extend(crate::folder_property_commands::specs());
         v.extend(crate::explorer_clipboard_commands::specs());
@@ -72,6 +73,10 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::graph_grid_commands::specs());
         v.extend(crate::embedded_edit_commands::specs());
         v.extend(crate::graph_cmds::specs());
+        v.extend(crate::graph_tabs::specs());
+        v.extend(crate::graph_search_commands::specs());
+        v.extend(crate::graph_search_commands::cleanup_specs());
+        v.extend(crate::layered_psd_commands::specs());
         v.extend(crate::exposed_input_commands::specs());
         v.extend(crate::graph_property_commands::specs());
         v.extend(crate::alignment_commands::specs());
@@ -88,6 +93,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::node_graph_commands::specs());
         v.extend(crate::pattern_graph_commands::specs());
         v.extend(crate::connection_commands::specs());
+        v.extend(crate::image_input_commands::specs());
         v.extend(crate::value_input_commands::specs());
         v.extend(crate::view_cmds::specs());
         v.extend(crate::display_cmds::specs());
@@ -105,10 +111,19 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 
 /// Run a command by id with JSON params (empty params = defaults, never a dialog)
 pub fn execute(s: &mut Session, id: &str, params: &J) -> Result<J> {
+    let result = run(s, id, params);
+
+    // Whatever the command opened, removed, renamed or restored, the graph tabs follow it
+    s.sync_graph_tabs();
+    result
+}
+
+fn run(s: &mut Session, id: &str, params: &J) -> Result<J> {
     let spec = find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
     if matches!(id, "edit.delete" | "edit.deleteRelink") && params.get("wires").is_some_and(|wires| wires.as_array().is_none_or(|wires| !wires.is_empty())) {
         return crate::edit_cmds::delete_with_wires(s, id, params);
     }
+
     if let Some(result) = crate::selection_commands::execute(s, id, params) {
         return result;
     }
@@ -204,6 +219,11 @@ pub(crate) fn point(p: &J, key: &str) -> Option<[f32; 2]> {
     let x = a.first()?.as_f64()? as f32;
     let y = a.get(1)?.as_f64()? as f32;
     (x.is_finite() && y.is_finite()).then_some([x, y])
+}
+
+/// Snap only requested positions so unrelated edits preserve off-grid coordinates.
+pub(crate) fn snap_at(session: &Session, parameters: &J, at: [f32; 2]) -> [f32; 2] {
+    crate::graph_grid::snap_position(at, session.snap_grid(boolp(parameters, "snapToGrid").unwrap_or(false)))
 }
 
 /// Automation requests are separate undo steps unless the caller explicitly groups a gesture

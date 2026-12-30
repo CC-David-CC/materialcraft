@@ -187,7 +187,7 @@ fn a_bake_reuses_an_unchanged_preview_instance() {
     let mut session = Session::new(package);
     session.cook();
 
-    let bake = crate::MaterialOptions::default().cook_outputs(&session, 0, None).unwrap();
+    let bake = crate::MaterialOptions::default().cook_outputs(&session, &crate::ExportRequest::new(0)).unwrap();
 
     assert!(bake.nodes[&instance].cached);
     assert_eq!(bake.image(output, 0).unwrap().data(), session.cook_full(0).image(output, 0).unwrap().data());
@@ -208,7 +208,7 @@ fn a_bake_acquires_stamp_inputs_afresh_after_an_editor_precision_change() {
     let oracle = session.cook_full(0);
     let fresh = oracle.image(output, 0).unwrap().data();
 
-    let bake = crate::MaterialOptions::default().cook_outputs(&session, 0, None).unwrap();
+    let bake = crate::MaterialOptions::default().cook_outputs(&session, &crate::ExportRequest::new(0)).unwrap();
 
     assert_ne!(session.cooked.image(output, 0).unwrap().data(), fresh);
     assert_eq!(bake.image(output, 0).unwrap().data(), fresh);
@@ -325,6 +325,26 @@ mod merge_tests {
 }
 
 #[test]
+fn failed_package_edits_restore_the_header_in_active_and_inactive_documents() {
+    let mut session = crate::sample_session();
+    let original = session.document_id;
+    session.pkg.format_version = Some("0.1.3".into());
+    for inactive in [false, true] {
+        if inactive {
+            session.open_package(Package::new("Other"), None).unwrap();
+            assert_ne!(session.document_id, original);
+        }
+        let result: crate::Result<()> = session.edit_package(original, "Failed edit", None, |pkg| {
+            pkg.format_version = None;
+            Err(crate::EngineError::Other("failed".into()))
+        });
+
+        assert!(result.is_err());
+        assert_eq!(session.package(original).unwrap().format_version.as_deref(), Some("0.1.3"));
+    }
+}
+
+#[test]
 fn failed_merged_edits_restore_clean_flags_and_history() {
     let mut s = crate::sample_session();
     s.edit_merged("k", "Set", |_| Ok(())).unwrap();
@@ -377,11 +397,15 @@ mod group_tests {
     fn a_failing_group_restores_everything_and_records_nothing() {
         let (mut s, a, b) = two_nodes();
         let base = s.history().len();
+        s.pkg.format_version = Some("0.1.3".into());
         let r: Result<(), EngineError> = s.group("Rewire", |s| {
             execute(s, "graph.connect", &json!({"from": a, "to": b, "toPort": "input"}))?;
+            s.pkg.format_version = None;
             Err(EngineError::Other("boom".into()))
         });
+
         assert!(r.is_err());
+        assert_eq!(s.pkg.format_version.as_deref(), Some("0.1.3"));
         assert_eq!(s.history().len(), base);
         assert!(s.graph().unwrap().connections.is_empty());
     }
@@ -515,4 +539,142 @@ fn cancel_edit_rolls_back_a_gesture_with_its_modified_flag() {
     assert!(!s.modified);
     assert_eq!(s.history(), history, "a cancelled gesture leaves no undo step");
     assert!(!s.cancel_edit(), "nothing is left to cancel");
+}
+
+#[path = "session/retired_plane.rs"]
+mod retired_plane;
+
+#[test]
+fn seed_edit_releases_superseded_device_planes_but_keeps_both_previews() {
+    use materialcraft_core::{MaterialChannel, OutputFormat};
+    use materialcraft_eval::NodeOutput;
+    use materialcraft_nodes::atomic::MaterialImage;
+    use std::sync::Arc;
+
+    let mut session = crate::new_session();
+    let graph = &mut session.pkg.graphs[0];
+    graph.size = [4; 2];
+    let [intermediate, pinned, material] = std::array::from_fn(|_| graph.add_node("uniform", [0.0; 2]));
+    session.cook();
+    session.view2d.node = Some(pinned);
+    session.material_preview.channels.insert(MaterialChannel::Height, crate::MaterialSource { graph: 0, node: material, port: "output".into() });
+    let [old, image, channel] = [intermediate, pinned, material].map(|id| {
+        let device = Arc::new(MaterialImage::new([1; 2], Kind::Gray, OutputFormat::F32, Arc::new(retired_plane::RetiredPlane), || None));
+        let weak = Arc::downgrade(&device);
+        session.cooked.nodes.get_mut(&id).unwrap().outputs = Arc::new(vec![NodeOutput::Device(device)]);
+        weak
+    });
+
+    let footprint = crate::inspect::preview_device_images(&session);
+    let alias = session.cooked.nodes[&material].clone();
+    session.material_cooked.entry(1).or_default().nodes.insert(material, alias);
+    assert_eq!(crate::inspect::preview_device_images(&session), footprint);
+    session.material_cooked.clear();
+    crate::execute(&mut session, "graph.seed", &serde_json::json!({"seed": 18})).unwrap();
+    let remaining = crate::inspect::preview_device_images(&session);
+    assert!(remaining.0 < footprint.0 && remaining.1 < footprint.1);
+    assert!(old.upgrade().is_none());
+    assert!(image.upgrade().is_some() && channel.upgrade().is_some());
+    session.cook();
+    assert!(image.upgrade().is_none() && channel.upgrade().is_none());
+    assert!(session.cooked.image(intermediate, 0).is_some());
+}
+
+#[test]
+fn changing_a_linked_source_and_rewiring_invalidate_the_published_plan() {
+    use materialcraft_core::{Graph, GraphInstance, GraphPort, Value};
+    use std::sync::Arc;
+    let mut library = Package::new("Library");
+    let mut source = Graph::new("Source");
+    let fill = source.add_node("uniform", [0.0; 2]);
+    source.node_mut(fill).unwrap().params.insert("color".into(), Value::Color([0.3; 4]));
+    let out = source.add_node("output", [0.0; 2]);
+    source.node_mut(out).unwrap().params.insert("identifier".into(), Value::Text("field".into()));
+    source.connect(fill, "output", out, "input").unwrap();
+    library.graphs.push(source);
+    let mut root = Graph::new("Caller");
+    root.size = [5; 2];
+    let call = root.add_node("graph_instance", [0.0; 2]);
+    root.node_mut(call).unwrap().instance = Some(GraphInstance {
+        graph: "Source".into(),
+        package: "library".into(),
+        outputs: vec![GraphPort { identifier: "field".into(), type_code: 1 }],
+        label: String::new(),
+        inputs: vec![],
+        defaults: Default::default(),
+    });
+    let other = root.add_node("uniform", [0.0; 2]);
+    let target = root.add_node("output", [0.0; 2]);
+    root.connect(call, "field", target, "input").unwrap();
+    let mut pkg = Package::new("Document");
+    pkg.dependencies.insert("library".into(), Arc::new(library));
+    pkg.graphs.push(root);
+    let mut session = Session::new(pkg);
+
+    // Only the published preview can still own a complete result
+    session.cache.lock().unwrap().set_limit(1);
+    let initial = session.cook().image(target, 0).unwrap().clone();
+    session.pkg.graphs[0].node_mut(other).unwrap().params.insert("color".into(), Value::Color([0.9; 4]));
+    let edited = session.cook();
+
+    assert!(edited.nodes[&call].cached && edited.nodes[&target].cached && !edited.nodes[&other].cached);
+
+    let next = Arc::make_mut(session.pkg.dependencies.get_mut("library").unwrap());
+    next.graphs[0].node_mut(fill).unwrap().params.insert("color".into(), Value::Color([0.5; 4]));
+    let rebuilt = session.cook().image(target, 0).unwrap().clone();
+
+    assert_ne!(rebuilt, initial);
+
+    let edge = &mut session.pkg.graphs[0].connections[0];
+    edge.from = other;
+    edge.from_port = "output".into();
+    let rewired = session.cook();
+
+    assert_eq!(rewired.image(target, 0), rewired.image(other, 0));
+    assert_ne!(rewired.image(target, 0), Some(&rebuilt));
+
+    session.cache.lock().unwrap().clear();
+
+    assert!(!session.cook().nodes[&call].cached);
+
+    session.cache.lock().unwrap().set_limit(0);
+
+    assert!(!session.cook().nodes[&call].cached);
+}
+
+#[path = "session/rebuild_probe.rs"]
+mod rebuild_probe;
+
+#[test]
+fn disabling_history_releases_intermediates_before_the_next_allocation() {
+    use materialcraft_core::OutputFormat;
+    use materialcraft_eval::NodeOutput;
+    use materialcraft_nodes::atomic::MaterialImage;
+    use std::sync::{Arc, atomic::Ordering};
+
+    let mut session = crate::new_session();
+    let graph = &mut session.pkg.graphs[0];
+    graph.size = [4; 2];
+    let [source, visible] = std::array::from_fn(|_| graph.add_node("uniform", [0.0; 2]));
+    session.cook();
+    session.view2d.node = Some(visible);
+
+    let [intermediate, displayed] = [source, visible].map(|id| {
+        let image = Arc::new(MaterialImage::new([1; 2], Kind::Gray, OutputFormat::F32, Arc::new(retired_plane::RetiredPlane), || None));
+        let weak = Arc::downgrade(&image);
+        session.cooked.nodes.get_mut(&id).unwrap().outputs = Arc::new(vec![NodeOutput::Device(image)]);
+        weak
+    });
+    let probe = Arc::new(rebuild_probe::RebuildProbe { intermediate, displayed, released_before_rebuild: false.into() });
+    session.blur_executor = Some(probe.clone());
+
+    crate::execute(&mut session, "session.resources", &serde_json::json!({"cacheMib": 0})).unwrap();
+
+    assert!(probe.intermediate.upgrade().is_some() && probe.displayed.upgrade().is_some());
+
+    let cooked = session.cook();
+
+    assert!(probe.released_before_rebuild.load(Ordering::Relaxed));
+    assert!(probe.displayed.upgrade().is_none());
+    assert!(cooked.image(source, 0).is_some() && cooked.image(visible, 0).is_some());
 }

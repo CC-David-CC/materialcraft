@@ -6,7 +6,7 @@ use std::{
 
 /// Short-lived results shared by independent branches until the traversal commits to history.
 pub(crate) struct CookReuse {
-    enabled: bool,
+    pub(crate) history_limit: usize,
     parallel: bool,
     generation: u64,
     state: Mutex<Results>,
@@ -29,8 +29,8 @@ impl Drop for Pending<'_> {
 }
 
 impl CookReuse {
-    pub(crate) fn new(enabled: bool, parallel: bool, generation: u64) -> Self {
-        Self { enabled, parallel, generation, state: Mutex::default(), ready: Condvar::new() }
+    pub(crate) fn new(history_limit: usize, parallel: bool, generation: u64) -> Self {
+        Self { history_limit, parallel, generation, state: Mutex::default(), ready: Condvar::new() }
     }
 
     fn state(&self) -> MutexGuard<'_, Results> {
@@ -38,7 +38,7 @@ impl CookReuse {
     }
 
     pub(crate) fn lookup(&self, key: u64, cache: &Mutex<Cache>) -> (Option<CachedOutputs>, Option<Pending<'_>>) {
-        if !self.enabled {
+        if self.history_limit == 0 {
             return (None, None);
         }
         let mut state = self.state();
@@ -62,8 +62,15 @@ impl CookReuse {
         }
     }
 
+    /// Drop the local copy when the last consumer finishes
+    pub(crate) fn release(&self, key: u64) {
+        if self.history_limit != 0 {
+            self.state().produced.remove(&key);
+        }
+    }
+
     pub(crate) fn record(&self, result: &NodeResult) {
-        if self.enabled && !result.cached && result.error.is_none() {
+        if self.history_limit != 0 && !result.cached && result.error.is_none() {
             self.state().produced.insert(result.key, CachedOutputs { values: result.outputs.clone(), bases: result.output_bases.clone() });
         }
     }

@@ -1,8 +1,12 @@
 use super::{EvaluationContext, EvaluationState};
-use crate::{CookContext, CookResult};
+use crate::{
+    CookContext, CookResult,
+    atomic::{BlurExecution, BlurExecutor, ComputedImage},
+};
 use craft_texture::{Image, Kind, Limits};
-use materialcraft_core::Value;
+use materialcraft_core::{OutputFormat, Value};
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn pixel(value: Value, gray: bool) -> Result<[f32; 4], String> {
     let values = super::value_type::floats(&value)?;
@@ -120,7 +124,30 @@ impl<'a> PixelKernel<'a> {
 
 /// Cook the image and report published inputs read by the compiled pixel function.
 pub fn pixel_processor_with_dependencies(context: &CookContext) -> Result<(Image, bool), String> {
+    let (image, bound, _) = pixel_processor_with_executor(context, None, None)?;
+    Ok((image.into_host().ok_or("pixel processor returned no host image")?, bound))
+}
+
+/// Cook using the native device when its scalar program matches the CPU representation.
+pub fn pixel_processor_with_executor(
+    context: &CookContext,
+    executor: Option<&dyn BlurExecutor>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
     let kernel = PixelKernel::new(context)?;
+    if kernel.kind == Kind::Gray
+        && matches!(context.format, OutputFormat::Inherit | OutputFormat::U8 | OutputFormat::U16)
+        && let Some(executor) = executor
+        && let Some(shader) = super::pixel_shader::compile_pixel_shader(&kernel.program, &kernel.frame)
+        && let Some((image, execution)) = executor.pixel_processor(&shader, [kernel.width, kernel.height], context.format, cancel)
+    {
+        return Ok((ComputedImage::Device(image), kernel.program.reads_graph_parameter(kernel.frame.variables), Some(execution)));
+    }
+
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("cook cancelled".into());
+    }
+
     let row_len = kernel.width as usize * kernel.kind.channels();
     let mut data = vec![0.0; row_len * kernel.height as usize];
     if kernel.axes[1] {
@@ -130,7 +157,8 @@ pub fn pixel_processor_with_dependencies(context: &CookContext) -> Result<(Image
         kernel.fill(&mut EvaluationState::default(), 0, 0, first)?;
         rest.par_chunks_mut(row_len).for_each(|row| row.copy_from_slice(first));
     }
-    kernel.finish(data)
+    let (image, bound) = kernel.finish(data)?;
+    Ok((ComputedImage::Host(image), bound, None))
 }
 
 /// Cooperatively evaluate full-size editor pixels on a single-threaded host.

@@ -160,12 +160,14 @@ All file names are `materialcraft-<version>-<platform>-<arch>.<ext>`, written to
 
 | Platform | Artifacts | Script |
 |---|---|---|
-| macOS universal (`macos-15-xlarge`) | `-macos-universal.dmg` (`MaterialCraft.app`), `materialcraft-cli-<version>-macos-universal.zip` | `packaging/macos/package.sh`, `verify.sh` |
+| macOS, each architecture (`macos-15-xlarge`) | `-macos-<arch>.dmg` (`MaterialCraft.app`), `materialcraft-cli-<version>-macos-<arch>.zip` | `packaging/macos/package.sh`, `verify.sh` |
 | Windows x64, x86, arm64 | `-windows-<arch>.msi`, `-windows-<arch>-portable.zip` | `packaging/windows/package.ps1` |
 | Linux x86_64, aarch64 (Ubuntu 22.04, glibc 2.35) | `.AppImage` + `.AppImage.zsync`, `.deb`, `.rpm`, `.tar.gz` | `packaging/linux/package.sh` |
 | Flatpak x86_64, aarch64 | `-linux-<arch>.flatpak`, repackaged from the Linux tarball | `packaging/linux/flatpak-bundle.sh` |
 | FreeBSD x86_64 (15.1 VM on `github-ubuntu-16core`, shared 15.1-STABLE target) | `-freebsd-x86_64.tar.gz` | `packaging/freebsd/package.sh` |
 | Web | `materialcraft-web-<version>.zip` (trunk, `wasm-release` profile; hosting notes in `packaging/web/README.md`) | `packaging/web/package.sh` |
+
+For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
 
 Every desktop package ships both binaries, `materialcraft` and `materialcraft-cli` (on macOS the CLI
 is its own zip next to the DMG). Release builds pass the craft-fonts reference (`CRAFT_FONTS_REF` in `release.yml`); MaterialCraft
@@ -230,11 +232,14 @@ artwork and keep `ATTRIBUTION.md` in step. See `assets/app-icon/README.md`.
 - `bash packaging/linux/apprun-test.sh` and `bash packaging/freebsd/package.sh --dry-run` run
   anywhere with bash.
 - `packaging/macos/package.sh --arch aarch64` on a Mac builds an ad-hoc signed DMG.
-- `pwsh packaging/windows/package.ps1 -Arch x64` on Windows (needs WiX 5.0.2) builds an unsigned
-  MSI and portable zip. Use PowerShell 7 as CI does: Windows PowerShell 5.1 with redirected output
-  turns cargo's stderr into an error, so there build with cargo first and pass `-SkipBuild`.
+- `pwsh packaging/windows/package.ps1 -Arch x64` on Windows builds an unsigned MSI and portable zip.
+  Install WiX 5.0.2 and `WixToolset.UI.wixext/5.0.2`. Use PowerShell 7 as CI does.
+  In Windows PowerShell 5.1 with redirected output, build with Cargo first and pass `-SkipBuild`
+  to avoid treating Cargo's stderr output as an error.
 - `.github/workflows/packaging-lint.yml` runs actionlint, shellcheck, the PowerShell parser and
-  the desktop/AppStream/Flatpak validators on every change to `packaging/` or the workflows.
+  the desktop/AppStream/Flatpak validators on changes to `packaging/` or the workflows.
+  On Windows it also builds x64, x86 and arm64 MSI fixtures and runs the
+  [installation policy checks](../packaging/windows/INSTALLATION.md) without a Rust build.
 
 ## Flatpak OCI images
 

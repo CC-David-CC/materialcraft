@@ -1,4 +1,4 @@
-use super::{EvaluationState, Program, flush_subnormal, instruction::Instruction};
+use super::{EvaluationState, ProgramCode, flush_subnormal, instruction::Instruction};
 use materialcraft_core::Value;
 
 /// A scalar sum returned by the loop body. Only its final addition may read the accumulated value.
@@ -8,7 +8,7 @@ pub(super) struct LoopSum {
 }
 
 impl LoopSum {
-    pub(super) fn identify(program: &Program, instruction: &Instruction) -> Option<Self> {
+    pub(super) fn identify(program: &ProgramCode, instruction: &Instruction) -> Option<Self> {
         if instruction.definition.id != "while" {
             return None;
         }
@@ -69,7 +69,7 @@ fn refers_to(op: &Instruction, name: &str) -> bool {
         && matches!(&op.value, Some(Value::Text(variable)) if variable == name)
 }
 
-fn call_uses(program: &Program, name: &str) -> bool {
+fn call_uses(program: &ProgramCode, name: &str) -> bool {
     // Calls have already passed the compiler's depth and expanded instruction limits.
     program.instructions.iter().any(|op| refers_to(op, name) || op.call.as_ref().is_some_and(|call| super::with_call_stack(|| call_uses(&call.program, name))))
 }

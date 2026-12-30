@@ -1,5 +1,7 @@
 # MaterialCraft optimization results
 
+The [native GPU history](gpu-preview-history.md) records FX-Map, device recovery and cache ownership findings. The [pressure replay](gpu-preview-replay.md) compares edits on three materials at 1K and 2K. [Individual samples](gpu-cache-samples.jsonl)
+
 The native Windows review compares the original CPU build, the published draft and the revised release. It includes editor delivery, preview-cache validation, physical GPU routing, process memory and all nine Bricks map hashes. [Windows measurements](windows.md)
 
 MaterialCraft #400 uses craft-libs `b8c29958`, egui `079906a4` and winit `3fd7ae64`. Its cache, thumbnail queue, editor and application Vulkan/DX12 filters run on those pins. The published measurements of the shared display device, packed filters, warm uploads, widget geometry cache and EXR streaming came from local pairings of #7139. The Windows replay used egui `c4550042` and winit `3fd7ae64`. The next dependency update needs the merged craft-libs revision together with compatible egui and winit revisions. [Historical Windows pairing](windows.md#pair-the-two-drafts-locally) · [Library results](https://github.com/storytold/craft-libs/pull/7139#issuecomment-7601963766)

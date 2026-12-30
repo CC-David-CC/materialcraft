@@ -12,7 +12,7 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::style::TypeRole;
 use egui::Ui;
 use materialcraft_engine::{
-    core::{BaseParameter, FunctionGraph, Graph, Node, NodeId, ParameterInheritance, Value, ValueType},
+    core::{BaseParameter, FunctionGraph, Graph, Node, NodeId, ParameterInheritance, Value, ValueType, exposed_label},
     nodes::ParameterDescriptor,
 };
 use serde_json::json;
@@ -32,6 +32,8 @@ enum Action {
     Expose,
     /// Bind the parameter to the exposed input of that id.
     Bind(String),
+    /// Detach the driver while retaining its authored fallback.
+    Restore,
     /// Restore the default.
     Reset,
 }
@@ -65,8 +67,18 @@ fn bound<'n>(node: &'n Node, id: &str, base: Option<BaseParameter>, graph: Optio
         .or_else(|| base.is_none().then(|| node.bindings.get(id).map(String::as_str)).flatten())
 }
 
+pub(super) fn specific_changed(saved: &Node, node: &Node, id: &str) -> bool {
+    saved.params.get(id) != node.params.get(id) || saved.functions.get(id) != node.functions.get(id) || saved.bindings.get(id) != node.bindings.get(id)
+}
+
+pub(super) fn base_changed(saved: &Node, node: &Node, parameter: BaseParameter) -> bool {
+    parameter.value(&saved.base) != parameter.value(&node.base)
+        || parameter.inheritance(&saved.base) != parameter.inheritance(&node.base)
+        || saved.base.functions.get(&parameter) != node.base.functions.get(&parameter)
+}
+
 /// The cooked value of a parameter, when the preview is current and the node cooked without error.
-fn evaluated(app: &MaterialCraftApp, node: NodeId, id: &str, base: Option<BaseParameter>) -> Option<Value> {
+pub(super) fn evaluated(app: &MaterialCraftApp, node: NodeId, id: &str, base: Option<BaseParameter>) -> Option<Value> {
     crate::cook::preview_ready(app)
         .then(|| app.session.cooked.nodes.get(&node))
         .flatten()
@@ -88,24 +100,27 @@ fn actions(
     let bound = bound(node, &descriptor.id, base, graph);
     let driven = function.is_some() || bound.is_some();
     let can_capture = function.is_none() || evaluated.is_some();
-    let mut rows: Vec<MenuRow<Action>> =
-        vec![Entry::new(Action::Empty, tr("Empty function")).into(), Entry::new(Action::Constant, tr("Constant value")).enabled(can_capture).into()];
+    let mut rows: Vec<MenuRow<Action>> = vec![
+        Entry::new(Action::Empty, tr("Empty function")).icon(IconId::new("mc-empty-color")).into(),
+        Entry::new(Action::Constant, tr("Constant value")).icon(IconId::new("mc-constant-color")).enabled(can_capture).into(),
+    ];
     if driven {
-        rows.push(Entry::new(Action::EditFunction, tr("Edit function")).into());
+        rows.push(Entry::new(Action::EditFunction, tr("Edit function")).icon(IconId::new("mc-edit-graph")).into());
+        rows.push(Entry::new(Action::Restore, tr("Use stored value")).into());
     }
     if let Some(input) = bound {
-        rows.push(Entry::new(Action::EditInput, format!("{}: {input}", tr("Edit exposed input"))).into());
+        rows.push(Entry::new(Action::EditInput, format!("{}: {input}", tr("Edit exposed input"))).icon(IconId::new("mc-edit-graph")).into());
     }
     if base.is_none() {
         rows.push(Entry::separator().into());
-        rows.push(Entry::new(Action::Expose, tr("Expose as new graph input")).enabled(can_capture).into());
+        rows.push(Entry::new(Action::Expose, tr("Expose as graph input")).icon(IconId::new("mc-expose-color")).enabled(can_capture).into());
         let inputs: Vec<MenuRow<Action>> = graph
             .map(|graph| {
                 graph
                     .exposed
                     .iter()
                     .filter(|input| ValueType::of(&input.default) == ValueType::of(&descriptor.default))
-                    .map(|input| Entry::new(Action::Bind(input.id.clone()), input.label.clone()).into())
+                    .map(|input| Entry::new(Action::Bind(input.id.clone()), exposed_label(input).to_owned()).icon(IconId::new("mc-chain")).into())
                     .collect()
             })
             .unwrap_or_default();
@@ -114,8 +129,99 @@ fn actions(
         }
     }
     rows.push(Entry::separator().into());
-    rows.push(Entry::new(Action::Reset, tr("Reset to default")).into());
+    rows.push(Entry::new(Action::Reset, tr("Reset to default")).icon(IconId::new("mc-reset-color")).into());
     rows
+}
+
+/// A pinned graph can edit its own drivers without switching the active canvas.
+/// Never capture the active graph's cooked result for a different owner.
+pub(super) fn background(
+    app: &mut MaterialCraftApp,
+    ui: &mut Ui,
+    target: materialcraft_engine::GraphTarget,
+    node: &Node,
+    descriptor: &ParameterDescriptor,
+    base: Option<BaseParameter>,
+) -> bool {
+    let driver = function(node, &descriptor.id, base);
+    let owner = target.get(&app.session).ok();
+    let link = bound(node, &descriptor.id, base, owner);
+    let driven = driver.is_some() || link.is_some();
+    let label = tr(&descriptor.label);
+    let button_name = format!("{}: {}", tr("Parameter actions"), label);
+    let button = action_button("mc-menu", &button_name).show(ui);
+    let menu = Menu::new(button_name).opened_by(&button.response, Trigger::Press).show(ui, |ui, _| {
+        let mut rows: Vec<MenuRow<Action>> = vec![Entry::new(Action::Empty, tr("Empty function")).into()];
+        if driven {
+            rows.push(Entry::new(Action::Restore, tr("Use stored value")).into());
+        } else {
+            rows.push(Entry::new(Action::Constant, tr("Constant value")).into());
+        }
+        if base.is_none()
+            && let Some(graph) = owner
+        {
+            let inputs: Vec<_> = graph
+                .exposed
+                .iter()
+                .filter(|input| ValueType::of(&input.default) == ValueType::of(&descriptor.default))
+                .map(|input| Entry::new(Action::Bind(input.id.clone()), exposed_label(input).to_owned()).into())
+                .collect();
+            if !inputs.is_empty() {
+                rows.push(MenuRow::Submenu(tr("Bind to input").into(), inputs));
+            }
+        }
+        rows.push(Entry::new(Action::Reset, tr("Reset to default")).into());
+        menu_rows(ui, &rows)
+    });
+    if let Some(picked) = menu.inner.flatten() {
+        let mut params = json!({"document":target.document,"graph":target.graph,"id":node.id,"param":descriptor.id,"base":base.is_some()});
+        let command = match picked {
+            Action::Bind(id) => {
+                params["input"] = json!(id);
+                "graph.node.bind"
+            }
+            Action::Restore => {
+                params["remove"] = json!(true);
+                "graph.node.function"
+            }
+            Action::Reset => "graph.node.reset",
+            Action::Empty | Action::Constant => {
+                params["mode"] = json!(if picked == Action::Empty { "empty" } else { "constant" });
+                "graph.node.function"
+            }
+            _ => return driven,
+        };
+        app.run(command, params);
+    }
+    if let Some(input) = link {
+        Text::new(format!("{} · {}", tr("Exposed input"), input)).show(ui);
+    }
+    if let Some(function) = driver {
+        super::function_card::editor(app, ui, target, node.id, &descriptor.id, function, Some(base.is_some()));
+    }
+    if driven {
+        let fallback = base.map(|p| p.value(&node.base));
+        let stored = fallback.as_ref().or_else(|| node.params.get(&descriptor.id)).unwrap_or(&descriptor.default);
+        super::display_value(ui, label, stored);
+        Text::new(tr("Stored value. Open this graph to evaluate the driver.")).role(TypeRole::Caption).show(ui);
+    }
+    driven
+}
+
+/// Compact trailing actions leave space for the translated caption at narrow dock widths.
+fn action_button(icon: &'static str, label: &str) -> IconButton<'static> {
+    crate::toolbar::option_button(IconId::new(icon)).label(label.to_owned())
+}
+
+pub(super) fn randomize_button(ui: &mut Ui) -> bool {
+    let name = tr("New random seed");
+    action_button("mc-shuffle", name).tooltip(name).show(ui).clicked()
+}
+
+pub(super) fn random_seed(salt: u64) -> u64 {
+    const SEED_MULTIPLIER: u64 = 2_654_435_761;
+    const SEED_COUNT: u64 = 1000;
+    (crate::now_ms() as u64 ^ salt).wrapping_mul(SEED_MULTIPLIER) % SEED_COUNT
 }
 
 /// One parameter's row, as production's: `literal`'s caption line and control, or the label's line alone (in the accent
@@ -127,18 +233,23 @@ pub(super) fn row(
     ui: &mut Ui,
     node: &Node,
     descriptor: &ParameterDescriptor,
-    base: Option<BaseParameter>,
+    base: Option<(BaseParameter, bool)>,
     mut literal: impl FnMut(&mut MaterialCraftApp, &mut Ui, super::parameter::Actions<'_>),
 ) -> bool {
+    super::caption::function_parameter(ui);
+    let accepts_input = base.is_some_and(|(_, accepts)| accepts);
+    let base = base.map(|(parameter, _)| parameter);
     let (function, bound) = {
         let graph = app.session.graph().ok();
         (function(node, &descriptor.id, base), bound(node, &descriptor.id, base, graph))
     };
     let driven = function.is_some() || bound.is_some();
-    let evaluated = evaluated(app, node.id, &descriptor.id, base);
-    let rows = actions(node, descriptor, base, app.session.graph().ok(), evaluated.as_ref());
+    // A closed parameter menu needs neither its translated rows nor a scan
+    // of every exposed input for the binding submenu.
+    let graph = app.session.graph().ok().cloned();
+    let cooked = driven.then(|| evaluated(app, node.id, &descriptor.id, base)).flatten();
 
-    // A request naming this row opens its menu; the request stays until that menu reports closed.
+    // Keep the scripted request until its menu closes
     let request =
         app.hooks.parameter_menu.as_ref().is_some_and(|request| request.node == node.id && request.param == descriptor.id && request.base == base.is_some());
     let inheritance_request = request && base.is_some() && app.hooks.parameter_menu.as_ref().is_some_and(|request| request.inheritance);
@@ -146,7 +257,7 @@ pub(super) fn row(
         app.hooks.parameter_menu_shown = true;
     }
 
-    // The open binding exists only while a request holds the menu open; the user opens it through its button.
+    // Only scripted requests hold the menu open
     let hold_actions = request && !inheritance_request;
     let mut menu_open = hold_actions;
     let mut inheritance_menu_open = inheritance_request;
@@ -155,29 +266,37 @@ pub(super) fn row(
     let mut inheritance_picked = None;
     let mut menu_closed = false;
     let label = tr(&descriptor.label).to_owned();
-    // The caption this row draws (a base or driven parameter's) is italic with " *" while the value is unsaved.
+
+    // Unsaved base and driven values share the italic caption and asterisk
     let unsaved = super::caption::saved_node(app, node.id).is_some_and(|saved| match base {
-        Some(parameter) => parameter.value(&saved.base) != parameter.value(&node.base),
-        None => saved.params.get(&descriptor.id) != node.params.get(&descriptor.id),
+        Some(parameter) => base_changed(saved, node, parameter),
+        None => specific_changed(saved, node, &descriptor.id),
     });
     let actions_name = format!("{}: {}", tr("Parameter actions"), descriptor.label);
+    let mut randomize_seed = false;
     ui.push_id((node.id, base.is_some(), &descriptor.id), |ui| {
         let mut actions = |ui: &mut Ui| {
+            if base == Some(BaseParameter::RandomSeed) && !driven {
+                randomize_seed |= randomize_button(ui);
+            }
             if let Some(parameter) = base {
                 let held = inheritance_request.then_some(&mut inheritance_menu_open);
-                let shown = inheritance_menu(ui, parameter.label(), parameter.inheritance(&node.base), held);
+                let shown = inheritance_menu(ui, parameter.label(), parameter.inheritance(&node.base), accepts_input, held);
                 if let Some(value) = shown.picked {
                     inheritance_picked = Some(value);
                 }
                 menu_closed |= shown.closed.is_some();
             }
             if driven {
-                edit_clicked |= IconButton::new(IconSpec::svg(IconId::new("fx"))).label(tr("Edit function")).show(ui).clicked();
+                edit_clicked |= action_button("mc-edit-graph", tr("Edit function")).show(ui).clicked();
             }
-            let button = IconButton::new(IconSpec::svg(IconId::new("more"))).label(actions_name.clone()).show(ui);
+            let button = action_button("mc-menu", &actions_name).show(ui);
             let menu = Menu::new(actions_name.clone()).opened_by(&button.response, Trigger::Press);
             let menu = if hold_actions { menu.open(Bind::bound(&mut menu_open)) } else { menu };
-            let shown = menu.show(ui, |ui, _| menu_rows(ui, &rows));
+            let shown = menu.show(ui, |ui, _| {
+                let rows = self::actions(node, descriptor, base, graph.as_ref(), cooked.as_ref());
+                menu_rows(ui, &rows)
+            });
             if let Some(action) = shown.inner.flatten() {
                 picked = Some(action);
             }
@@ -185,10 +304,11 @@ pub(super) fn row(
         };
         if driven {
             let caption = |ui: &mut Ui| {
-                let text = Text::new(super::caption::marked(&label, unsaved)).tone(craft_theme::variant::Tone::Accent);
+                let text = Text::new(super::caption::marked(&label, unsaved)).role(TypeRole::BodyStrong).tone(craft_theme::variant::Tone::Accent);
                 let _ = if unsaved { text.italic() } else { text }.show(ui);
             };
-            super::caption::line(ui, caption, &mut actions);
+            let warning = super::node::cook_warning(app, node, Some(&descriptor.id));
+            super::caption::line(ui, |ui| super::caption::with_warning(app, ui, warning.as_deref(), caption), &mut actions);
         } else if base.is_some() {
             super::caption::line(ui, |ui| super::caption::caption(ui, &label, unsaved), &mut actions);
         } else {
@@ -200,21 +320,41 @@ pub(super) fn row(
     }
     if let Some(input) = bound {
         Row::new().show(ui, |ui, _| {
-            Icon::new(IconSpec::svg(IconId::new("link"))).show(ui);
+            Icon::new(IconSpec::svg(IconId::new("mc-chain"))).show(ui);
             Text::new(input.to_owned()).role(TypeRole::Caption).tone(craft_theme::variant::Tone::Accent).show(ui);
         });
     }
 
+    if driven {
+        if let Some(value) = &cooked {
+            super::display_value(ui, "Current value", value);
+        } else {
+            Text::new(tr("Current value unavailable")).role(TypeRole::Caption).show(ui);
+        }
+        let fallback = base.map(|p| p.value(&node.base));
+        if let Some(value) = fallback.as_ref().or_else(|| node.params.get(&descriptor.id)) {
+            super::display_value(ui, "Stored value", value);
+        }
+    }
+    if randomize_seed {
+        let seed = random_seed(node.id.0);
+        crate::edit_commit::run_alone(app, "graph.node.base", json!({"id":node.id,"param":BaseParameter::RandomSeed.identifier(),"value":seed}));
+    }
     if edit_clicked {
         edit(app, node, descriptor, base);
     }
     if let Some(action) = picked {
-        run(app, node, descriptor, base, evaluated.as_ref(), action);
+        let value = cooked.or_else(|| evaluated(app, node.id, &descriptor.id, base));
+        run(app, node, descriptor, base, value.as_ref(), action);
     }
     if let Some(mode) = inheritance_picked
         && let Some(parameter) = base
     {
-        app.run("graph.node.base", json!({"id": node.id, "param": parameter.identifier(), "inheritance": mode}));
+        let mut params = json!({"id": node.id, "param": parameter.identifier(), "inheritance": mode});
+        if parameter == BaseParameter::OutputSize && !driven {
+            params["value"] = json!(super::output_size::initial(node.base.size_mode, node.base.size, mode));
+        }
+        crate::edit_commit::run_alone(app, "graph.node.base", params);
     }
 
     driven
@@ -234,10 +374,16 @@ fn run(app: &mut MaterialCraftApp, node: &Node, descriptor: &ParameterDescriptor
             }
         }
         Action::EditFunction => edit(app, node, descriptor, base),
-        Action::EditInput => app.inspected_graph = Some(materialcraft_engine::GraphTarget::active(&app.session)),
+        Action::EditInput => {
+            app.begin_inspection();
+            app.inspected_graph = Some(materialcraft_engine::GraphTarget::active(&app.session));
+        }
         Action::Expose => super::ExposeParameterDialog::open(app, node.id, &descriptor.id, &descriptor.label, evaluated),
         Action::Bind(input) => {
             app.run("graph.node.bind", json!({"id": node.id, "param": descriptor.id, "base": base.is_some(), "input": input}));
+        }
+        Action::Restore => {
+            app.run("graph.node.function", json!({"id":node.id,"param":descriptor.id,"base":base.is_some(),"remove":true}));
         }
         Action::Reset => {
             app.run("graph.node.reset", json!({"id": node.id, "param": descriptor.id, "base": base.is_some()}));
@@ -258,24 +404,42 @@ fn edit(app: &mut MaterialCraftApp, node: &Node, descriptor: &ParameterDescripto
 
 /// The inheritance button of the parameter `parameter_label`, showing `current`, and its menu of the three modes.
 /// `held` keeps the menu open while an automation request holds it.
-pub(super) fn inheritance_menu(ui: &mut Ui, parameter_label: &str, current: ParameterInheritance, held: Option<&mut bool>) -> MenuPick<ParameterInheritance> {
+pub(super) fn inheritance_menu(
+    ui: &mut Ui,
+    parameter_label: &str,
+    current: ParameterInheritance,
+    accepts_input: bool,
+    held: Option<&mut bool>,
+) -> MenuPick<ParameterInheritance> {
+    // Sources resolve the default input mode against their parent. Display that fallback without rewriting the document
+    let current = if !accepts_input && current == ParameterInheritance::RelativeToInput { ParameterInheritance::RelativeToParent } else { current };
     let modes = [
-        (ParameterInheritance::RelativeToInput, "Relative to input"),
-        (ParameterInheritance::RelativeToParent, "Relative to parent"),
-        (ParameterInheritance::Absolute, "Absolute"),
+        (ParameterInheritance::RelativeToInput, "Relative to input", "mc-input-mode"),
+        (ParameterInheritance::RelativeToParent, "Relative to parent", "mc-parent"),
+        (ParameterInheritance::Absolute, "Absolute", "mc-absolute"),
     ];
-    let mode = modes.iter().find(|(mode, _)| *mode == current).map_or("", |(_, label)| *label);
+    let mode = modes.iter().find(|(mode, ..)| *mode == current).map_or("", |(_, label, _)| *label);
     let glyph = match current {
-        ParameterInheritance::RelativeToInput => "sign-in",
-        ParameterInheritance::RelativeToParent => "tree-structure",
-        ParameterInheritance::Absolute => "equals",
+        ParameterInheritance::RelativeToInput => "mc-input-mode-action",
+        ParameterInheritance::RelativeToParent => "mc-inherit",
+        ParameterInheritance::Absolute => "mc-absolute-action",
     };
     let name = trf("{label} inheritance: {mode}", &[("label", &parameter_label), ("mode", &mode)]);
-    let button = IconButton::new(IconSpec::svg(IconId::new(glyph))).label(name.clone()).tooltip(tr(mode)).show(ui);
-    let entries: Vec<Entry<ParameterInheritance>> = modes.iter().map(|(value, label)| Entry::new(*value, tr(label)).checked(*value == current)).collect();
+    let button = action_button(glyph, &name).tooltip(tr(mode)).show(ui);
+    let entries: Vec<Entry<ParameterInheritance>> = modes
+        .iter()
+        .map(|(value, label, icon)| {
+            Entry::new(*value, tr(label))
+                .icon(IconId::new(icon))
+                .checked(*value == current)
+                .enabled(accepts_input || *value != ParameterInheritance::RelativeToInput)
+        })
+        .collect();
     let menu = Menu::new(name).values().opened_by(&button.response, Trigger::Press);
     let menu = if let Some(open) = held { menu.open(Bind::bound(open)) } else { menu };
-    menu.pick(ui, &entries)
+    let mut result = menu.pick(ui, &entries);
+    result.picked = result.picked.filter(|mode| *mode != current);
+    result
 }
 
 #[cfg(test)]
@@ -337,12 +501,18 @@ mod tests {
         for (input, default) in [("same", value.clone()), ("other", Value::Bool(true))] {
             graph.exposed.push(serde_json::from_value(json!({"id": input, "label": input, "default": default})).expect("an exposed input"));
         }
+        let mut unlabeled = materialcraft_engine::core::ExposedParameter::new("gain", value.clone());
+        unlabeled.label.clear();
+        graph.exposed.push(unlabeled);
         let mut bound = node.clone();
         bound.bindings.insert(descriptor.id.clone(), "same".to_owned());
         let rows = actions(&bound, &descriptor, None, Some(&graph), None);
         assert_eq!(enabled(&rows, &Action::EditInput), Some(true));
         assert_eq!(enabled(&rows, &Action::Bind("same".into())), Some(true));
         assert_eq!(enabled(&rows, &Action::Bind("other".into())), None);
+        assert!(rows.iter().any(|row| {
+            matches!(row, MenuRow::Submenu(_, items) if items.iter().any(|item| matches!(item, MenuRow::Entry(entry) if entry.label().as_str() == "gain")))
+        }));
 
         // A base parameter has neither Expose nor Bind.
         let base = BaseParameter::RandomSeed;

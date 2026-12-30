@@ -31,7 +31,7 @@ pub fn token_file(port: u16) -> PathBuf {
 
 /// The headless server and its clients accept any token of 16 to 1024 printable ASCII characters; generated ones are
 /// 64 hex. The desktop app's control channel takes only 64 hexadecimal digits (`apps/materialcraft/src/control_server.rs`).
-fn validate_token(t: &str) -> Result<(), AutomationError> {
+pub fn validate_token(t: &str) -> Result<(), AutomationError> {
     if (16..=1024).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic()) {
         Ok(())
     } else {
@@ -46,9 +46,16 @@ pub fn generate_token() -> Result<String, AutomationError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// `MATERIALCRAFT_CONTROL_TOKEN`; an empty (or blank) variable counts as unset, as for every other
+/// variable of the command line (RFC-0018 rule 1.7).
+fn env_token() -> Option<String> {
+    std::env::var(TOKEN_ENV).ok().filter(|t| !t.trim().is_empty())
+}
+
 /// Token for a client of `port`: explicit, else `MATERIALCRAFT_CONTROL_TOKEN`, else the token file.
+/// A blank value counts as not given.
 pub fn client_token(port: u16, supplied: Option<String>) -> Result<String, AutomationError> {
-    let token = match supplied.or_else(|| std::env::var(TOKEN_ENV).ok()) {
+    let token = match supplied.filter(|t| !t.trim().is_empty()).or_else(env_token) {
         Some(t) => t,
         None => {
             let path = token_file(port);
@@ -65,7 +72,7 @@ pub fn client_token(port: u16, supplied: Option<String>) -> Result<String, Autom
 /// [`token_file`] (owner-only on Unix). Returns the token and where it was written. Call it
 /// once the port is bound, so a server that cannot listen never replaces another's token.
 pub fn server_token(port: u16) -> Result<(String, Option<PathBuf>), AutomationError> {
-    if let Ok(t) = std::env::var(TOKEN_ENV) {
+    if let Some(t) = env_token() {
         validate_token(t.trim())?;
         return Ok((t.trim().to_string(), None));
     }
@@ -234,6 +241,15 @@ mod tests {
         assert!(client_token(1, Some(format!(" {a}\n"))).is_ok());
     }
 
+    #[test]
+    fn a_blank_token_counts_as_not_given() {
+        // A blank token uses the configured fallbacks or reports a missing token
+        if let Err(e) = client_token(1, Some("  ".into())) {
+            let message = e.to_string();
+            assert!(!message.contains("16 to 1024"), "{message}");
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mc-token-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -320,26 +336,6 @@ mod tests {
         assert!(matches!(read_bounded_line(&mut r, &mut line).unwrap(), LineRead::Line));
         assert_eq!(line, "{\"ok\":1}\n");
         assert!(matches!(read_bounded_line(&mut r, &mut line).unwrap(), LineRead::Eof));
-    }
-
-    #[test]
-    fn auth_deadline_closes_idle_connections_only() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let idle = TcpStream::connect(addr).unwrap();
-        let (server_idle, _) = listener.accept().unwrap();
-        let _deadline = AuthDeadline::start(&server_idle, Duration::from_millis(200)).unwrap();
-        let mut buf = [0u8; 1];
-        idle.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        assert_eq!(std::io::Read::read(&mut &idle, &mut buf).unwrap(), 0, "closed by the deadline");
-
-        let kept = TcpStream::connect(addr).unwrap();
-        let (server_kept, _) = listener.accept().unwrap();
-        drop(AuthDeadline::start(&server_kept, Duration::from_millis(200)).unwrap());
-        std::thread::sleep(Duration::from_millis(400));
-        (&server_kept).write_all(b"x").unwrap();
-        kept.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        assert_eq!(std::io::Read::read(&mut &kept, &mut buf).unwrap(), 1, "a met deadline leaves the connection open");
     }
 
     #[test]

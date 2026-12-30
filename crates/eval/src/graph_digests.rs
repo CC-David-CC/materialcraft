@@ -9,12 +9,21 @@ type Key = (usize, usize, usize);
 #[derive(Default)]
 pub(crate) struct GraphDigests {
     subtrees: HashMap<Key, u64>,
+    independent: HashSet<Key>,
     #[cfg(test)]
     pub(crate) bodies_hashed: usize,
 }
 
 impl GraphDigests {
+    pub(crate) fn independent_of_context(&self, registry: &Package, source: &Package, index: usize) -> bool {
+        self.independent.contains(&(std::ptr::from_ref(registry) as usize, std::ptr::from_ref(source) as usize, index))
+    }
+
     pub(crate) fn get(&mut self, registry: &Package, source: &Package, root_index: usize) -> u64 {
+        self.get_cached(registry, source, root_index, None)
+    }
+
+    pub(crate) fn get_cached(&mut self, registry: &Package, source: &Package, root_index: usize, history: Option<&std::sync::Mutex<crate::Cache>>) -> u64 {
         let key = |package: &Package, index| (std::ptr::from_ref(registry) as usize, std::ptr::from_ref(package) as usize, index);
         let root = key(source, root_index);
         if let Some(hash) = self.subtrees.get(&root) {
@@ -24,6 +33,7 @@ impl GraphDigests {
         // Finish each reachable body once, then walk reversed edges in decreasing finish order.
         // Each group is one strongly connected component, including singleton acyclic bodies.
         let mut bodies = HashMap::new();
+        let mut stable = HashSet::new();
         let mut reverse = HashMap::<Key, Vec<Key>>::new();
         let mut finished = Vec::new();
         let mut pending = vec![(source, root_index, false)];
@@ -40,7 +50,12 @@ impl GraphDigests {
             {
                 self.bodies_hashed += 1;
             }
-            let (local, children) = graph_parts(registry, package, index);
+            let (local, children) = graph_parts(registry, package, index, history);
+
+            // Unknown kernels, unresolved calls and cycles retain the full caller context
+            if package.graphs.get(index).is_some_and(context_independent) {
+                stable.insert(id);
+            }
             let edges: Vec<_> = children.iter().map(|&(p, i)| key(p, i)).collect();
             for &child in &edges {
                 reverse.entry(child).or_default().push(id);
@@ -82,6 +97,9 @@ impl GraphDigests {
             parts.sort_unstable();
             let component = hash_of(&parts);
             for member in members {
+                if stable.contains(&member) && bodies[&member].1.iter().all(|child| self.independent.contains(child)) {
+                    self.independent.insert(member);
+                }
                 self.subtrees.insert(member, hash_of(&(component, bodies[&member].0)));
             }
         }
@@ -89,13 +107,29 @@ impl GraphDigests {
     }
 }
 
-fn graph_parts<'a>(registry: &'a Package, package: &'a Package, index: usize) -> (u64, Vec<(&'a Package, usize)>) {
+fn context_independent(graph: &materialcraft_core::Graph) -> bool {
+    let dynamic = |name: &str| matches!(name, "$randomseed" | "$time" | "$normalformat" | "$uvtile");
+    graph.nodes.iter().all(|node| {
+        (matches!(node.def.as_str(), "graph_instance" | "pixel_processor" | "value_processor") || crate::cache_key::seed_independent(&node.def))
+            && !node.bindings.values().any(|name| dynamic(name))
+            && !(node.def == "input_value" && dynamic(&crate::identifier(node)))
+    }) && graph
+        .functions()
+        .all(|function| function.nodes.iter().all(|op| op.instance.is_none() && op.op != "rand" && !crate::cache_key::variable_read(op).is_some_and(dynamic)))
+}
+
+fn graph_parts<'a>(
+    registry: &'a Package,
+    package: &'a Package,
+    index: usize,
+    history: Option<&std::sync::Mutex<crate::Cache>>,
+) -> (u64, Vec<(&'a Package, usize)>) {
     let mut hasher = DefaultHasher::new();
     let mut dependencies = Vec::new();
     let Some(graph) = package.graphs.get(index) else { return (hasher.finish(), dependencies) };
 
     index.hash(&mut hasher);
-    crate::graph_digest::hash(graph, &mut hasher);
+    crate::graph_digest::fingerprint(graph, history).hash(&mut hasher);
     for (id, resource_name) in &graph.input_images {
         package.resource(resource_name).map(|resource| resource.bytes.content_hash()).hash(&mut hasher);
         id.hash(&mut hasher);

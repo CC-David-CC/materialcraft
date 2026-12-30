@@ -42,8 +42,10 @@ pub struct View2d {
     pub histogram_sqrt: bool,
     /// The selected part of the histogram, as fractions of its range
     pub histogram_selection: Option<[f32; 2]>,
-    /// An image file drawn behind transparent pixels
+    /// An image file stretched over the image and cross-faded with it
     pub background: Option<String>,
+    /// How much of the background image shows, from 0 (the image alone) to 1 (the background alone); 0.5 is the middle
+    pub background_mix: f32,
 }
 
 impl Default for View2d {
@@ -67,6 +69,7 @@ impl Default for View2d {
             histogram_sqrt: false,
             histogram_selection: None,
             background: None,
+            background_mix: 0.5,
         }
     }
 }
@@ -136,6 +139,14 @@ impl View2d {
                 Json::String(path) if !path.is_empty() => Some(path.clone()),
                 _ => return Err(bad(COMMAND, "`background` is an image file path, or null to remove it")),
             };
+        }
+
+        if let Some(mix) = params.get("backgroundMix") {
+            view.background_mix = mix
+                .as_f64()
+                .filter(|mix| mix.is_finite())
+                .map(|mix| mix.clamp(0.0, 1.0) as f32)
+                .ok_or_else(|| bad(COMMAND, "`backgroundMix` is a number from 0 (the image) to 1 (the background image)"))?;
         }
 
         Ok(view)

@@ -13,38 +13,27 @@ fn submenu(label: &str, children: Vec<craft_menu::Node>) -> craft_menu::Node {
     craft_menu::Node::submenu(crate::i18n::tr(label), children)
 }
 
-/// Shows graph context rows from a collection context request or an empty canvas request.
-pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, graph: &craft_ui::graph::NodeGraphResponse<()>, nodes: &[NodeId]) {
-    let request = graph.collection.menu.as_ref();
-    let event_at = graph.collection.events.iter().rev().find_map(|event| match event {
-        craft_ui::contract::CollectionEvent::ContextMenu(request) => Some((Some(request.key), request.at)),
-        craft_ui::contract::CollectionEvent::EmptyContextMenu { at, .. } => Some((None, *at)),
-        _ => None,
-    });
-    let target_index = event_at.and_then(|(node, _)| node).or_else(|| request.map(|request| request.key));
-    let target = target_index.and_then(|key| nodes.get(key.0 as usize).copied());
-    if let Some(node) = target
-        && app.session.selection.last() != Some(&node)
-    {
-        let mut selection = app.session.selection.clone();
-        if selection.contains(&node) {
-            selection.retain(|selected| *selected != node);
-        } else {
-            selection.clear();
-        }
-        selection.push(node);
-        app.run("graph.select", json!({"ids": selection}));
-    }
-    // The graph point the right click landed on (`canvas_events::menu_at`), kept while the menu stays open: an empty
-    // canvas's menu has no request after its opening pass, and the rows built then would add at the canvas corner.
-    let at = app.graph.menu_at;
-    let instance = target.is_some_and(|id| app.session.graph().ok().and_then(|graph| graph.node(id).ok()).is_some_and(|node| node.def == "graph_instance"));
-    let rows = if instance { target.map_or_else(Vec::new, |node| super::instance_context_menu::rows(app, node, at)) } else { rows(app, target, at) };
+/// Keep the original node and position when the opening event expires, including a menu over a frame.
+pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, graph: &craft_ui::graph::NodeGraphResponse<()>) {
     let menu = craft_ui::menu::Menu::context(crate::i18n::tr("Graph context menu"), &graph.collection.response);
-    let _ = menu.show(ui, |ui, _| craft_menu::context::rows_with_icons(ui, &rows, super::add_node_menu::node_icon));
+    let shown = menu.show(ui, |ui, _| {
+        let target = app.graph.menu_node;
+        let at = app.graph.menu_at;
+        let rows = if let Some(id) = target
+            && app.session.graph().ok().and_then(|graph| graph.node(id).ok()).is_some_and(|node| node.def == "graph_instance")
+        {
+            super::instance_context_menu::rows(app, id, at)
+        } else {
+            rows(app, target, at)
+        };
+        super::add_node_menu::show(ui, &rows);
+    });
+    if shown.output.closed.is_some() {
+        app.graph.menu_node = None;
+    }
 }
 
-fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_menu::Node> {
+pub(super) fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_menu::Node> {
     let point = json!([at.x, at.y]);
     let mut rows = Vec::new();
     if node.is_some() {
@@ -56,25 +45,25 @@ fn rows(app: &MaterialCraftApp, node: Option<NodeId>, at: Pos2) -> Vec<craft_men
         .filter(|definition| definition.id != "dot")
         .map(|definition| (definition.id, definition.label, if definition.id == "output" { "Output" } else { definition.category }));
     rows.push(submenu(
-        "Add node",
+        "Add Node",
         super::add_node_menu::rows("graph.node.add", entries, |id| json!({"def": id, "at": point, "snapToGrid": app.ui.prefs.snap_to_grid})),
     ));
     rows.extend([
         item("graph.comment.add", "Add Comment", json!({"at": point})),
         item("graph.frame.add", "Add Frame", json!({"rect": [at.x, at.y, 400.0, 260.0]})),
         item("graph.pin.add", "Add Navigation pin", json!({"at": point})),
-        item("graph.node.add", "Add Dot node", json!({"def": "dot", "at": point})),
+        item("graph.node.add", "Add Dot Node", json!({"def": "dot", "at": point})),
         craft_menu::Node::Separator,
     ]);
     if let Some(node) = node {
         rows.extend(crate::material_preview_menu::rows(app, app.session.graph, node));
     } else {
-        rows.push(item("ui.graph.viewOutputs", "View outputs in 3D view", Value::Null));
+        rows.push(item("ui.graph.viewOutputs", "View Outputs In 3D View", Value::Null));
         rows.push(item("ui.graph.resetViewOutputs", "Reset and view outputs in 3D view", Value::Null));
     }
     rows.extend(output_rows(app, node));
     rows.extend([
-        item("ui.graph.computeThumbnails", "Compute nodes thumbnails", Value::Null),
+        item("ui.graph.computeThumbnails", "Compute node thumbnails", Value::Null),
         item("ui.graph.clearThumbnails", "Rebuild node thumbnails", Value::Null),
         item("file.save", "Save package", Value::Null),
     ]);

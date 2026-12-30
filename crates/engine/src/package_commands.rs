@@ -29,17 +29,14 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             always,
             |session, parameters| {
                 let id = u64p(parameters, "document").unwrap_or(session.document_id);
-                let modified = session
-                    .open_packages()
-                    .into_iter()
-                    .find(|entry| entry.0 == id)
-                    .map(|entry| entry.3)
-                    .ok_or_else(|| bad("package.close", "the package is no longer open"))?;
+                let (_, _, path, modified) =
+                    session.open_packages().into_iter().find(|entry| entry.0 == id).ok_or_else(|| bad("package.close", "the package is no longer open"))?;
+
                 if modified && parameters.get("discard").and_then(Value::as_bool) != Some(true) {
                     return Err(bad("package.close", "save the package or explicitly discard its edits"));
                 }
 
-                let path = session.open_packages().into_iter().find(|entry| entry.0 == id).and_then(|entry| entry.2).map(str::to_string);
+                let path = path.map(str::to_owned);
                 if id != session.document_id {
                     session.documents.remove(&id);
                 } else if let Some(id) = session.documents.keys().next().copied() {
@@ -49,12 +46,14 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 } else {
                     session.clear_documents();
                 }
+
                 if session.has_package()
                     && modified
                     && let Some(path) = path
                 {
-                    session.discard_source_changes(&path);
+                    session.reload_closed_source(&path);
                 }
+
                 Ok(Value::Null)
             }
         ),
@@ -117,7 +116,17 @@ impl Session {
         Ok(result)
     }
 
+    /// Makes package `id` the active one and gives its open graph a tab, for callers outside a command; a command
+    /// switches with [`Self::switch_document`] and leaves the tabs to the update after it.
     pub fn activate_document(&mut self, id: u64) -> Result<()> {
+        self.switch_document(id)?;
+        self.sync_graph_tabs();
+        Ok(())
+    }
+
+    /// Makes package `id` the active one, leaving the graph tabs as they are: a command that passes through other
+    /// packages (Save all) must not give their graphs tabs.
+    pub(crate) fn switch_document(&mut self, id: u64) -> Result<()> {
         if self.document_open && id == self.document_id {
             return Ok(());
         }
@@ -135,13 +144,25 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn open_package(&mut self, package: Package, path: Option<String>) -> Result<()> {
-        if self.documents.len() >= 63 {
-            return Err(bad("file.open", "at most 64 packages can be open at once"));
+    pub(crate) fn check_open_capacity(&self) -> Result<()> {
+        const MAX_OPEN_PACKAGES: usize = 64;
+
+        if self.documents.len() + usize::from(self.document_open) >= MAX_OPEN_PACKAGES {
+            return Err(bad("file.open", format!("at most {MAX_OPEN_PACKAGES} packages can be open at once")));
         }
 
+        if self.next_document_id == u64::MAX {
+            return Err(bad("file.open", "document identifiers exhausted"));
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn open_package(&mut self, package: Package, path: Option<String>) -> Result<()> {
+        self.check_open_capacity()?;
+
         let id = self.next_document_id;
-        self.next_document_id = id.checked_add(1).ok_or_else(|| bad("file.open", "document identifiers exhausted"))?;
+        self.next_document_id += 1;
         self.linked_sources.extend(package.dependencies.clone());
         let had_document = self.document_open;
         let mut document = OpenDocument::new(id, package, path, self.default_view3d.clone().unwrap_or_default(), self.view_outputs_on_open);
@@ -151,8 +172,33 @@ impl Session {
         if had_document {
             self.documents.insert(document.id, document);
         }
+
         self.refresh_links();
+
         Ok(())
+    }
+
+    /// Keep the caller's file name for display and the resolved destination for document ownership.
+    pub fn set_file_path(&mut self, path: String, resolved: String) {
+        self.resolved_path = (path != resolved).then_some(resolved);
+        self.path = Some(path);
+    }
+
+    /// Return a confined session to its window, where Save uses the full file name.
+    pub fn use_resolved_file_path(&mut self) {
+        if let Some(path) = self.resolved_path.take() {
+            self.path = Some(path);
+        }
+    }
+
+    /// The same relative name can refer to different files under separate read and write roots.
+    pub fn file_identity(&self, document: u64) -> Option<&str> {
+        if self.document_open && document == self.document_id {
+            return self.resolved_path.as_deref().or(self.path.as_deref());
+        }
+
+        let document = self.documents.get(&document)?;
+        document.resolved_path.as_deref().or(document.path.as_deref())
     }
 
     pub fn open_packages(&self) -> Vec<(u64, &Package, Option<&str>, bool)> {
@@ -163,6 +209,35 @@ impl Session {
         packages.extend(self.documents.values().map(|document| (document.id, &document.pkg, document.path.as_deref(), document.modified)));
         packages.sort_by_key(|entry| entry.0);
         packages
+    }
+
+    /// A read-only window view of a graph and its breadcrumb packages. It shares immutable
+    /// resources without switching the editing session or disturbing its cook and undo history.
+    pub fn graph_view_snapshot(&self, target: crate::GraphTarget, ancestors: &[u64]) -> Result<Self> {
+        target.get(self)?;
+        let mut snapshot = Self::with_library(target.package(self)?.clone(), self.library.clone());
+        snapshot.document_id = target.document;
+        snapshot.graph = target.graph;
+        snapshot.environment = self.environment;
+        for (id, package, path, modified) in self.open_packages() {
+            if id == target.document {
+                snapshot.path = path.map(str::to_owned);
+                snapshot.modified = modified;
+            } else if ancestors.contains(&id) {
+                let background = OpenDocument::new(id, package.clone(), path.map(str::to_owned), Default::default(), false);
+                snapshot.documents.insert(id, background);
+            }
+        }
+
+        if target.document == self.document_id {
+            if target.graph == self.graph {
+                snapshot.cooked.clone_from(&self.cooked);
+            } else if let Some(cooked) = self.material_cooked.get(&target.graph) {
+                snapshot.cooked.clone_from(cooked);
+            }
+        }
+
+        Ok(snapshot)
     }
 
     pub fn inspect_documents(&self) -> Value {

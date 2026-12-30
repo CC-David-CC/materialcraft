@@ -1,12 +1,10 @@
 //! One integration-test executable avoids linking the same dependencies for every feature.
-//! Keep snapshot.rs standalone.
-//! resize.rs and normal_maps.rs isolate their bounded render waits from unrelated tests sharing
-//! the global Rayon pool.
 
 mod agent_requests;
 mod canvas_focus;
 mod clipboard_shortcuts;
 mod color_pickers;
+mod dialog_chrome;
 mod export_window;
 mod graph_performance;
 mod graph_properties;
@@ -15,7 +13,6 @@ mod interface_scale;
 mod library_layout;
 mod menu_bar;
 mod new_graph_dialog;
-mod node_look;
 mod numeric_input;
 mod preferences_window;
 mod preview_resolution;
@@ -23,3 +20,10 @@ mod resolution;
 mod slider_round_values;
 mod view2d;
 mod view3d;
+
+/// Keep the Library visible while testing input without rendering unrelated material previews.
+fn input_test_ui() -> materialcraft_ui_egui::UiState {
+    let mut ui = materialcraft_ui_egui::UiState::default();
+    ui.library_category = "Graph items".into();
+    ui
+}

@@ -1,13 +1,13 @@
+use crate::toolbar::dropdown::Picker as _;
 use crate::{MaterialCraftApp, i18n::tr};
-use craft_ui::buttons::Button;
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::dialog::HeldAnswer;
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::{Field, FieldGroup, Help};
+use craft_ui::form::{Field, Help};
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::pickers::{ComboBox, Select};
-use craft_ui::text::{NumberField, TextField};
+use craft_ui::runtime::env::{Env, Label, with_values};
+use craft_ui::text::{NumberField, NumberLook, TextField};
 use materialcraft_engine::{
     GraphTarget,
     core::{ExposedParameter, NodeId, ParameterEditor, Value, ValueType},
@@ -21,6 +21,10 @@ struct ExposeDraft(ExposedParameter);
 impl Default for ExposeDraft {
     fn default() -> Self {
         Self(ExposedParameter {
+            user_data: String::new(),
+            widget: None,
+            visible_if: String::new(),
+            option_values: Vec::new(),
             id: String::new(),
             label: String::new(),
             group: String::new(),
@@ -46,6 +50,10 @@ pub(crate) struct ExposeParameterDialog {
 }
 
 impl ExposeParameterDialog {
+    pub(super) fn help() -> &'static str {
+        tr("Create a graph input you can adjust in a published MCMAT material.")
+    }
+
     pub(super) fn open(app: &mut MaterialCraftApp, node: NodeId, parameter: &str, label: &str, value: Option<&Value>) {
         let Some(draft) = app.run("graph.exposed.prepare", json!({"label": label, "default": value, "bind": {"node": node, "param": parameter}})) else {
             return;
@@ -82,16 +90,56 @@ impl ExposeParameterDialog {
 
         let Self { target, node, parameter, mut draft, mut held } = dialog;
         let issue = validation(&draft.0, app);
-        let mut form = FormDialog::new(tr("Expose Parameter"), Bind::bound(&mut draft)).held(&mut held).ok_enabled(issue.is_none());
+
+        // A pending draft opens this form even if another dialog was just canceled
+        let mut open = true;
+        let mut form =
+            FormDialog::new(tr("Expose Parameter"), Bind::bound(&mut draft)).opened(Bind::bound(&mut open)).held(&mut held).ok_enabled(issue.is_none());
+        let env = Env::of(ui);
+        let graphite = crate::appearance::is_graphite(&env);
+        let size = graphite.then(|| {
+            // Reserve thirteen rows plus description, help and validation to stabilize the footer
+            let tokens = &env.tokens;
+            let row = crate::toolbar::field_height(tokens) + tokens.space.gap.item;
+            egui::vec2(tokens.size.dialog.wrap, 13.0 * row + 5.0 * tokens.typography.body.line_height)
+        });
         if let Some((_, message)) = issue {
-            // A rule whose field is hidden still explains the disabled OK.
+            // A rule whose field is hidden still explains the disabled OK
             form = form.ok_reason(tr(message));
         }
-        let output = form.show(ui, |ui, _, draft| {
-            fields(app, ui, &mut draft.0);
-            validation(&draft.0, app).is_none()
-        });
-        if output.closed.is_some() {
+        let reason = issue.map(|(_, message)| tr(message).into());
+        let output = crate::appearance::dialog::show_form(
+            ui,
+            form,
+            move |dialog| {
+                let dialog = dialog.id_salt("expose-parameter");
+                if let Some(size) = size { dialog.resizable(true).default_body_size(size) } else { dialog }
+            },
+            None,
+            reason,
+            |ui, draft| {
+                if graphite {
+                    let body = crate::appearance::dialog::form(ui, |ui| {
+                        let area = ui.available_rect_before_wrap();
+                        let help = Text::new(Self::help()).shade(Shade::Muted).show(ui);
+                        crate::appearance::dialog::section_rule(ui, area.with_max_y(help.rect.bottom()));
+                        with_values(
+                            ui,
+                            |values| {
+                                values.set(NumberLook::Plain);
+                            },
+                            |ui| fields(app, ui, &mut draft.0),
+                        );
+                    });
+                    crate::appearance::dialog::footer_rule(ui, body);
+                } else {
+                    Text::new(Self::help()).shade(Shade::Muted).show(ui);
+                    fields(app, ui, &mut draft.0);
+                }
+                validation(&draft.0, app).is_none()
+            },
+        );
+        if !open || output.closed.is_some() {
             return;
         }
 
@@ -104,7 +152,7 @@ impl ExposeParameterDialog {
                     return;
                 }
             } else {
-                // `app.run` already toasted the engine's reason.
+                // `app.run` already toasted the engine's reason
                 held.refuse(tr("The input could not be added.").into(), filed);
             }
         }
@@ -129,9 +177,9 @@ fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedPara
     let mut group_entries = vec![Entry::new(String::new(), tr("None"))];
     group_entries.extend(groups.into_iter().map(|group| Entry::new(group.clone(), group)));
     let editor = input.editor();
-    let with_limits = matches!(editor, ParameterEditor::Slider | ParameterEditor::Input | ParameterEditor::Color);
+    let with_limits = matches!(editor, ParameterEditor::Slider | ParameterEditor::Input | ParameterEditor::Color | ParameterEditor::Angle);
 
-    let _ = FieldGroup::new(tr("Expose Parameter")).show(ui, |ui, _| {
+    let _ = crate::appearance::dialog::field_group(ui, tr("Expose Parameter")).show(ui, |ui, _| {
         let _ = row("Identifier", issue).show(ui, |ui, _| {
             let _ = TextField::new(tr("Identifier"), Bind::bound(&mut input.id)).show(ui);
         });
@@ -139,29 +187,43 @@ fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedPara
             let _ = TextField::new(tr("Label"), Bind::bound(&mut input.label)).show(ui);
         });
         let _ = row("Group", issue).show(ui, |ui, _| {
-            let _ = ComboBox::new(tr("Group"), Bind::bound(&mut input.group), &group_entries).show(ui);
+            let _ = ComboBox::new(tr("Group"), Bind::bound(&mut input.group), &group_entries).show_picker(ui);
         });
         let _ = row("Description", issue).show(ui, |ui, _| {
             let _ = TextField::new(tr("Description"), Bind::bound(&mut input.description)).lines(4).show(ui);
         });
-        let _ = row("Type", issue).show(ui, |ui, _| {
-            let _ = Button::new(ValueType::of(&input.default).map_or("Value", ValueType::label)).enabled(false).show(ui);
+        let _ = row("User Data", issue).show(ui, |ui, _| {
+            let _ = TextField::new(tr("User Data"), Bind::bound(&mut input.user_data)).show(ui);
+        });
+        let _ = row("Visible if", issue).show(ui, |ui, _| {
+            let _ = TextField::new(tr("Visible if"), Bind::bound(&mut input.visible_if)).show(ui);
+        });
+        let kind = tr(ValueType::of(&input.default).map_or("Value", ValueType::label));
+        let _ = row("Type", issue).value(kind).show(ui, |ui, _| {
+            let _ = Text::new(kind).show(ui);
         });
         let _ = row("Editor", issue).show(ui, |ui, _| {
-            let choices: Vec<_> = ParameterEditor::choices(&input.default).iter().map(|choice| Entry::new(*choice, tr(choice.label()))).collect();
+            let choices: Vec<_> = input.editor_choices().iter().map(|choice| Entry::new(*choice, tr(choice.label()))).collect();
             let mut picked = editor;
-            let _ = Select::new(tr("Editor"), Bind::bound(&mut picked), &choices).show(ui);
+            let _ = Select::new(tr("Editor"), Bind::bound(&mut picked), &choices).show_picker(ui);
             if picked != editor {
                 input.editor = Some(picked);
             }
         });
-        let _ = row("Default", issue).show(ui, |ui, _| {
+
+        // The field provides the caption here. Only a check box carries its own visible label
+        let mut default = row("Default", issue);
+        if matches!(input.default, Value::Bool(_)) && input.widget.as_ref().is_none_or(|w| w.name != "enumbuttons") {
+            default = default.side(SideLabel::new().kind(LabelKind::Hidden));
+        }
+        if !input.description.is_empty() {
+            default = default.tooltip(input.description.clone());
+        }
+        let _ = default.show(ui, |ui, _| {
             let mut preview = input.clone();
-            preview.label = tr("Default").into();
             preview.clamp = false;
-            let mut landed = None;
-            super::input::input_editor(app, ui, &preview, &input.default, false, &mut |_| {}, |_, events| landed = events.value().cloned());
-            if let Some(value) = landed.and_then(|landed| input.default.coerce_json(&json!(landed))) {
+            let events = super::input::input_control(app, ui, &preview, &input.default, &Label::from(tr("Default")), false);
+            if let Some(value) = events.value().and_then(|landed| input.default.coerce_json(&json!(landed))) {
                 input.default = value;
             }
         });
@@ -169,25 +231,26 @@ fn fields(app: &mut MaterialCraftApp, ui: &mut egui::Ui, input: &mut ExposedPara
             for (label, limit) in [("Min", &mut input.min), ("Max", &mut input.max)] {
                 let _ = row(label, issue).show(ui, |ui, _| {
                     let mut typed = Some(f64::from(*limit));
-                    let _ = NumberField::new(tr(label), Bind::bound(&mut typed)).show(ui);
+                    let number = NumberField::new(tr(label), Bind::bound(&mut typed)).show(ui);
+                    let _ = super::number_events(number, ui);
                     if let Some(typed) = typed {
                         *limit = typed as f32;
                     }
                 });
             }
             let _ = row("Clamp", issue).show(ui, |ui, _| {
-                let _ = Checkbox::new(Bind::bound(&mut input.clamp)).label(tr("Limit values to Min and Max")).show(ui);
+                crate::toolbar::checkbox::bound(ui, tr("Limit values to Min and Max"), &mut input.clamp);
             });
             let _ = row("Step", issue).show(ui, |ui, _| {
                 let mut typed = Some(f64::from(*input.step.get_or_insert(0.01)));
-                let _ = NumberField::new(tr("Step"), Bind::bound(&mut typed)).step(0.01).commit_decimals(6).max_decimals(6).show(ui);
+                let number = NumberField::new(tr("Step"), Bind::bound(&mut typed)).step(0.01).commit_decimals(6).max_decimals(6).show(ui);
+                let _ = super::number_events(number, ui);
                 if let Some(typed) = typed {
                     input.step = Some(typed as f32);
                 }
             });
         }
     });
-    let _ = Text::new(tr("Changes take effect when the graph input is created.")).shade(Shade::Muted).italic().show(ui);
 }
 
 /// The first rule `input` breaks: the field it belongs to and the message.

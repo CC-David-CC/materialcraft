@@ -2,6 +2,94 @@ use materialcraft_automation::{AuthorizedWorkspace, Filesystem, Headless};
 use materialcraft_engine::{Session, core::Package};
 use serde_json::json;
 
+fn check_save_as_collision(fs: Filesystem, first: &str, file: &std::path::Path, destination: &str, command: Option<&str>) {
+    let mut app = Headless::new(Session::new(Package::new("First")), fs);
+    app.save(Some(first)).unwrap();
+    let bytes = std::fs::read(file).unwrap();
+    app.command_run("file.newPackage", json!({"name": "Second"})).unwrap();
+    app.command_run("folder.create", json!({"name": "Unsaved"})).unwrap();
+    let active = app.session.document_id;
+    let documents =
+        |session: &Session| session.open_packages().into_iter().map(|(id, _, path, modified)| (id, path.map(str::to_owned), modified)).collect::<Vec<_>>();
+    let before = documents(&app.session);
+
+    let result = match command {
+        Some(command) => app.command_run(command, json!({"path": destination})),
+        None => app.save(Some(destination)),
+    };
+
+    assert!(std::fs::read(file).unwrap() == bytes, "Save As replaced another open package");
+    assert_eq!(app.session.document_id, active);
+    assert_eq!(documents(&app.session), before);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("open"), "{error}");
+}
+
+#[test]
+fn workspace_save_as_checks_the_implicit_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = AuthorizedWorkspace::new(None, Some(dir.path())).unwrap();
+    check_save_as_collision(Filesystem::Workspace(workspace), "first.mcraft", &dir.path().join("first.mcraft"), "first", None);
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_save_as_rejects_an_open_package_through_a_directory_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("projects")).unwrap();
+    std::os::unix::fs::symlink("projects", dir.path().join("alias")).unwrap();
+    let workspace = AuthorizedWorkspace::new(Some(dir.path()), Some(dir.path())).unwrap();
+    check_save_as_collision(Filesystem::Workspace(workspace), "alias/first.mcraft", &dir.path().join("projects/first.mcraft"), "projects/first.mcraft", None);
+}
+
+#[test]
+fn trusted_save_as_rejects_an_open_package_with_a_relative_path() {
+    check_trusted_save_as_collision(None);
+}
+
+#[test]
+fn trusted_save_as_copy_rejects_an_open_package_with_a_relative_path() {
+    check_trusted_save_as_collision(Some("file.saveCopyAs"));
+}
+
+fn check_trusted_save_as_collision(command: Option<&str>) {
+    // Exercise a relative CLI path without changing the working directory of other tests
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let first = std::path::Path::new(dir.path().file_name().unwrap()).join("first.mcraft");
+    let absolute = dir.path().canonicalize().unwrap().join("first.mcraft");
+    check_save_as_collision(Filesystem::TrustedLocal, first.to_str().unwrap(), &absolute, absolute.to_str().unwrap(), command);
+}
+
+#[test]
+fn workspace_save_as_distinguishes_the_same_name_under_different_roots() {
+    let input = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let file = "same.sbs";
+    let source = materialcraft_engine::formats::sbs::write_sbs(&Package::new("Input")).unwrap();
+    std::fs::write(input.path().join(file), &source).unwrap();
+    let workspace = AuthorizedWorkspace::new(Some(input.path()), Some(output.path())).unwrap();
+    let mut app = Headless::confined(Session::new(Package::new("Output")), workspace);
+    let writer = app.session.document_id;
+    app.load(file).unwrap();
+    let reader = app.session.document_id;
+
+    app.command_run("package.activate", json!({"document": writer})).unwrap();
+    app.save(Some(file)).unwrap();
+    let published = std::fs::read(output.path().join(file)).unwrap();
+    app.load(file).unwrap();
+
+    assert_eq!(app.session.document_id, reader);
+    assert!(app.save(None).is_err(), "the other document owns the output path");
+    assert_eq!(std::fs::read(output.path().join(file)).unwrap(), published);
+    assert_eq!(std::fs::read(input.path().join(file)).unwrap(), source);
+
+    // Moving the writer to another destination releases its old filename
+    app.command_run("package.activate", json!({"document": writer})).unwrap();
+    app.save(Some("moved.sbs")).unwrap();
+    app.command_run("package.activate", json!({"document": reader})).unwrap();
+    app.save(None).unwrap();
+}
+
 #[test]
 fn reopening_relative_paths_activates_the_existing_document_and_preserves_edits() {
     let temporary = tempfile::tempdir().unwrap();
@@ -179,6 +267,124 @@ fn scoped_publication_resolves_linked_graphs_and_images_using_the_granted_read_r
             assert!(!app.session.pkg.dependencies.contains_key(&outside));
             assert!(!app.session.pkg.dependencies.values().any(|dependency| dependency.name == "Helpers"));
             assert!(!output.join("missing.sbs.mcmat").exists());
+        }
+    }
+}
+
+mod gpu_pixel_processor {
+    use super::*;
+
+    use materialcraft_engine::{
+        NodeLibrary, commands,
+        core::{OutputFormat, SizeMode},
+        formats::project,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    #[ignore = "requires a hardware compute adapter"]
+    fn smart_auto_tile_edge_mask_matches_cpu_after_a_gpu_parameter_edit() {
+        let source = include_bytes!("../../../assets/sbs/smart_auto_tile.mcraft");
+        let mut pkg = project::read(source, "smart_auto_tile.mcraft").unwrap().pkg;
+        let graph = pkg.graphs.first_mut().unwrap();
+
+        // Isolate the procedural mask from downstream bitmap reads
+        let id = graph.nodes.iter().find(|node| node.def == "pixel_processor" && graph.connections.iter().all(|edge| edge.to != node.id)).unwrap().id;
+        graph.retain_nodes(|node| node == id);
+        let base = &mut graph.node_mut(id).unwrap().base;
+        base.size_mode = SizeMode::Absolute;
+        base.size = [12, 11];
+        base.format = OutputFormat::U16;
+
+        let empty = Arc::new(NodeLibrary::default());
+        let mut cpu = Session::with_library(pkg.clone(), Arc::clone(&empty));
+        let mut gpu = Headless::new(Session::with_library(pkg, empty), Filesystem::Denied);
+        let mut previous: Option<Vec<f32>> = None;
+
+        for offset in [0.0, 0.1875] {
+            let parameters = json!({"id": "edge_cut_offset", "value": [offset, 0.0]});
+            commands::execute_request(&mut cpu, "graph.exposed.set", &parameters).unwrap();
+            gpu.command_run("graph.exposed.set", parameters).unwrap();
+
+            let reference = cpu.cook().image(id, 0).unwrap();
+            let reply = gpu.command_run("graph.cook", json!({})).unwrap();
+            let result = &reply["nodes"][0];
+            assert_eq!(result["backend"], "gpu", "{reply}");
+            assert_eq!(reply["gpuOperations"]["pixel_processor"], 1);
+            assert_eq!(reply["gpuTransfers"]["inputUploadBytes"], 0);
+            let got = gpu.session.cooked.image(id, 0).unwrap();
+
+            assert_eq!((got.width(), got.height()), (4096, 2048));
+            assert!(got.integer_sampling());
+            assert_eq!(got.data(), reference.data());
+            assert_ne!(got.get_gray(0, 0, false), got.get_gray(4095, 0, false), "the mask has a visible edge");
+            if let Some(first) = previous.as_ref() {
+                assert_ne!(got.data(), first.as_slice(), "changing the offset must move the edge");
+            }
+
+            previous = Some(got.data().to_vec());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a hardware compute adapter"]
+fn clouds_2_draws_all_three_fx_maps_on_gpu() {
+    check_clouds_2_gpu("sbs://noise_clouds_2_v2.sbs", true);
+}
+
+#[test]
+#[ignore = "requires a hardware compute adapter"]
+fn legacy_clouds_2_draws_all_three_fx_maps_on_gpu() {
+    check_clouds_2_gpu("sbs://clouds_2.sbs", false);
+}
+
+fn check_clouds_2_gpu(path: &str, connected: bool) {
+    use materialcraft_engine::{NodeLibrary, file_cmds};
+    use std::sync::Arc;
+
+    let mut cpu = Session::with_library(Package::new("Clouds 2"), Arc::new(NodeLibrary::default()));
+    file_cmds::open_file(&mut cpu, path).unwrap();
+    cpu.graph_mut().unwrap().size = [12; 2];
+    let ids: Vec<_> =
+        cpu.graph().unwrap().nodes.iter().filter(|node| node.def == "fx_map" || node.def == "output").map(|node| (node.id, node.def == "output")).collect();
+    let mut gpu = Headless::new(Session::with_library(cpu.pkg.clone(), Arc::new(NodeLibrary::default())), Filesystem::Denied);
+
+    for seed in [0, 1] {
+        cpu.graph_mut().unwrap().seed = seed;
+        gpu.session.graph_mut().unwrap().seed = seed;
+        let start = std::time::Instant::now();
+        cpu.cook();
+        let cpu_time = start.elapsed();
+        let start = std::time::Instant::now();
+        let reply = gpu.command_run("graph.cook", json!({})).unwrap();
+        let gpu_time = start.elapsed();
+        eprintln!("{path} seed {seed}: CPU {cpu_time:?}, GPU {gpu_time:?}, {reply}");
+        assert_eq!(reply["gpuOperations"]["fx_map"], 3, "{reply}");
+        if connected {
+            let reused = reply["nodes"].as_array().unwrap().iter().filter(|n| n["gpu"]["reusedInputBytes"].as_u64().is_some_and(|bytes| bytes > 0));
+            assert_eq!(reused.count(), 2, "{reply}");
+        }
+        for (id, output) in &ids {
+            let expected = cpu.cooked.image(*id, 0).unwrap();
+            let actual = gpu.session.cooked.image(*id, 0).unwrap();
+            assert_eq!(actual.data().len(), expected.data().len());
+            let code = |sample: f32| (sample * 65535.0).round() as u32;
+            let maximum = actual
+                .data()
+                .iter()
+                .zip(expected.data())
+                .map(|(&actual, &expected)| {
+                    assert!(actual.is_finite() && expected.is_finite());
+                    code(actual).abs_diff(code(expected))
+                })
+                .max()
+                .unwrap_or_default();
+            eprintln!("{id:?} maximum difference {maximum} U16 codes");
+
+            // The legacy output combines all three maps through Blend and Levels
+            let tolerance = if *output && !connected { 4 } else { 2 };
+            assert!(maximum <= tolerance, "node {id:?}: max sample error {maximum} U16 codes");
         }
     }
 }

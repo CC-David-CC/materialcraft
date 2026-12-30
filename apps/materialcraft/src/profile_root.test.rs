@@ -146,6 +146,51 @@ fn stable_documents_and_extra_forbidden_roots_are_fenced() {
 }
 
 #[test]
+fn nightly_refuses_stable_windows_install_folders() {
+    let fixture = Fixture::new();
+    let program_files_64 = fixture.path().join("Program Files 64");
+    let program_files_native = fixture.path().join("Program Files Native");
+    let program_files_32 = fixture.path().join("Program Files 32");
+    let local_app_data = fixture.path().join("Local AppData");
+    let env = |key: &str| {
+        let path = match key {
+            "ProgramW6432" => &program_files_64,
+            "ProgramFiles" => &program_files_native,
+            "ProgramFiles(x86)" => &program_files_32,
+            "LOCALAPPDATA" => &local_app_data,
+            _ => return None,
+        };
+
+        Some(path.as_os_str().to_owned())
+    };
+    let spec = spec_with_env(&env);
+
+    // Exercise the same Windows root collection when the test runs on another platform
+    #[cfg(not(target_os = "windows"))]
+    let spec = {
+        let mut spec = spec;
+        add_windows_install_roots(&mut spec.extra_forbidden_roots, &env);
+        spec
+    };
+
+    let machine_bases = [program_files_64, program_files_native, program_files_32];
+    let legacy_roots = machine_bases.iter().map(|base| base.join("MaterialCraft"));
+    let suite_roots = machine_bases.iter().map(|base| base.join("ArtCraft").join("MaterialCraft"));
+    let user_root = local_app_data.join("Programs").join("ArtCraft").join("MaterialCraft");
+    let mut admitted_paths = Vec::new();
+
+    for stable_root in legacy_roots.chain(suite_roots).chain([user_root]) {
+        let candidate = stable_root.join("nightly");
+        let result = validate_and_prepare_root(&candidate, &spec);
+        if !matches!(result, Err(ProfileError::ForbiddenRootOverlap { .. })) || candidate.exists() {
+            admitted_paths.push((candidate, result));
+        }
+    }
+
+    assert!(admitted_paths.is_empty(), "stable installation paths must remain fenced: {admitted_paths:?}");
+}
+
+#[test]
 fn relative_and_parent_traversal_roots_are_refused() {
     let spec = spec();
     assert!(matches!(validate_and_prepare_root(Path::new("relative/nightly"), &spec), Err(ProfileError::RelativeProfileRoot(_))));

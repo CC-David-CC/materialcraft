@@ -8,4 +8,5 @@ pub enum LibraryCanvas {
     Material,
     Function,
     Pattern,
+    View3d,
 }

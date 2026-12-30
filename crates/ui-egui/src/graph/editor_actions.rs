@@ -6,11 +6,13 @@ pub(crate) fn shortcut_enabled(app: &MaterialCraftApp, command: &str) -> bool {
         return true;
     }
 
-    // Ctrl+E edits embedded canvases; linked sources require an explicit reference action
+    // Ctrl+E edits embedded canvases; the linked source preference also applies to graph instances
     match EditorTarget::resolve(app) {
-        EditorTarget::Function | EditorTarget::Pattern => false,
+        EditorTarget::Function => app.ui.prefs.edit_linked_graphs,
+        EditorTarget::Pattern => false,
         EditorTarget::Material => {
-            app.session.selection.last().and_then(|id| app.session.graph().ok()?.node(*id).ok()).is_none_or(|node| node.def != "graph_instance")
+            app.ui.prefs.edit_linked_graphs
+                || app.session.selection.last().and_then(|id| app.session.graph().ok()?.node(*id).ok()).is_none_or(|node| node.def != "graph_instance")
         }
     }
 }

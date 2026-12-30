@@ -3,19 +3,57 @@ Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
 (LICENSE-MIT, LICENSE-APACHE).
 
+The six custom 3D viewport icons listed in ATTRIBUTION.md are original artwork by
+the MaterialCraft contributors and are covered by the license above.
+
 The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
 not open source and are not covered by the license above; their terms are in
 docs/brand/LICENSE-brand.txt.
+
+The shared Windows installer policy and fixture scripts were adapted from AniCraft v0.3.0.
+Copyright (c) 2026 ArtCraft Team and the AniCraft contributors
+MIT License (permission notice and disclaimer in LICENSE-MIT).
+Source: https://github.com/storytold/anicraft/tree/e2e8a68d6791d088553fb295d6820f2eb72015b7/packaging/windows
 
 Third-party material
 
 This product bundles third-party material under its own licenses, listed below. The per-file
 list (author, source, license) is in ATTRIBUTION.md.
 
-Phosphor Icons (compiled in through the egui-phosphor crate) — MIT.
+DDS export uses the following crates under the MIT License (permission notice and disclaimer in LICENSE-MIT).
+dds, Copyright (c) 2025 Michael Schmidt
+bytemuck, Copyright (c) 2019 Daniel "Lokathor" Gee.
+
+Phosphor Icons (compiled in through the egui-phosphor crate and bundled as SVGs
+from @phosphor-icons/core 2.1.1) — MIT. Copyright (c) 2023 Phosphor Icons.
+The SVG license text is in assets/icons/phosphor/LICENSE.txt.
 egui default fonts (compiled in through the epaint_default_fonts crate): Ubuntu-Light — Ubuntu
 Font Licence 1.0; Hack — MIT and Bitstream Vera License; Noto Emoji — SIL Open Font License 1.1;
 emoji-icon-font — MIT.
+
+Phosphor Icons license
+
+MIT License
+
+Copyright (c) 2023 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 All bundled SBS packages are original clean-room recreations by the ArtCraft Team and the
 MaterialCraft contributors, under MIT OR Apache-2.0. Separately sourced resource assets retain
@@ -137,3 +175,17 @@ Nested function execution uses stacker (Copyright 2014 Alex Crichton) and psm
 Their build uses ar_archive_writer under Apache-2.0 WITH LLVM-exception and
 object (Copyright 2015 The Gimli Developers) under Apache-2.0 OR MIT. The
 source distributions include the original license texts and notices.
+
+The contributor credits build uses serde_json and toml, each available under
+MIT OR Apache-2.0. Their sources are listed in ATTRIBUTION.md.
+
+FreeBSD runtime packages
+
+The FreeBSD package manifest declares the system packages listed in ATTRIBUTION.md.
+FreeBSD pkg installs them separately. Their license files stay with their packages.
+
+The FreeBSD dbus package (devel/dbus) is catalogued as GPLv2. Its LICENSE and GPLv2
+files are in /usr/local/share/licenses/dbus-<package-version>/.
+fontconfig, libX11, libXcursor, libXi, libxkbcommon, mesa-dri, mesa-libs and wayland
+are catalogued as MIT. libglvnd is catalogued as Apache-2.0 AND MIT, and
+vulkan-loader as Apache-2.0.

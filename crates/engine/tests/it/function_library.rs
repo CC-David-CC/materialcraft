@@ -192,9 +192,8 @@ fn supplied_functions_evaluate_before_and_after_save() {
     let before = Session::new(read.pkg);
     let bytes = materialcraft_engine::formats::sbs::write_sbs(&before.pkg).unwrap();
     let after = Session::new(materialcraft_engine::formats::sbs::read_sbs(&bytes, "saved.sbs", &|_| None).unwrap().pkg);
-    let bundled = Session::new(
-        materialcraft_engine::formats::sbs::read_sbs(include_bytes!("../../../../assets/sbs/functions.sbs"), "functions.sbs", &|_| None).unwrap().pkg,
-    );
+    let bundled =
+        Session::new(materialcraft_engine::formats::project::read(include_bytes!("../../../../assets/sbs/functions.mcraft"), "functions.mcraft").unwrap().pkg);
     let mut failures = Vec::new();
     let mut defaults = 0;
 

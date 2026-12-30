@@ -7,6 +7,8 @@ pub struct PointLight {
     pub enabled: bool,
     /// Linear RGB
     pub color: [f32; 3],
+    #[serde(skip_serializing_if = "super::opaque")]
+    pub alpha: f32,
     pub intensity: f32,
     /// Degrees around the vertical axis and above the horizon
     pub yaw: f32,
@@ -21,7 +23,7 @@ impl PointLight {
 
     /// The first light: white, from the camera's upper left
     pub fn first() -> PointLight {
-        PointLight { enabled: false, color: [1.0; 3], intensity: 1.0, yaw: 335.0, pitch: 40.0, distance: 3.0 }
+        PointLight { enabled: false, color: [1.0; 3], alpha: 1.0, intensity: 1.0, yaw: 335.0, pitch: 40.0, distance: 3.0 }
     }
 
     /// The second light: a dim gray fill from the other side
@@ -36,6 +38,7 @@ impl PointLight {
         PointLight {
             enabled: self.enabled,
             color: self.color.map(|channel| finite(channel, 1.0).clamp(0.0, 1.0)),
+            alpha: finite(self.alpha, 1.0).clamp(0.0, 1.0),
             intensity: finite(self.intensity, 1.0).clamp(0.0, PointLight::MAX_INTENSITY),
             yaw: finite(self.yaw, 0.0).rem_euclid(360.0),
             pitch: finite(self.pitch, 0.0).clamp(-89.0, 89.0),

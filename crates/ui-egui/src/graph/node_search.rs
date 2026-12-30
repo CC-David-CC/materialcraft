@@ -17,6 +17,8 @@ pub(crate) enum SearchWire {
 pub(crate) enum SearchPick {
     /// A node definition.
     Definition(&'static str),
+    /// An instance of a library graph (`package` is its `sbs://` path) or of a graph in the current package.
+    Graph { package: Option<String>, graph: String, port: String },
     /// A Function graph node.
     Function(crate::function::library::FunctionLibraryDrag),
 }
@@ -39,6 +41,9 @@ pub(crate) struct NodeSearch {
     pub(crate) text: String,
     pub(crate) wire: Option<SearchWire>,
     pub(crate) editor: super::editor_target::EditorTarget,
+    /// Compatible graphs for this material wire, indexed once when the popup opens.
+    pub(crate) graphs: Vec<(String, SearchCandidate)>,
+    pub(crate) graph_revision: (u64, u64),
     /// The Function graph a search in the Function editor belongs to (graph, owner node, target), bound on the search's
     /// first pass: another Function graph opened in the editor drops the search, whose wire names this graph's nodes.
     pub(crate) function: Option<(usize, Option<materialcraft_engine::core::NodeId>, crate::function::FunctionTarget)>,

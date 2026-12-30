@@ -1,8 +1,8 @@
-use crate::function::Program;
+use crate::function::ProgramCode;
 use materialcraft_core::{Value, ValueType};
 use std::collections::BTreeMap;
 
-pub(super) fn declarations(program: &Program, names: &mut BTreeMap<String, ValueType>) {
+pub(super) fn declarations(program: &ProgramCode, names: &mut BTreeMap<String, ValueType>) {
     for op in &program.instructions {
         if op.definition.id == "set"
             && let Some(Value::Text(name)) = &op.value

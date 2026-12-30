@@ -1,4 +1,4 @@
-use super::{EvaluationState, Program, arithmetic::flush_subnormal, instruction::Instruction, product_sum::ProductSum, reciprocal::Factor, value_type};
+use super::{EvaluationState, ProgramCode, arithmetic::flush_subnormal, instruction::Instruction, product_sum::ProductSum, reciprocal::Factor, value_type};
 use materialcraft_core::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +22,7 @@ impl Source {
         Self { calls: Vec::new(), factors, components: [0, 0], operation: Operation::Multiply }
     }
 
-    fn live_for_sum(&self, program: &Program, loops: &[usize], sum: usize) -> bool {
+    fn live_for_sum(&self, program: &ProgramCode, loops: &[usize], sum: usize) -> bool {
         if loops.is_empty() {
             return true;
         }
@@ -169,7 +169,7 @@ pub(super) fn forwarded<T: Copy>(op: &Instruction, instructions: &[Instruction],
     Some(out)
 }
 
-pub(super) fn identify(program: &mut Program, mut returned: BTreeMap<usize, Lanes>, root: bool) -> Lanes {
+pub(super) fn identify(program: &mut ProgramCode, mut returned: BTreeMap<usize, Lanes>, root: bool) -> Lanes {
     let empty = || std::array::from_fn(|_| None);
     if returned.is_empty()
         && !program

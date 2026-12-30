@@ -10,9 +10,28 @@ use crate::commands::bad;
 
 /// One immutable view snapshot, shared with the view only until its command returns
 pub enum DisplaySnapshot {
-    Render { width: u32, height: u32, pixels: Arc<Vec<u8>>, path: Option<PathBuf> },
-    Geometry { mesh: Arc<Mesh>, path: Option<PathBuf> },
-    Image { width: u32, height: u32, pixels: Arc<Vec<u8>>, premultiplied: bool },
+    Render {
+        width: u32,
+        height: u32,
+        pixels: Arc<Vec<u8>>,
+        path: Option<PathBuf>,
+    },
+    Geometry {
+        mesh: Arc<Mesh>,
+        path: Option<PathBuf>,
+    },
+    /// Part assignments captured with the geometry, before the scene or the destination changes.
+    Layers {
+        mesh: Arc<Mesh>,
+        materials: Vec<materialcraft_geom::view::SceneMaterial>,
+        path: Option<PathBuf>,
+    },
+    Image {
+        width: u32,
+        height: u32,
+        pixels: Arc<Vec<u8>>,
+        premultiplied: bool,
+    },
 }
 
 impl DisplaySnapshot {
@@ -58,26 +77,22 @@ impl DisplaySnapshot {
         if pixels.len() != expected {
             return Err(bad(command, format!("displayed RGBA has {} bytes; expected {expected}", pixels.len())));
         }
+
         Ok(())
     }
 
     pub(crate) fn valid_geometry(command: &str, mesh: &Mesh) -> Result<()> {
-        const MAX_EXPORT_TRIANGLES: usize = 1_000_000;
-        const MAX_EXPORT_VERTICES: usize = 3_000_000;
         if mesh.positions.is_empty()
             || mesh.indices.is_empty()
-            || mesh.indices.len() > MAX_EXPORT_TRIANGLES * 3
-            || mesh.positions.len() > MAX_EXPORT_VERTICES
-            || mesh.uvs.len() > MAX_EXPORT_VERTICES
-            || mesh.normals.len() > MAX_EXPORT_VERTICES
             || !mesh.indices.len().is_multiple_of(3)
             || mesh.indices.iter().any(|index| *index as usize >= mesh.positions.len())
             || mesh.positions.iter().any(|position| !position.is_finite())
             || mesh.uvs.iter().any(|uv| !uv.is_finite())
             || mesh.normals.iter().any(|normal| !normal.is_finite())
         {
-            return Err(bad(command, "displayed mesh is empty, invalid or exceeds the export size limit"));
+            return Err(bad(command, "displayed mesh is empty or invalid"));
         }
+
         Ok(())
     }
 }

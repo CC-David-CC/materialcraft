@@ -24,8 +24,9 @@ pub fn add_entry_in_view(app: &mut MaterialCraftApp, id: &str) {
 pub fn add_node_near_selection(app: &mut MaterialCraftApp, def: &str) {
     let sel = app.session.selection.last().copied();
     let has_inputs = materialcraft_engine::nodes::find(def).is_some_and(|d| !d.inputs.is_empty());
-    let params = match sel {
-        Some(id) if has_inputs && !app.session.output_ports(id).is_empty() => json!({"def": def, "connectFrom": {"node": id.0}}),
+    let source = sel.filter(|_| has_inputs).and_then(|id| super::visible_node_outputs(app, id).next().map(|(_, port)| (id, port)));
+    let params = match source {
+        Some((id, port)) => json!({"def": def, "connectFrom": {"node": id.0, "port": port}}),
         _ => {
             let Some(c) = view_center(app) else { return };
             json!({"def": def, "at": [c.x - NODE_W * 0.5, c.y - 60.0]})
@@ -69,6 +70,15 @@ fn import_bitmap(app: &mut MaterialCraftApp, import: impl FnOnce(&mut materialcr
 pub fn import_bitmap_file(app: &mut MaterialCraftApp, path: &str) {
     import_bitmap(app, |session| {
         let result = materialcraft_engine::execute(session, "file.importBitmap", &json!({"path": path}))?;
+        Ok(result["name"].as_str().unwrap_or_default().to_string())
+    });
+}
+
+/// Imports the SVG file at `path` as a resource and adds its SVG node, as [`import_bitmap_file`] does for a bitmap.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_vector_file(app: &mut MaterialCraftApp, path: &str) {
+    import_bitmap(app, |session| {
+        let result = materialcraft_engine::execute(session, "file.importVector", &json!({"path": path}))?;
         Ok(result["name"].as_str().unwrap_or_default().to_string())
     });
 }

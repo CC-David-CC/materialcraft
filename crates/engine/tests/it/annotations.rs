@@ -8,6 +8,18 @@ use materialcraft_engine::{
 use serde_json::json;
 
 #[test]
+fn an_empty_active_package_does_not_block_edits_to_another_canvas() {
+    let mut session = new_session();
+    let source = materialcraft_engine::GraphTarget::active(&session);
+    let frame = execute(&mut session, "graph.frame.add", &json!({"title":"First","rect":[0,0,200,200]})).unwrap();
+    execute(&mut session, "file.newPackage", &json!({"empty":true})).unwrap();
+    let change = json!({"document":source.document,"graph":source.graph,"canvas":{"kind":"graph"},"id":frame["id"],"title":"Updated"});
+    execute(&mut session, "graph.frame.edit", &change).unwrap();
+    assert!(session.pkg.graphs.is_empty());
+    assert_eq!(source.get(&session).unwrap().frames[0].title, change["title"]);
+}
+
+#[test]
 fn moving_a_frame_carries_every_contained_item_once_without_node_selection() {
     let mut session = new_session();
     let node = NodeId(execute(&mut session, "graph.node.add", &json!({"def": "uniform", "at": [35, 45]})).unwrap()["id"].as_u64().unwrap());
@@ -67,6 +79,43 @@ fn annotation_properties_and_selection_survive_edits_undo_and_native_save() {
     assert_eq!(session.graph().unwrap().comments.len(), 1);
 }
 
+#[test]
+fn invalid_frame_colors_leave_the_graph_unchanged() {
+    let mut session = new_session();
+    let id = execute(&mut session, "graph.frame.add", &json!({"color": null})).unwrap()["id"].as_u64().unwrap();
+    let original = session.pkg.clone();
+
+    execute(&mut session, "graph.frame.edit", &json!({"id": id, "color": null})).unwrap();
+    assert_eq!(session.pkg, original);
+
+    for (command, parameters) in [
+        ("graph.frame.add", json!({"color": [1, 0, 0, null]})),
+        ("graph.frame.edit", json!({"id": id, "title": "Changed", "rect": [8, 16, 64, 64], "color": [1, 0, 0, null]})),
+    ] {
+        let error = execute(&mut session, command, &parameters).unwrap_err();
+        assert!(error.to_string().contains("color"), "{error}");
+        assert_eq!(session.pkg, original);
+    }
+}
+
+#[test]
+fn annotation_positions_snap_only_when_requested() {
+    let mut session = new_session();
+    execute(&mut session, "graph.grid.size", &json!({"size": 20})).unwrap();
+    for (add, edit) in [("graph.pin.add", "graph.pin.edit"), ("graph.comment.add", "graph.comment.edit")] {
+        let id = execute(&mut session, add, &json!({"at": [12, -27], "snapToGrid": true})).unwrap()["id"].clone();
+        let position = |session: &materialcraft_engine::Session| {
+            let graph = session.graph().unwrap();
+            if add == "graph.pin.add" { graph.pins[0].pos } else { graph.comments[0].pos }
+        };
+        assert_eq!(position(&session), [20.0, -20.0], "{add}");
+        execute(&mut session, edit, &json!({"id": id, "at": [17, -12]})).unwrap();
+        assert_eq!(position(&session), [17.0, -12.0], "no implicit grid in {edit}");
+        execute(&mut session, edit, &json!({"id": id, "at": [33, -15], "snapToGrid": true})).unwrap();
+        assert_eq!(position(&session), [40.0, -20.0], "{edit}");
+    }
+}
+
 /// Pins share annotation selection, properties, deletion and undo.
 #[test]
 fn navigation_pins_select_edit_delete_and_save() {
@@ -93,6 +142,66 @@ fn navigation_pins_select_edit_delete_and_save() {
         let original = session.pkg.clone();
         assert!(execute(&mut session, "graph.pin.edit", &json!({"id": 999999, "description": "Missing"})).is_err());
         assert_eq!(session.pkg, original);
+    }
+}
+
+/// A graph's nodes and annotations share one id counter, which continues with unused ids after its limit.
+#[test]
+fn ids_stay_unique_when_the_counter_reaches_its_limit() {
+    for pin in [u64::MAX - 2, u64::MAX] {
+        let mut session = new_session();
+        let graph = session.graph_mut().unwrap();
+        graph.next_id = u64::MAX - 1;
+        graph.pins.push(Pin { id: pin, name: "Last".into(), pos: [0.0; 2] });
+        let parameters = json!({"def": "uniform", "at": [0, 0], "text": "Note", "rect": [0, 0, 64, 64]});
+        for command in ["graph.node.add", "graph.pin.add", "graph.node.add", "graph.comment.add", "graph.frame.add", "graph.node.add"] {
+            execute(&mut session, command, &parameters).unwrap();
+            execute(&mut session, "graph.pin.edit", &json!({"id": pin, "description": command})).unwrap();
+        }
+
+        let graph = session.graph().unwrap();
+        let annotations = graph.frames.iter().map(|frame| frame.id).chain(graph.comments.iter().map(|comment| comment.id));
+        let ids: Vec<u64> = graph.nodes.iter().map(|node| node.id.0).chain(annotations).chain(graph.pins.iter().map(|pin| pin.id)).collect();
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    }
+}
+
+#[test]
+fn exhausted_embedded_annotation_ids_leave_the_outer_counter_unchanged() {
+    use materialcraft_engine::{
+        AnnotationTarget, FunctionGraphTarget,
+        core::{CanvasAnnotations, FunctionGraph, PatternGraph, Value},
+    };
+
+    for definition in ["pixel_processor", "fx_map"] {
+        let mut session = new_session();
+        let owner = NodeId(execute(&mut session, "graph.node.add", &json!({"def": definition})).unwrap()["id"].as_u64().unwrap());
+        let graph = session.graph_mut().unwrap();
+        let outer_next_id = graph.next_id;
+        let node = graph.node_mut(owner).unwrap();
+        let pins = [1, u64::MAX].map(|id| Pin { id, name: "Checkpoint".into(), pos: [0.0; 2] }).to_vec();
+        let annotations = CanvasAnnotations { pins, ..Default::default() };
+        let target = if definition == "fx_map" {
+            let pattern = PatternGraph { annotations, ..Default::default() };
+            node.params.insert("pattern".into(), Value::PatternGraph(Box::new(pattern)));
+            AnnotationTarget::Pattern { owner }
+        } else {
+            let function = FunctionGraph { annotations, ..Default::default() };
+            node.params.insert("function".into(), Value::Function(Box::new(function)));
+            AnnotationTarget::Function { target: FunctionGraphTarget::Parameter { node: owner, parameter: "function".into() } }
+        };
+
+        let parameters = target.parameters();
+        for command in ["graph.frame.add", "graph.comment.add", "graph.pin.add"] {
+            execute(&mut session, command, &parameters).unwrap();
+            assert_eq!(session.graph().unwrap().next_id, outer_next_id, "{definition}: {command}");
+        }
+
+        let items = target.items(&session).unwrap();
+        let ids = items.frames.iter().map(|frame| frame.id).chain(items.comments.iter().map(|comment| comment.id)).chain(items.pins.iter().map(|pin| pin.id));
+        let unique: std::collections::BTreeSet<_> = ids.collect();
+        assert_eq!(unique.len(), 5, "{definition}: {unique:?}");
     }
 }
 
@@ -125,18 +234,23 @@ fn library_graph_items_work_in_material_function_and_embedded_canvases() {
             }
         };
         let mut parameters = target.parameters();
-        parameters["at"] = json!([64, 128]);
         for entry in ["item:comment", "item:frame", "item:pin", "node:dot"] {
+            let snap = matches!(entry, "item:comment" | "item:pin");
+            parameters["at"] = if snap { json!([57, 135]) } else { json!([64, 128]) };
+            parameters["snapToGrid"] = json!(snap);
             parameters["entry"] = json!(entry);
             let before = session.pkg.clone();
             execute(&mut session, "library.add", &parameters).unwrap();
             let after = session.pkg.clone();
             session.undo().unwrap();
+
             assert_eq!(session.pkg, before, "{kind}: {entry} undo");
             session.redo().unwrap();
+
             assert_eq!(session.pkg, after, "{kind}: {entry} redo");
         }
         let items = target.items(&session).unwrap();
+
         assert_eq!((items.comments.len(), items.frames.len(), items.pins.len()), (1, 1, 1), "{kind}");
         let mut pin_parameters = target.parameters();
         pin_parameters["id"] = json!(items.pins[0].id);
@@ -164,12 +278,14 @@ fn library_graph_items_work_in_material_function_and_embedded_canvases() {
         assert_eq!((saved.comments.len(), saved.frames.len(), saved.pins.len()), (1, 1, 1), "{kind}");
         assert_eq!(saved.pins[0].name, "Checkpoint & <finish>", "{kind}");
         assert_eq!(saved.pins[0].pos, [64.0, 128.0], "{kind}");
+        assert_eq!(saved.comments[0].pos, [64.0, 128.0], "{kind}");
         if target != AnnotationTarget::Graph {
             assert!(graph.frames.is_empty() && graph.comments.is_empty() && graph.pins.is_empty(), "{kind}: parent must stay untouched");
         }
         execute(&mut session, "edit.delete", &json!({})).unwrap();
         assert!(target.items(&session).unwrap().pins.is_empty(), "{kind}");
         session.undo().unwrap();
+
         assert_eq!(target.items(&session).unwrap().pins[0].name, "Checkpoint & <finish>");
     }
 }

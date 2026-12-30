@@ -23,7 +23,6 @@ fn open_from_the_graph_menu(harness: &mut Harness<'static, MaterialCraftApp>, it
     harness.get(By::new().role(Role::TreeItem).label(graph.as_str())).click_secondary();
     harness.run_steps(3);
 
-    // The menu's command row, not the identically named toolbar button
     harness.get(By::new().role(Role::MenuItem).label(item)).click();
     harness.run_steps(3);
 }
@@ -76,7 +75,7 @@ fn close_drops_the_windows_changes_and_save_settings_keeps_them() {
 }
 
 #[test]
-fn checking_outputs_in_the_tree_updates_the_window_copy() {
+fn select_outputs_and_override_their_color_space() {
     let mut harness = harness();
     open_from_the_graph_menu(&mut harness, "Export outputs...");
     let graph = harness.state().session.graph().unwrap().name.clone();
@@ -90,15 +89,14 @@ fn checking_outputs_in_the_tree_updates_the_window_copy() {
     harness.run_steps(2);
     assert!(harness.state().ui.export_draft.as_ref().unwrap().skipped_outputs.is_empty(), "the graph's check checks all its outputs");
 
+    // Start with nothing selected so All has to restore the outputs.
+    harness.get(By::new().role(Role::Button).label("None")).click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().ui.export_draft.as_ref().unwrap().skipped_outputs, draft.skipped_outputs);
     harness.get(By::new().role(Role::Button).label("All")).click();
     harness.run_steps(2);
     assert!(harness.state().ui.export_draft.as_ref().unwrap().skipped_outputs.is_empty());
-}
 
-#[test]
-fn output_color_can_be_explicit_or_automatic() {
-    let mut harness = harness();
-    open_from_the_graph_menu(&mut harness, "Export outputs...");
     let graph = harness.state().session.graph().unwrap().sbs_path();
     let key = materialcraft_ui_egui::export::output_key(&graph, "height");
 

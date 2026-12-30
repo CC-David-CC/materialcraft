@@ -35,7 +35,7 @@ fn scan(root: &Path, folder: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
         let relative = folder.join(name);
         if kind.is_dir() {
             scan(root, &relative, files)?;
-        } else if kind.is_file() && (name.ends_with(".sbs") || relative.starts_with("resources")) {
+        } else if kind.is_file() && (name.ends_with(".mcraft") || relative.starts_with("resources")) {
             if files.len() >= MAX_BUNDLED_FILES {
                 return Err("bundled library exceeds its file limit".into());
             }
@@ -70,7 +70,7 @@ fn main() -> Result<()> {
     files.extend(sbs_font::assets()?);
     files.sort_by_key(|(relative, _)| relative.to_string_lossy().replace('\\', "/"));
     let mut assets = String::from("const EMBEDDED_ASSETS: &[(&str, &[u8], usize)] = &[\n");
-    let mut packages = String::from("pub const BUNDLED: &[&str] = &[\n");
+    let mut packages = Vec::new();
     for (index, (relative, file)) in files.iter().enumerate() {
         let mut bytes = Vec::new();
         std::fs::File::open(file)?.take(MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes)?;
@@ -78,17 +78,23 @@ fn main() -> Result<()> {
             return Err("bundled asset exceeds 256 MiB".into());
         }
 
+        // Starters share the scan and size safeguards but the engine embeds them separately
+        if relative.starts_with("starters") {
+            continue;
+        }
+
         let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         encoder.write_all(&bytes)?;
         std::fs::write(compressed.join(format!("{index}.deflate")), encoder.finish()?)?;
         let name = relative.to_str().ok_or("non-UTF-8 asset path")?.replace('\\', "/");
         assets.push_str(&format!("({name:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/sbs-assets/{index}.deflate\")), {}),\n", bytes.len()));
-        if name.ends_with(".sbs") {
-            packages.push_str(&format!("{:?},\n", format!("sbs://{name}")));
+        if let Some(stem) = name.strip_suffix(".mcraft") {
+            packages.push(format!("sbs://{stem}.sbs"));
         }
     }
     assets.push_str("];\n");
-    packages.push_str("];\n");
+    packages.sort();
+    let packages = format!("pub const BUNDLED: &[&str] = &{packages:?};\n");
     let mut downloads = String::from("const EXTERNAL_ASSETS: &[&str] = &[\n");
     for name in &external {
         downloads.push_str(&format!("{name:?},\n"));

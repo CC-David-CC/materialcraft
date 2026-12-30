@@ -2,9 +2,11 @@
 //! read with craft-mesh, placed by their node hierarchy, then normalized to fit a unit sphere at
 //! the origin, with normals, tangents and (when the file has none) generated UVs.
 
+use std::collections::{HashMap, HashSet};
+
 use craft_mesh::{Limits, Scene};
-use materialcraft_geom::Mesh;
-use materialcraft_geom::glam::{Vec2, Vec3};
+use materialcraft_geom::glam::{Vec2, Vec3, Vec4};
+use materialcraft_geom::{Mesh, SubMesh};
 
 use crate::{FormatError, Result};
 
@@ -47,29 +49,167 @@ fn read_error(kind: &str, e: craft_mesh::Error) -> FormatError {
     }
 }
 
-/// Build the mesh, rejecting non-finite positions, normals and UVs before anything computes
-/// normals, tangents or bounds from them.
-fn finish(positions: Vec<Vec3>, normals: Option<Vec<Vec3>>, uvs: Vec<Vec2>, indices: Vec<u32>) -> Result<Mesh> {
-    if positions.iter().any(|p| !p.is_finite()) {
+/// Validate converted attributes before using them to compute normals, UVs or tangents.
+fn finish(mut mesh: Mesh) -> Result<Mesh> {
+    if mesh.positions.iter().any(|p| !p.is_finite()) {
         return Err(bad("the mesh has non-finite (NaN or infinite) positions"));
     }
 
-    if normals.iter().flatten().any(|n| !n.is_finite()) {
+    if mesh.normals.iter().any(|n| !n.is_finite()) {
         return Err(bad("the mesh has non-finite (NaN or infinite) normals"));
     }
 
-    if uvs.iter().any(|u| !u.is_finite()) {
+    if mesh.uvs.iter().any(|u| !u.is_finite()) {
         return Err(bad("the mesh has non-finite (NaN or infinite) UVs"));
     }
 
-    Mesh::from_parts(positions, normals, uvs, indices, "material").map_err(|e| bad(e.to_string()))
+    if mesh.indices.is_empty() || mesh.positions.is_empty() {
+        return Err(bad("the mesh has no triangles"));
+    }
+
+    if mesh.normals.len() != mesh.positions.len() {
+        mesh.compute_normals();
+    }
+
+    if mesh.uvs.len() != mesh.positions.len() || mesh.uvs.iter().all(|uv| *uv == mesh.uvs[0]) {
+        mesh.uvs = box_uvs(&mesh);
+    }
+
+    // Tangents depend on the final UVs and normalized positions
+    mesh.normalize_to(1.0);
+    mesh.compute_tangents();
+    mesh.validate().map_err(|error| bad(error.to_string()))?;
+
+    Ok(mesh)
 }
 
-/// `mesh` as Wavefront OBJ text: positions, texture coordinates, normals and triangles
+/// `mesh` as Wavefront OBJ text: positions, vertex colors, texture coordinates, normals and triangles
 pub fn obj_text(mesh: &Mesh) -> Result<String> {
+    let parts = vec![craft_mesh::Part { corners: corners(mesh, &mesh.indices), ..craft_mesh::Part::default() }];
+    let scene = craft_mesh::Scene::from_meshes(vec![shared_mesh(mesh, parts)], Vec::new());
+    craft_mesh::obj::write(&scene, None, &limits()).map_err(|e| read_error("OBJ", e))
+}
+
+/// An OBJ stored in a project must fit both the mesh reader and the package resource limit.
+pub fn obj_resource(mesh: &Mesh) -> Result<materialcraft_core::ResourceBytes> {
+    if mesh.triangle_count() > MAX_TRIANGLES || mesh.positions.len() > MAX_VERTICES {
+        return Err(bad("the mesh is too large to reload as a project resource"));
+    }
+
+    let mut text = obj_text(mesh)?;
+    if text.len() as u64 > crate::MAX_RESOURCE {
+        return Err(bad("the OBJ is too large for a project resource, export the geometry to a separate file"));
+    }
+
+    // Resource snapshots share the writer's buffer through undo history
+    text.shrink_to_fit();
+    Ok(materialcraft_core::ResourceBytes::new(text.into_bytes()))
+}
+
+/// `mesh` as Wavefront OBJ text with one group per part, each using its material, and the MTL
+/// library those materials live in, which the OBJ names `mtllib` (`(obj, mtl)`)
+pub fn obj_with_materials(mesh: &Mesh, mtllib: &str) -> Result<(String, String)> {
+    obj_with_assignments(mesh, mtllib, &[])
+}
+
+/// Export displayed group assignments as named matte materials. The graph textures stay in the project.
+pub fn obj_with_assignments(mesh: &Mesh, mtllib: &str, added: &[materialcraft_geom::view::SceneMaterial]) -> Result<(String, String)> {
+    use materialcraft_geom::view::View3d;
+
+    // Resolve each group once, sharing one MTL entry across all parts assigned the same look
+    let mut slots = [None; View3d::MAX_MATERIALS];
+    let mut names = Vec::new();
+    let mut groups = Vec::with_capacity(mesh.materials.len());
+    for (index, name) in mesh.materials.iter().enumerate() {
+        let assignment =
+            if index < View3d::MAX_MATERIAL_GROUPS { added.iter().take(slots.len()).position(|material| material.parts.contains(name)) } else { None };
+        let slot = if let Some(slot) = assignment {
+            *slots[slot].get_or_insert_with(|| {
+                names.push(added[slot].name.clone());
+                names.len() - 1
+            })
+        } else {
+            names.push(name.clone());
+            names.len() - 1
+        };
+        groups.push(slot);
+    }
+
+    let parts = layered_parts(mesh, &groups, &mut names);
+
+    // The graph supplies the textures for these matte materials
+    let materials = names
+        .into_iter()
+        .map(|name| craft_mesh::Material { name, base_color: [1.0; 4], metallic: 0.0, roughness: 0.5, ..craft_mesh::Material::default() })
+        .collect();
+    let scene = craft_mesh::Scene::from_meshes(vec![shared_mesh(mesh, parts)], materials);
+    craft_mesh::obj::write_with_mtl(&scene, mtllib, &limits()).map_err(|e| read_error("OBJ", e))
+}
+
+fn layered_parts(mesh: &Mesh, groups: &[usize], names: &mut Vec<String>) -> Vec<craft_mesh::Part> {
+    let mut default = None;
+    let mut make_part = |index: usize, source: Option<&SubMesh>, indices: &[u32]| {
+        let name = source.map(|part| &part.name).filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| format!("part_{}", index + 1));
+        let material = source.and_then(|part| groups.get(part.material).copied()).unwrap_or_else(|| {
+            *default.get_or_insert_with(|| {
+                names.push("material".into());
+                names.len() - 1
+            })
+        });
+
+        craft_mesh::Part { name, material: Some(material), corners: corners(mesh, indices), ..craft_mesh::Part::default() }
+    };
+
+    if mesh.submeshes.is_empty() {
+        return vec![make_part(0, None, &mesh.indices)];
+    }
+
+    // Imported and built-in meshes normally partition the entire index buffer
+    let mut end = 0;
+    let ordered = mesh.submeshes.iter().all(|part| {
+        let contiguous = part.start == end && part.count.is_multiple_of(3);
+        end = part.start.saturating_add(part.count);
+        contiguous
+    });
+    if ordered && end as usize == mesh.indices.len() {
+        return mesh
+            .submeshes
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let start = part.start as usize;
+                make_part(index, Some(part), &mesh.indices[start..start + part.count as usize])
+            })
+            .collect();
+    }
+
+    // Match Mesh::material_of even when valid ranges overlap or start between triangles
+    let mut owners = vec![usize::MAX; mesh.triangle_count()];
+    for (index, part) in mesh.submeshes.iter().enumerate().rev() {
+        let first = part.start.div_ceil(3) as usize;
+        let end = part.start.saturating_add(part.count).div_ceil(3) as usize;
+        if let Some(range) = owners.get_mut(first..end.min(mesh.triangle_count())) {
+            range.fill(index);
+        }
+    }
+
+    let mut start = 0;
+    owners
+        .chunk_by(|left, right| left == right)
+        .enumerate()
+        .map(|(index, run)| {
+            let end = start + run.len() * 3;
+            let part = make_part(index, mesh.submeshes.get(run[0]), &mesh.indices[start..end]);
+            start = end;
+            part
+        })
+        .collect()
+}
+
+/// The corners of the whole triangles in `indices`, each naming its vertex's UV and normal when the mesh has them
+fn corners(mesh: &Mesh, indices: &[u32]) -> Vec<craft_mesh::Corner> {
     let (textured, shaded) = (mesh.uvs.len() == mesh.positions.len(), mesh.normals.len() == mesh.positions.len());
-    let corners = mesh
-        .indices
+    indices
         .as_chunks::<3>()
         .0
         .iter()
@@ -79,23 +219,27 @@ pub fn obj_text(mesh: &Mesh) -> Result<String> {
             uv: if textured { index } else { craft_mesh::NONE },
             normal: if shaded { index } else { craft_mesh::NONE },
         })
-        .collect();
-    let shared = craft_mesh::Mesh {
+        .collect()
+}
+
+/// `mesh`'s vertex pools with `parts` as its faces
+fn shared_mesh(mesh: &Mesh, parts: Vec<craft_mesh::Part>) -> craft_mesh::Mesh {
+    let (textured, shaded) = (mesh.uvs.len() == mesh.positions.len(), mesh.normals.len() == mesh.positions.len());
+    craft_mesh::Mesh {
         positions: mesh.positions.iter().map(|p| [f64::from(p.x), f64::from(p.y), f64::from(p.z)]).collect(),
         normals: if shaded { mesh.normals.iter().map(|n| [f64::from(n.x), f64::from(n.y), f64::from(n.z)]).collect() } else { Vec::new() },
         uv_sets: if textured { vec![mesh.uvs.iter().map(|u| [u.x, u.y]).collect()] } else { Vec::new() },
-        parts: vec![craft_mesh::Part { corners, ..craft_mesh::Part::default() }],
+        colors: mesh.colors.iter().map(Vec4::to_array).collect(),
+        parts,
         ..craft_mesh::Mesh::default()
-    };
-    let scene = craft_mesh::Scene::from_meshes(vec![shared], Vec::new());
-    craft_mesh::obj::write(&scene, None, &limits()).map_err(|e| read_error("OBJ", e))
+    }
 }
 
 /// Parse a mesh file by extension.
 pub fn load_mesh(name: &str, bytes: &[u8]) -> Result<Mesh> {
     let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    // The 3D view uses only the undeformed base mesh. Ask the shared glTF reader to skip
-    // morph offsets before decoding them; it keeps the base geometry when targets exceed zero.
+
+    // Skip morph offsets before decoding because the preview uses only the base mesh
     let limits = preview_limits();
 
     // The view has no source folder for external file references
@@ -104,29 +248,11 @@ pub fn load_mesh(name: &str, bytes: &[u8]) -> Result<Mesh> {
         "glb" | "gltf" => craft_mesh::gltf::read(bytes, &limits, &mut craft_mesh::no_external).map_err(|e| read_error("glTF", e))?,
         other => return Err(bad(format!("unsupported mesh format `{other}` (OBJ, glTF or GLB)"))),
     };
-    let mut mesh = scene_mesh(&scene, &limits)?;
-    if mesh.indices.is_empty() || mesh.positions.is_empty() {
-        return Err(bad("the mesh has no triangles"));
-    }
 
-    if mesh.triangle_count() > MAX_TRIANGLES {
-        return Err(bad(format!("the mesh has {} triangles (limit {MAX_TRIANGLES})", mesh.triangle_count())));
-    }
+    let mesh = scene_mesh(&scene, &limits)?;
+    drop(scene);
 
-    if mesh.uvs.len() != mesh.positions.len() || mesh.uvs.iter().all(|u| *u == mesh.uvs[0]) {
-        // No usable UVs: a box projection keeps materials tiling across the surface
-        mesh.uvs = box_uvs(&mesh);
-    }
-
-    mesh.normalize_to(1.0);
-    if mesh.normals.len() != mesh.positions.len() {
-        mesh.compute_normals();
-    }
-
-    mesh.compute_tangents();
-    mesh.validate().map_err(|e| bad(e.to_string()))?;
-
-    Ok(mesh)
+    finish(mesh)
 }
 
 /// Whether any value the file stored for a vertex is NaN or infinite. The reader drops the
@@ -144,6 +270,10 @@ fn non_finite(scene: &Scene) -> Option<&'static str> {
 
     if scene.meshes.iter().flat_map(|mesh| mesh.uv_sets.first()).any(|s| s.iter().flatten().any(|x| !x.is_finite())) {
         return Some("UVs");
+    }
+
+    if scene.meshes.iter().flat_map(|mesh| &mesh.colors).flatten().any(|value| !value.is_finite()) {
+        return Some("vertex colors");
     }
 
     None
@@ -165,46 +295,94 @@ fn scene_mesh(scene: &Scene, limits: &Limits) -> Result<Mesh> {
     let mut world_positions = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
+    let mut colors = Vec::new();
     let mut indices = Vec::new();
-    let mut all_normals = true;
-    let mut all_uvs = true;
-    for (index, world) in instances {
+    let mut submeshes = Vec::new();
+    let mut materials = Vec::new();
+    let mut material_groups = HashMap::new();
+    let mut used_material_names = HashSet::new();
+    let authored_names: HashSet<_> = scene.materials.iter().map(|material| material.name.as_str()).collect();
+    let mut next_suffix = 2;
+
+    let mut instances = instances.into_iter().peekable();
+    let mut next_unified = None;
+    while let Some((index, world)) = instances.next() {
         let Some(mesh) = scene.meshes.get(index) else { continue };
-        let unified = mesh.unified();
+        let unified = next_unified.take().unwrap_or_else(|| mesh.unified());
         let vertex_count = unified.positions.len();
         check_vertex_bound(world_positions.len(), vertex_count)?;
         let Ok(base) = u32::try_from(world_positions.len()) else { return Err(bad("the mesh is too large")) };
+
+        // Match Mesh::append by filling uncolored instances with white only when colors exist
+        if !unified.colors.is_empty() {
+            colors.resize(world_positions.len(), Vec4::ONE);
+            colors.extend(unified.colors.iter().copied().map(Vec4::from));
+        }
+
         world_positions.extend(unified.positions.iter().map(|p| craft_mesh::transform_point(&world, *p)));
         if unified.normals.len() == vertex_count {
             normals.extend(unified.normals.iter().map(|q| to_vec3(craft_mesh::transform_normal(&world, *q))));
-        } else {
-            all_normals = false;
         }
         if unified.uvs.len() == vertex_count {
             uvs.extend(unified.uvs.iter().map(|t| Vec2::from(*t)));
-        } else {
-            all_uvs = false;
         }
+
         let mirror = craft_mesh::is_mirror(&world);
-        for tri in unified.parts.iter().flatten() {
-            if indices.len() / 3 >= MAX_TRIANGLES {
+        for (part, triangles) in mesh.parts.iter().zip(&unified.parts) {
+            if triangles.is_empty() {
+                continue;
+            }
+
+            if triangles.len() > MAX_TRIANGLES - indices.len() / 3 {
                 return Err(bad("the mesh is too large"));
             }
 
-            let [a, b, c] = tri.map(|i| i.saturating_add(base));
-            indices.extend(if mirror { [a, c, b] } else { [a, b, c] });
+            let start = indices.len() as u32;
+            indices.extend(triangles.iter().flat_map(|triangle| {
+                let [a, b, c] = triangle.map(|index| index + base);
+                if mirror { [a, c, b] } else { [a, b, c] }
+            }));
+
+            let material = *material_groups.entry(part.material).or_insert_with(|| {
+                let authored = part.material.and_then(|index| scene.materials.get(index)).filter(|material| !material.name.is_empty());
+                let base = authored.map_or_else(
+                    || part.material.map_or_else(|| "material".to_owned(), |index| format!("Material {}", index + 1)),
+                    |material| material.name.clone(),
+                );
+
+                // Reserve authored names so a generated label cannot take one from a later part
+                let name = if (authored.is_some() || !authored_names.contains(base.as_str())) && used_material_names.insert(base.clone()) {
+                    base
+                } else {
+                    loop {
+                        let candidate = format!("{base} ({next_suffix})");
+                        next_suffix += 1;
+                        if !authored_names.contains(candidate.as_str()) && used_material_names.insert(candidate.clone()) {
+                            break candidate;
+                        }
+                    }
+                };
+
+                let slot = materials.len();
+                materials.push(name);
+                slot
+            });
+            let name = if part.name.is_empty() { materials[material].clone() } else { part.name.clone() };
+            submeshes.push(SubMesh { name, material, start, count: indices.len() as u32 - start });
+        }
+
+        // Reuse one source across consecutive placements without holding several unified meshes
+        if instances.peek().is_some_and(|(next, _)| *next == index) {
+            next_unified = Some(unified);
         }
     }
 
     let positions = to_f32_positions(&world_positions);
-    let normals = (all_normals && normals.len() == positions.len()).then_some(normals);
-
-    // Partial UVs would hide the gap from the projection fallback: drop them all instead
-    if !all_uvs || uvs.len() != positions.len() {
-        uvs.clear();
+    if !colors.is_empty() {
+        colors.resize(positions.len(), Vec4::ONE);
     }
 
-    finish(positions, normals, uvs, indices)
+    Ok(Mesh { positions, normals, uvs, colors, indices, submeshes, materials, ..Mesh::default() })
 }
 
 /// Center and scale world-space positions in `f64`, then convert to `f32`. A unit quad whose
@@ -296,6 +474,37 @@ mod tests {
         assert!(mesh.uvs.iter().any(|u| *u != mesh.uvs[0]));
     }
 
+    #[test]
+    fn uncolored_instances_stay_white_beside_colored_vertices() {
+        let obj = b"v 0 0 0 1 0 0\nv 1 0 0 1 0 0\nv 0 1 0 1 0 0\nf 1 2 3\n";
+        let mut source = craft_mesh::obj::read(obj, &limits(), &mut craft_mesh::no_external).unwrap();
+        let colored = source.meshes.remove(0);
+        let mut bare = colored.clone();
+        bare.colors.clear();
+        let scene = Scene::from_meshes(vec![bare.clone(), colored, bare], Vec::new());
+
+        let mesh = finish(scene_mesh(&scene, &limits()).unwrap()).unwrap();
+        let exported = obj_text(&mesh).unwrap();
+        let reloaded = load_mesh("mixed.obj", exported.as_bytes()).unwrap();
+
+        assert_eq!(mesh.colors.len(), mesh.positions.len());
+        assert_eq!(&mesh.colors[..3], &[Vec4::ONE; 3]);
+        assert_eq!(&mesh.colors[3..6], &[Vec4::new(1.0, 0.0, 0.0, 1.0); 3]);
+        assert_eq!(&mesh.colors[6..], &[Vec4::ONE; 3]);
+        assert_eq!(reloaded.colors, mesh.colors);
+    }
+
+    #[test]
+    fn imported_obj_triangles_keep_their_material_groups() {
+        let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nusemtl paint\nf 1 2 3\nusemtl metal\nf 2 4 3\n";
+
+        let mesh = load_mesh("parts.obj", obj).unwrap();
+        let group = |triangle| mesh.material_of(triangle).map(|group| mesh.materials[group].as_str());
+
+        assert_eq!(group(0), Some("paint"));
+        assert_eq!(group(1), Some("metal"));
+    }
+
     /// A glTF with 4 vertices (positions given by `positions`, optional UVs) and the given indices.
     fn gltf_json(positions: [[f32; 3]; 4], uvs: Option<[[f32; 2]; 4]>, indices: &[u16]) -> Vec<u8> {
         use base64::Engine as _;
@@ -328,6 +537,46 @@ mod tests {
     }
 
     const QUAD: [[f32; 3]; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+
+    #[test]
+    fn imported_gltf_primitives_keep_their_named_materials() {
+        let mut json: serde_json::Value = serde_json::from_slice(&gltf_json(QUAD, None, &[0, 1, 2])).unwrap();
+        let primitive = json["meshes"][0]["primitives"][0].clone();
+        json["meshes"][0]["primitives"] = serde_json::json!([primitive, primitive]);
+        json["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        json["meshes"][0]["primitives"][1]["material"] = serde_json::json!(1);
+        json["materials"] = serde_json::json!([{"name": "Paint"}, {"name": "Metal"}]);
+
+        let mesh = load_mesh("parts.gltf", &serde_json::to_vec(&json).unwrap()).unwrap();
+        let group = |triangle| mesh.material_of(triangle).map(|group| mesh.materials[group].as_str());
+
+        assert_eq!(group(0), Some("Paint"));
+        assert_eq!(group(1), Some("Metal"));
+    }
+
+    #[test]
+    fn imported_gltf_materials_with_the_same_name_can_be_assigned_separately() {
+        let mut json: serde_json::Value = serde_json::from_slice(&gltf_json(QUAD, None, &[0, 1, 2])).unwrap();
+        let primitive = json["meshes"][0]["primitives"][0].clone();
+        let primitives: Vec<_> = [0, 1, 0, 2, 3]
+            .map(|material| {
+                let mut primitive = primitive.clone();
+                primitive["material"] = serde_json::json!(material);
+                primitive
+            })
+            .into();
+        json["meshes"][0]["primitives"] = serde_json::json!(primitives);
+        json["materials"] = serde_json::json!([{"name": "Paint"}, {"name": "Paint"}, {"name": "Material 4"}, {}]);
+
+        let mesh = load_mesh("parts.gltf", &serde_json::to_vec(&json).unwrap()).unwrap();
+        let group = |triangle| mesh.material_of(triangle).map(|group| mesh.materials[group].as_str());
+
+        assert_eq!(group(0), Some("Paint"));
+        assert_ne!(group(0), group(1), "separate source materials need separate assignment names");
+        assert_eq!(group(0), group(2), "reusing the same source material must reuse its group");
+        assert_eq!(group(3), Some("Material 4"));
+        assert_ne!(group(3), group(4), "generated names must also be distinct");
+    }
 
     #[test]
     fn gltf_preview_skips_morph_targets_and_keeps_base_geometry() {
@@ -613,6 +862,29 @@ mod tests {
     fn vertex_bound_allows_three_vertices_per_triangle() {
         assert!(check_vertex_bound(0, 3 * MAX_TRIANGLES).is_ok());
         assert!(check_vertex_bound(0, 3 * MAX_TRIANGLES + 1).is_err());
+    }
+
+    #[test]
+    fn layered_export_keeps_every_triangle_once_across_gaps_and_overlaps() {
+        let mut mesh = materialcraft_geom::primitives::cube(1.0);
+        mesh.materials = vec!["Metal".into(), "Paint".into()];
+        mesh.submeshes =
+            vec![SubMesh { name: "Offset".into(), material: 0, start: 1, count: 6 }, SubMesh { name: "Overlap".into(), material: 1, start: 6, count: 6 }];
+        mesh.validate().unwrap();
+        let added = materialcraft_geom::view::SceneMaterial { name: "Clay".into(), parts: vec!["Metal".into()], ..Default::default() };
+
+        let (obj, _) = obj_with_assignments(&mesh, "studio.mtl", &[added]).unwrap();
+        let loaded = load_mesh("studio.obj", obj.as_bytes()).unwrap();
+
+        assert_eq!(loaded.triangle_count(), mesh.triangle_count());
+        for triangle in 0..mesh.triangle_count() {
+            let name = &loaded.materials[loaded.material_of(triangle).unwrap()];
+            match mesh.material_of(triangle) {
+                Some(0) => assert_eq!(name, "Clay"),
+                Some(1) => assert_eq!(name, "Paint"),
+                _ => assert!(name != "Clay" && name != "Paint"),
+            }
+        }
     }
 
     #[test]

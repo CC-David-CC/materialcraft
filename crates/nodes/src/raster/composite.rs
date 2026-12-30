@@ -20,12 +20,23 @@ fn background(context: &CookContext) -> Image {
     }
 }
 
+pub(crate) fn text_background(context: &CookContext) -> Image {
+    let background = background(context);
+    if (background.width(), background.height()) == (context.w, context.h) {
+        background
+    } else {
+        Image::filled(context.w, context.h, background.kind(), background.get(0, 0, false))
+    }
+}
+
 pub(crate) fn composite_text(context: &CookContext, coverage: impl Fn(u32, u32) -> f32 + Sync) -> Image {
     let background = background(context);
+    let font = context.value("font_color").and_then(materialcraft_core::Value::as_vec4).unwrap_or([1.0; 4]);
+    let font = if background.kind() == Kind::Gray { [mean_rgb(font); 4] } else { font };
     Image::generate(context.w, context.h, background.kind(), |x, y| {
         let ink = coverage(x, y).clamp(0.0, 1.0);
         let pixel = background.get(i64::from(x), i64::from(y), false);
-        pixel.map(|channel| (1.0 - ink).mul_add(channel, ink))
+        std::array::from_fn(|channel| (1.0 - ink).mul_add(pixel[channel], ink * font[channel]))
     })
 }
 

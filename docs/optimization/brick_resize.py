@@ -13,7 +13,7 @@ from replay import BUILD_NAMES, has_editing_limit, release_cli
 
 def replay(cli, directory, export, reference, sizes=(1024, 2048), maps_only=False):
     directory.mkdir(parents=True, exist_ok=False)
-    graph = Path(__file__).resolve().parents[2] / "assets/sbs/materials/pbr/bricks_001.sbs"
+    graph = Path(__file__).resolve().parents[2] / "assets/sbs/materials/pbr/bricks_001.mcraft"
     # The original editor capped interactive cooks at 512 unless explicitly disabled.
     steps = [{"id": "view.previewSize", "params": {"size": 0}}] if has_editing_limit(cli) else []
     cooks = []

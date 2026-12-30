@@ -57,6 +57,40 @@ fn conversion_preserves_the_schema_and_records_the_saving_release() {
 }
 
 #[test]
+fn library_descriptions_preserve_input_labels_references_and_graph_options() {
+    let source = r#"<package><content><graph><identifier v="weather"/>
+    <options>
+    <option><name v="exportOutputsDialogState"/><value v="private-destination"/></option>
+    <option><name v="export/fromGraph/destination"/><value v="local-directory"/></option>
+    <option><name v="export/fromGraph/extension"/><value v="png"/></option>
+    <option><name v="defaultParentSize"/><value v="8x9"/></option>
+    </options>
+    <attributes/><paraminputs>
+    <paraminput><identifier v="Substance_Normal_Intensity"/><attributes><label v="Legacy label"/></attributes></paraminput>
+    <paraminput><identifier v="Substance_AO_Intensity"/><attributes><label v="Original AO"/></attributes></paraminput>
+    <paraminput><identifier v="custom"/><attributes><label v="My preserved label"/></attributes></paraminput>
+    </paraminputs><parameters><parameter><name v="source"/><paramValue><constantValueString v="Substance_Normal_Intensity"/></paramValue></parameter></parameters>
+    </graph></content></package>"#;
+
+    let result = convert::package(source, "example.sbs", &identities("example.sbs")).unwrap();
+    let doc = xml::parse(&result.xml).unwrap();
+
+    let original = xml::parse(source).unwrap();
+    let options = original.descendants().find(|n| n.has_tag_name("options")).unwrap();
+    assert!(result.xml.contains(&source[options.range()]));
+    let inputs = doc.descendants().filter(|n| n.has_tag_name("paraminput")).map(|input| {
+        let attributes = xml::child(input, "attributes").unwrap();
+        (xml::value(input, "identifier").unwrap(), xml::value(attributes, "label").unwrap())
+    });
+    assert!(inputs.eq([("Substance_Normal_Intensity", "Legacy label"), ("Substance_AO_Intensity", "Original AO"), ("custom", "My preserved label")]));
+    let reference = doc.descendants().find(|n| n.has_tag_name("constantValueString")).unwrap();
+    assert_eq!(reference.attribute("v"), Some("Substance_Normal_Intensity"));
+    for attrs in doc.descendants().filter(|n| n.has_tag_name("attributes")) {
+        assert!(!xml::value(attrs, "description").unwrap().contains("Substance"));
+    }
+}
+
+#[test]
 fn native_conversion_keeps_unknown_computations_and_replaces_embedded_art_without_decoding_it() {
     let owner = "materials/pbr/example.sbs";
     let converted = convert::package(PACKAGE, owner, &identities(owner)).unwrap();

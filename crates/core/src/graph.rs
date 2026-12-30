@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, Result, Value};
 
-use crate::{Attributes, Comment, Connection, ExposedParameter, Frame, GraphKind, Node, NodeId, OutputFormat, Pin, Preset};
+use crate::{
+    Attributes, BaseParameter, BaseParameters, Comment, Connection, DEFAULT_PARENT_SIZE, ExposedParameter, Frame, GraphKind, MAX_SIZE_LOG2, MIN_SIZE_LOG2,
+    Node, NodeId, OutputFormat, Pin, Preset,
+};
 
 /// An editable graph. Snapshots share its contents until an editor changes this graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,10 +32,21 @@ impl DerefMut for Graph {
     }
 }
 
+/// How an open package offers this graph in the New dialog. Independent of library indexing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GraphTemplate {
+    pub enabled: bool,
+    pub category: String,
+    pub description: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphData {
     pub name: String,
+    #[serde(skip)]
+    pub dependency_aliases: crate::DependencyAliases,
     /// Package folder, retained so external SBS references keep their identity.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub folder: String,
@@ -42,6 +56,9 @@ pub struct GraphData {
     #[serde(default)]
     pub function_type: u32,
     pub nodes: Vec<Node>,
+    /// The image input designated as primary by this graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_input: Option<NodeId>,
     pub connections: Vec<Connection>,
     #[serde(default)]
     pub frames: Vec<Frame>,
@@ -70,6 +87,11 @@ pub struct GraphData {
     /// An authored expression for the graph seed offset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed_function: Option<crate::FunctionGraph>,
+    /// Per-axis sampling scale, applied before node-level pixel size
+    #[serde(default = "default_pixel_size", deserialize_with = "read_pixel_size", serialize_with = "write_pixel_size")]
+    pub pixel_size: [f32; 2],
+    #[serde(default = "default_pixel_size_mode")]
+    pub pixel_size_mode: crate::ParameterInheritance,
     #[serde(default)]
     pub pixel_ratio: i32,
     #[serde(default)]
@@ -97,16 +119,23 @@ pub struct GraphData {
     pub input_images_from_file: BTreeSet<String>,
     #[serde(default)]
     pub attributes: Attributes,
+    /// Default preview shader identifier. The graph's type and topology are independent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material_model: String,
+    /// Name of an image resource in the owning package.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(default)]
+    pub template: GraphTemplate,
+    /// Ordered graph-level strings and resource references, independent of interface ports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<crate::MetadataEntry>,
+    /// A helper graph can be referenced by a material but cannot be its publication root.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_from_publication: bool,
     /// The id the next node, frame, comment or pin gets
     pub next_id: u64,
 }
-
-/// Parent width and height, in pixels, for a new material graph and its Reset control.
-pub const DEFAULT_PARENT_SIZE: u32 = 256;
-
-/// Bounds for each default parent dimension, as log2 (1 px .. 8192 px)
-pub const MIN_SIZE_LOG2: u32 = 0;
-pub const MAX_SIZE_LOG2: u32 = 13;
 
 impl Graph {
     /// Identify this copy-on-write snapshot without retaining its nodes, connections or images.
@@ -117,7 +146,7 @@ impl Graph {
 
     /// Round a requested parent dimension up to a supported power of two.
     pub fn parent_size_log2(pixels: u64) -> u32 {
-        pixels.clamp(1 << MIN_SIZE_LOG2, 1 << MAX_SIZE_LOG2).next_power_of_two().ilog2()
+        craft_material_document::Graph::parent_size_log2(pixels)
     }
 
     /// Display text never changes the identifier used by SBS references
@@ -128,10 +157,12 @@ impl Graph {
     pub fn new(name: &str) -> Graph {
         Self(Arc::new(GraphData {
             name: name.into(),
+            dependency_aliases: None,
             folder: String::new(),
             function: None,
             function_type: 0,
             nodes: Vec::new(),
+            primary_input: None,
             connections: Vec::new(),
             frames: Vec::new(),
             comments: Vec::new(),
@@ -144,6 +175,8 @@ impl Graph {
             seed: 0,
             seed_mode: crate::ParameterInheritance::default(),
             seed_function: None,
+            pixel_size: default_pixel_size(),
+            pixel_size_mode: default_pixel_size_mode(),
             pixel_ratio: 0,
             pixel_ratio_mode: crate::ParameterInheritance::default(),
             tiling: [true, true],
@@ -156,6 +189,11 @@ impl Graph {
             input_images_linear: BTreeSet::new(),
             input_images_from_file: BTreeSet::new(),
             attributes: Attributes::default(),
+            material_model: String::new(),
+            icon: String::new(),
+            template: GraphTemplate::default(),
+            metadata: Vec::new(),
+            exclude_from_publication: false,
             next_id: 1,
         }))
     }
@@ -166,20 +204,17 @@ impl Graph {
 
     /// All editable Function canvases, including processor and parameter functions
     pub fn functions(&self) -> impl Iterator<Item = &crate::FunctionGraph> {
-        self.function.iter().chain(self.output_size_function.iter()).chain(self.seed_function.iter()).chain(
-            self.nodes
-                .iter()
-                .flat_map(|node| node.base.functions.values().chain(node.functions.values()).chain(node.params.values().flat_map(value_functions))),
-        )
+        self.function.iter().chain(self.output_size_function.iter()).chain(self.seed_function.iter()).chain(self.nodes.iter().flat_map(Node::functions))
     }
 
     pub fn functions_mut(&mut self) -> impl Iterator<Item = &mut crate::FunctionGraph> {
         let graph = &mut **self;
-        graph.function.iter_mut().chain(graph.output_size_function.iter_mut()).chain(graph.seed_function.iter_mut()).chain(
-            graph.nodes.iter_mut().flat_map(|node| {
-                node.base.functions.values_mut().chain(node.functions.values_mut()).chain(node.params.values_mut().flat_map(value_functions_mut))
-            }),
-        )
+        graph
+            .function
+            .iter_mut()
+            .chain(graph.output_size_function.iter_mut())
+            .chain(graph.seed_function.iter_mut())
+            .chain(graph.nodes.iter_mut().flat_map(Node::functions_mut))
     }
 
     pub fn instances(&self) -> impl Iterator<Item = &crate::GraphInstance> {
@@ -214,6 +249,17 @@ impl Graph {
     }
 
     pub fn alloc_id(&mut self) -> u64 {
+        if self.next_id == u64::MAX {
+            // Restart in the widest free range so several ids can be reserved before insertion
+            let mut used = vec![0, u64::MAX];
+            used.extend(self.nodes.iter().map(|node| node.id.0));
+            used.extend(self.frames.iter().map(|frame| frame.id));
+            used.extend(self.comments.iter().map(|comment| comment.id));
+            used.extend(self.pins.iter().map(|pin| pin.id));
+            used.sort_unstable();
+            self.next_id = used.array_windows::<2>().rev().max_by_key(|[a, b]| b - a).map_or(1, |[a, _]| a.saturating_add(1));
+        }
+
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         id
@@ -246,6 +292,7 @@ impl Graph {
 
     /// Keep matching nodes and links whose two endpoints survive.
     pub fn retain_nodes(&mut self, keep: impl Fn(NodeId) -> bool) {
+        self.primary_input = self.primary_input.filter(|id| keep(*id));
         self.nodes.retain(|node| keep(node.id));
         self.connections.retain(|link| keep(link.from) && keep(link.to));
     }
@@ -256,6 +303,16 @@ impl Graph {
         if from == to || self.reaches(to, from) {
             return Err(CoreError::Cycle);
         }
+
+        if to_port == "input" {
+            let node = self.node_mut(to)?;
+            if let Some(portal) = node.portal.as_deref_mut() {
+                portal.linked = false;
+            }
+            if node.def == "curve" {
+                node.params.insert("expose".into(), crate::Value::Bool(false));
+            }
+        }
         self.connections.retain(|c| !(c.to == to && c.to_port == to_port));
         self.connections.push(Connection { from, from_port: from_port.into(), to, to_port: to_port.into() });
         Ok(())
@@ -264,7 +321,15 @@ impl Graph {
     pub fn disconnect(&mut self, to: NodeId, to_port: &str) -> bool {
         let before = self.connections.len();
         self.connections.retain(|c| !(c.to == to && c.to_port == to_port));
-        before != self.connections.len()
+        let removed = before != self.connections.len();
+        if removed
+            && to_port == "input"
+            && let Ok(node) = self.node_mut(to)
+            && let Some(portal) = node.portal.as_deref_mut()
+        {
+            portal.linked = false;
+        }
+        removed
     }
 
     /// The connection feeding `to.to_port`
@@ -292,12 +357,12 @@ impl Graph {
         crate::GraphIndex::new(self).topo_order()
     }
 
-    /// Every node upstream of `id` (not including it)
+    /// Includes `id` only when a cycle leads back to it.
     pub fn upstream(&self, id: NodeId) -> Vec<NodeId> {
         crate::GraphIndex::new(self).upstream(id)
     }
 
-    /// Every node downstream of `id` (not including it)
+    /// Includes `id` only when a cycle leads back to it.
     pub fn downstream(&self, id: NodeId) -> Vec<NodeId> {
         crate::GraphIndex::new(self).downstream(id)
     }
@@ -349,15 +414,51 @@ impl Graph {
 
         let (extent, underflow) = parent.unwrap_or_else(|| (self.parent_size_px(), [0; 2]));
         if size == [0; 2] {
-            return (extent, underflow, [false; 2]);
+            let maximum = 1 << MAX_SIZE_LOG2;
+            return (extent.map(|side| side.clamp(1, maximum)), underflow, extent.map(|side| side > maximum));
         }
 
         crate::offset_dimensions_with_clipping(extent, underflow, size)
     }
 }
 
+fn default_pixel_size() -> [f32; 2] {
+    BaseParameters::default().pixel_size
+}
+
+fn default_pixel_size_mode() -> crate::ParameterInheritance {
+    crate::ParameterInheritance::RelativeToParent
+}
+
+// Use the document's pixel size validator in both directions so a saved graph can always reopen
+fn check_pixel_size(size: [f32; 2]) -> std::result::Result<(), String> {
+    BaseParameter::PixelSize.set_value(&mut BaseParameters::default(), &Value::Float2(size))
+}
+
+fn read_pixel_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<[f32; 2], D::Error> {
+    let size = Deserialize::deserialize(deserializer)?;
+    check_pixel_size(size).map_err(serde::de::Error::custom)?;
+    Ok(size)
+}
+
+fn write_pixel_size<S: serde::Serializer>(size: &[f32; 2], serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    check_pixel_size(*size).map_err(serde::ser::Error::custom)?;
+    size.serialize(serializer)
+}
+
 fn default_tiling() -> [bool; 2] {
     [true, true]
+}
+
+impl Node {
+    /// Function canvases in the scope of this node's extra value inputs.
+    pub fn functions(&self) -> impl Iterator<Item = &crate::FunctionGraph> {
+        self.base.functions.values().chain(self.functions.values()).chain(self.params.values().flat_map(value_functions))
+    }
+
+    pub fn functions_mut(&mut self) -> impl Iterator<Item = &mut crate::FunctionGraph> {
+        self.base.functions.values_mut().chain(self.functions.values_mut()).chain(self.params.values_mut().flat_map(value_functions_mut))
+    }
 }
 
 fn value_functions(value: &Value) -> impl Iterator<Item = &crate::FunctionGraph> {

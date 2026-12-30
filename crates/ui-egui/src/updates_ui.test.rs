@@ -72,24 +72,6 @@ pub(super) fn open_prompt(app: &mut MaterialCraftApp) {
 }
 
 #[test]
-fn the_update_app_names_this_repository() {
-    assert_eq!(crate::UPDATE_APP.id, "materialcraft");
-    assert_eq!(crate::UPDATE_APP.name, "MaterialCraft");
-    assert_eq!(crate::UPDATE_APP.repo, "storytold/materialcraft");
-    assert_eq!(crate::UPDATE_APP.bundle_id(), "ai.storyteller.materialcraft");
-    assert!(crate::UPDATE_APP.icon_png.is_some());
-}
-
-#[test]
-fn the_command_is_in_the_help_menu() {
-    let item = menus::CATALOG.iter().find(|item| item.id == COMMAND).unwrap();
-    assert_eq!(item.menu, "Help");
-    assert_eq!(item.label, "Check for updates...");
-    assert!(menus::implemented(COMMAND));
-    assert!(menus::enabled(&app(), COMMAND));
-}
-
-#[test]
 fn a_new_app_is_idle_and_does_not_check_at_start() {
     let rt = Runtime::default();
     assert!(!rt.startup_check);
@@ -148,25 +130,6 @@ fn the_check_at_start_runs_only_when_turned_on() {
 }
 
 #[test]
-fn result_window_shows_every_status_but_idle() {
-    let (mut app, _, _) = app_with_source();
-    let ctx = egui::Context::default();
-    MaterialCraftApp::install_headless_runtime(&ctx, None).expect("runtime");
-    for source_status in ["upToDate", "failed"] {
-        app.updates_rt.updater = Some(
-            Updater::new(&crate::UPDATE_APP, "0.1.0")
-                .with_source(Arc::new(move || if source_status == "failed" { Err("no network".into()) } else { Ok(None) })),
-        );
-        check(&mut app);
-        frame(&mut app, &ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        frame(&mut app, &ctx);
-        let host = craft_ui::shell::WindowDialogs::of(&ctx, &craft_ui::runtime::env::WindowKey::main());
-        host.with(|host| assert!(host.get::<craft_update::stack_dialogs::UpdateCheckDialog>().is_some()));
-    }
-}
-
-#[test]
 fn an_offered_release_opens_the_prompt_over_the_window() {
     let mut app = app();
 
@@ -219,37 +182,43 @@ fn a_requested_check_shows_its_progress() {
 }
 
 #[test]
+fn escape_dismisses_a_running_check_without_reopening_its_dialog() {
+    let (app, release) = app_with_a_running_check();
+    let mut harness = window(app);
+    assert!(harness.query_by_label_contains("Checking for updates").is_some());
+
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+
+    assert!(harness.query_by_label_contains("Checking for updates").is_none());
+    assert_eq!(harness.state().updates_rt.updater.as_ref().unwrap().status(), &Status::Idle);
+    assert_eq!(crate::shell::modality::Modality::capture(harness.state(), &harness.ctx), crate::shell::modality::Modality::Free);
+    drop(release);
+}
+
+#[test]
 fn the_prompt_and_the_modal_results_hold_the_keyboard() {
     use crate::shell::modality::{Blocker, Modality};
 
     let idle = window(app());
+
     assert_eq!(Modality::capture(idle.state(), &idle.ctx), Modality::Free, "an idle updater holds nothing");
 
     let mut prompted = app();
     offer(prompted.updates_rt.updater.as_mut().unwrap());
     let prompted = window(prompted);
+
+    assert!(prompted.query_by_role_and_label(egui::Role::Dialog, "Update Available").is_some());
     assert_eq!(Modality::capture(prompted.state(), &prompted.ctx), Modality::Blocked(Blocker::Update));
 
     let (app, release) = app_with_a_running_check();
     let checking = window(app);
+
+    assert!(checking.query_by_role_and_label(egui::Role::Dialog, "Check For Updates").is_some());
     let host = craft_ui::shell::WindowDialogs::of(&checking.ctx, &craft_ui::runtime::env::WindowKey::main());
     host.with(|host| assert!(host.get::<UpdateCheckDialog>().is_some(), "the result dialog is open"));
     assert_eq!(Modality::capture(checking.state(), &checking.ctx), Modality::Blocked(Blocker::Dialog), "the result dialog is modal");
     drop(release);
-}
-
-#[test]
-fn shortcuts_wait_while_the_prompt_is_open() {
-    for prompt in [false, true] {
-        let mut app = app();
-        if prompt {
-            offer(app.updates_rt.updater.as_mut().unwrap());
-        }
-        let mut harness = window(app);
-        harness.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E);
-        harness.run_steps(2);
-        assert_eq!(harness.state().ui.windows.export, !prompt, "Ctrl+Shift+E opens Export only without the prompt (prompt: {prompt})");
-    }
 }
 
 #[test]

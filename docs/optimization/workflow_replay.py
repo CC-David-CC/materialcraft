@@ -118,7 +118,7 @@ def bricks_export(cli, directory):
         if has_editing_limit(cli):
             call("command_run", command("view.previewSize", size=0))
         start = time.perf_counter()
-        call("package_open", {"path": "materials/pbr/bricks_001.sbs"})
+        call("package_open", {"path": "materials/pbr/bricks_001.mcraft"})
         record("open", start)
         for size in [1024, 2048]:
             start = time.perf_counter()

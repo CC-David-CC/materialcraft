@@ -102,6 +102,7 @@ fn connected_selection_performance() {
     let mut graph = FunctionGraph::default();
     for id in 1..=4096 {
         graph.nodes.push(materialcraft_engine::core::FunctionNode {
+            portal: None,
             missing: None,
             missing_data: String::new(),
             instance: None,
@@ -131,6 +132,7 @@ fn connected_selection_performance() {
         let start = Instant::now();
         graph_edit::run(std::hint::black_box(&mut graph), &mut selection, &mut Vec::new(), "graph.selectDownstream", [0.0; 2], None).unwrap();
         after.push(start.elapsed().as_secs_f64() * 1000.0);
+
         assert_eq!(selection, expected);
     }
     before.sort_by(f64::total_cmp);

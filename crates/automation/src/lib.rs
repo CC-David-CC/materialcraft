@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// Proving a session `Send` walks the relief's wgpu buffers beyond the default recursion limit
+#![recursion_limit = "256"]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 //! MaterialCraft automation: the headless session ([`Headless`]), the MCP server

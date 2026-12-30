@@ -26,13 +26,22 @@ pub(super) struct PixelReadout {
 impl PixelReadout {
     /// The displayed pixel and its source colour, including while a resized preview is showing
     pub(super) fn at(image: &Image, size: [u32; 2], position: [u32; 2]) -> PixelReadout {
-        let position: [u32; 2] = std::array::from_fn(|axis| position[axis].min(size[axis].saturating_sub(1)));
-        let source = [image.width(), image.height()];
-        let [x, y] = std::array::from_fn(|axis| super::display::source_pixel(position[axis], source[axis], size[axis].max(1)));
-        let color = image.get(i64::from(x), i64::from(y), false);
-        let fraction = std::array::from_fn(|axis| position[axis] as f32 / size[axis].max(1) as f32);
+        let (position, [x, y]) = Self::source_texel([image.width(), image.height()], size, position);
+        Self::of(position, size, image.get(i64::from(x), i64::from(y), false), image.is_gray())
+    }
 
-        PixelReadout { position, fraction, color, hsv: hsv(color), gray: image.is_gray() }
+    /// The displayed pixel `position` of a `size` view of a `source` sized image, held inside the view, and the source
+    /// texel it shows
+    pub(super) fn source_texel(source: [u32; 2], size: [u32; 2], position: [u32; 2]) -> ([u32; 2], [u32; 2]) {
+        let position: [u32; 2] = std::array::from_fn(|axis| position[axis].min(size[axis].saturating_sub(1)));
+        let texel = std::array::from_fn(|axis| super::display::source_pixel(position[axis], source[axis], size[axis].max(1)));
+        (position, texel)
+    }
+
+    /// The readout of the displayed pixel `position` whose stored colour is `color`
+    pub(super) fn of(position: [u32; 2], size: [u32; 2], color: [f32; 4], gray: bool) -> PixelReadout {
+        let fraction = std::array::from_fn(|axis| position[axis] as f32 / size[axis].max(1) as f32);
+        PixelReadout { position, fraction, color, hsv: hsv(color), gray }
     }
 
     /// The pixel under a position given as fractions of the image

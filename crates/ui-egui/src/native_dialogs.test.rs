@@ -69,35 +69,27 @@ fn package_dialogs_keep_both_project_formats() {
         let asked = answer_all(&mut app, &files, Picked::Cancelled);
 
         let [request] = asked.as_slice() else { panic!("{asked:?}") };
-        assert_eq!(request.filters, as_filters(crate::windows::package_filters(open, false)), "{command}");
+        assert_eq!(request.filters, as_filters(crate::windows::package_filters(open)), "{command}");
         assert_eq!(request.kind, if open { PickKind::Open } else { PickKind::Save }, "{command}");
     }
 }
 
 #[test]
-fn archive_save_dialog_keeps_the_mcraft_default() {
-    for command in ["file.saveAs", "file.saveCopyAs"] {
-        let (mut app, files) = scripted();
-        app.session.path = Some("project.mcraft".into());
+fn save_dialogs_prefer_mcraft_for_new_and_existing_projects() {
+    for path in [None, Some("project.sbs"), Some("project.mcraft")] {
+        for command in ["file.saveAs", "file.saveCopyAs"] {
+            let (mut app, files) = scripted();
+            app.session.path = path.map(str::to_owned);
 
-        crate::windows::file_action(&mut app, command);
-        let asked = answer_all(&mut app, &files, Picked::Cancelled);
+            crate::windows::file_action(&mut app, command);
+            let asked = answer_all(&mut app, &files, Picked::Cancelled);
 
-        let [request] = asked.as_slice() else { panic!("{asked:?}") };
-        assert!(request.file_name.as_deref().is_some_and(|name| name.ends_with(".mcraft")), "{command}: {:?}", request.file_name);
-        assert_eq!(request.filters.first().map(|filter| filter.extensions.clone()), Some(vec!["mcraft".to_string()]), "{command}");
+            let [request] = asked.as_slice() else { panic!("{asked:?}") };
+            assert!(request.file_name.as_deref().is_some_and(|name| name.ends_with(".mcraft")), "{command}: {:?}", request.file_name);
+            assert_eq!(request.suggested_extension.as_deref(), Some("mcraft"), "{command}");
+            assert_eq!(request.filters.first().map(|filter| filter.extensions.clone()), Some(vec!["mcraft".to_string()]), "{command}");
+        }
     }
-}
-
-#[test]
-fn bitmap_dialog_keeps_the_supported_format_filters() {
-    let (mut app, files) = scripted();
-
-    crate::windows::file_action(&mut app, "file.importBitmap");
-    let asked = answer_all(&mut app, &files, Picked::Cancelled);
-
-    let [request] = asked.as_slice() else { panic!("{asked:?}") };
-    assert_eq!(request.filters, as_filters(crate::windows::resource_filters(false)));
 }
 
 #[test]
@@ -185,8 +177,8 @@ fn save_as_writes_the_package_and_adds_it_to_recent() {
     let asked = answer_all(&mut app, &files, saved(&path));
     let [request] = asked.as_slice() else { panic!("{asked:?}") };
     assert_eq!(request.kind, PickKind::Save);
-    assert_eq!(request.file_name.as_deref(), Some(format!("{}.sbs", app.session.pkg.name).as_str()));
-    assert!(path.exists());
+    assert_eq!(request.file_name.as_deref(), Some(format!("{}.mcraft", app.session.pkg.name).as_str()));
+    assert!(std::fs::read(&path).unwrap().starts_with(b"<?xml"), "an explicit SBS choice wins");
     assert!(!app.ui.recent.is_empty());
     assert_eq!(app.session.path.as_deref().map(PathBuf::from), std::fs::canonicalize(&path).ok());
     std::fs::remove_file(path).ok();
@@ -305,17 +297,6 @@ fn a_picked_package_opens() {
     assert_eq!(app.session.path.as_deref().map(PathBuf::from), std::fs::canonicalize(&path).ok());
     assert!(app.toasts.iter().any(|toast| !toast.error && toast.text.starts_with("Opened")), "{}", app.toasts.len());
     std::fs::remove_file(path).ok();
-}
-
-#[test]
-fn export_material_opens_the_export_window_on_the_mcmat_tab() {
-    let (mut app, files) = scripted();
-
-    crate::windows::file_action(&mut app, "file.exportMaterial");
-
-    assert!(app.ui.windows.export);
-    assert_eq!(app.ui.export_tab, crate::export::ExportTab::Mcmat);
-    assert!(files.requests().is_empty() && !pending(&app), "the window picks the destination, not a dialog of its own");
 }
 
 fn png(name: &str) -> PathBuf {
@@ -440,6 +421,7 @@ fn the_prompts_save_waits_for_its_dialog_and_then_quits() {
 
     // While the dialog is up, another close asks nothing and the app is not quitting
     assert_eq!(files.open(), 1);
+    assert_eq!(files.requests()[0].suggested_extension.as_deref(), Some("mcraft"));
     crate::unsaved::guard(app, Guarded::Quit);
     assert_eq!(files.requests().len(), 1, "no second prompt or pick while the Save dialog is open");
     assert_eq!(crate::unsaved::close_requested(app), CloseDecision::Hold);
@@ -451,6 +433,36 @@ fn the_prompts_save_waits_for_its_dialog_and_then_quits() {
     assert!(crate::unsaved::held(app).is_none());
     assert_eq!(crate::unsaved::close_requested(app), CloseDecision::Close, "the held quit runs once the package is saved");
     std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn one_window_save_answer_opens_each_file_picker_in_turn() {
+    let (mut app, files) = scripted();
+    app.session.modified = true;
+    app.session.path = None;
+    app.run("file.newPackage", serde_json::json!({"name": "Second"})).unwrap();
+    let second = app.session.document_id;
+    app.session.modified = true;
+    let directory = tempfile::tempdir().unwrap();
+    let first_path = directory.path().join("first.mcraft");
+
+    assert_eq!(crate::unsaved::close_requested(&mut app), CloseDecision::Hold);
+    let mut harness = answer_prompt_with_save(app);
+    let app = harness.state_mut();
+
+    assert_eq!(files.open(), 1);
+    answer_all(app, &files, saved(&first_path));
+
+    assert!(first_path.is_file());
+    assert_eq!(app.session.document_id, second);
+    assert_eq!(files.open(), 1, "the second package goes straight to its own Save dialog");
+    assert_eq!(crate::unsaved::close_requested(app), CloseDecision::Hold);
+
+    answer_all(app, &files, Picked::Cancelled);
+
+    assert!(crate::unsaved::held(app).is_none());
+    assert!(app.session.modified);
+    assert!(!app.quit_confirmed);
 }
 
 #[test]
@@ -589,6 +601,7 @@ fn a_batch_of_downloads_is_asked_one_after_another() {
     for name in ["a.png", "b.png", "c.png"] {
         save(&mut app, PickRequest::save("export").file_name(name), vec![1], Then::Download);
     }
+
     assert_eq!(files.requests().len(), 1, "one download is open at a time");
 
     for asked in 2..=3 {
@@ -596,6 +609,81 @@ fn a_batch_of_downloads_is_asked_one_after_another() {
         poll(&mut app);
         assert_eq!(files.requests().len(), asked, "the next download is asked once the open one is answered");
     }
+
     let names: Vec<_> = files.requests().into_iter().filter_map(|request| request.file_name).collect();
     assert_eq!(names, ["a.png", "b.png", "c.png"]);
+
+    assert!(files.answer(Picked::Cancelled).is_some());
+    poll(&mut app);
+
+    assert!(app.downloads.is_empty());
+    assert!(!pending(&app));
+}
+
+#[test]
+fn saving_a_bundled_package_asks_for_a_destination_and_cancel_keeps_edits() {
+    let (mut app, files) = scripted();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sbs/missing/source.sbs");
+    app.session.path = Some(path.display().to_string());
+    app.session.modified = true;
+
+    crate::windows::file_action(&mut app, "file.save");
+    let asked = answer_all(&mut app, &files, Picked::Cancelled);
+
+    let [request] = asked.as_slice() else { panic!("{asked:?}") };
+    assert_eq!(request.kind, PickKind::Save);
+    assert_eq!(app.session.path.as_deref(), path.to_str());
+    assert!(app.session.modified);
+}
+
+#[test]
+fn a_view_pick_cannot_target_a_reloaded_graph_with_the_same_path() {
+    let (mut app, files) = scripted();
+    let target = GraphRef::active(&app);
+    ask(&mut app, PickRequest::save("export"), Then::ExportView(target));
+    let mut replacement = app.session.pkg.clone();
+    replacement.graphs[0].add_node("uniform", [0.0; 2]);
+    materialcraft_engine::file_cmds::replace_package(&mut app.session, replacement, None);
+
+    answer_all(&mut app, &files, saved(Path::new("view.png")));
+
+    assert!(app.graph.export_pending.is_none());
+    assert!(app.graph.view_export.is_none());
+    assert!(app.status.contains("graph or package changed"));
+}
+
+#[test]
+fn a_browser_svg_pick_rejects_a_bitmap_without_editing_the_graph() {
+    use materialcraft_engine::formats::{Depth, encode};
+    let (mut app, _) = scripted();
+    app.graph.view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let target = GraphRef::active(&app);
+    let image = Image::filled(4, 4, materialcraft_engine::image::Kind::Gray, [0.7; 4]);
+    let bytes = encode(&image, "png", Depth::U16, false).unwrap();
+    let resources = app.session.pkg.resources.len();
+    let nodes = app.session.graph().unwrap().nodes.len();
+
+    chosen_bytes(&mut app, Then::ImportVector(target), "image.png", bytes);
+
+    assert_eq!(app.session.pkg.resources.len(), resources);
+    assert_eq!(app.session.graph().unwrap().nodes.len(), nodes);
+    assert!(app.status.contains("Choose an SVG file"));
+}
+
+#[test]
+fn an_answer_cannot_replace_a_new_asset_that_reused_the_old_name() {
+    use materialcraft_engine::core::{Resource, ResourceBytes};
+    let (mut app, files) = scripted();
+    let file = |width| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="6"/>"#).into_bytes();
+    let resource = Resource::new("Ink", "ink.svg", ResourceBytes::new(file(8)));
+    app.session.pkg.resources.push(resource.clone());
+    let document = app.session.document_id;
+    ask(&mut app, PickRequest::open("import"), Then::ReplaceResource { document, resource: Box::new(resource) });
+    let current = ResourceBytes::new(file(16));
+    app.session.pkg.resources.clear();
+    app.session.pkg.resources.push(Resource::new("Ink", "ink.svg", current.clone()));
+
+    answer_all(&mut app, &files, Picked::Contents(vec![("later.svg".into(), file(32))]));
+
+    assert_eq!(app.session.pkg.resource("Ink").unwrap().bytes, current);
 }

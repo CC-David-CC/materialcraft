@@ -1,7 +1,11 @@
 use crate::NodeOutput;
 use craft_texture::{Image, Kind, Limits, MAX_SIDE};
 use materialcraft_core::{OutputFormat, Package};
-use materialcraft_nodes::CookContext;
+use materialcraft_nodes::{
+    CookContext,
+    atomic::{BlurExecution, BlurExecutor, MaterialImage, MaterialInput, MaterialPass},
+};
+use std::sync::{Arc, atomic::AtomicBool};
 
 /// A power-of-two resize after a bitmap's initial conversion leaves only its base texture level.
 pub(super) fn base_level_only(image: &Image, size: (u32, u32), kind: Kind, source: OutputFormat, output: OutputFormat) -> bool {
@@ -14,8 +18,54 @@ pub(super) fn base_level_only(image: &Image, size: (u32, u32), kind: Kind, sourc
     horizontal.max(vertical) > u32::from(depth(source) != depth(output))
 }
 
+/// Decode once and preserve the original sampling metadata on the external raster path.
+pub(super) fn bitmap(
+    context: &CookContext<'_>,
+    package: &Package,
+    executor: Option<&dyn BlurExecutor>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(NodeOutput, Option<BlurExecution>), String> {
+    let name = context.text("resource");
+    let source = context.bitmap_resource(name);
+
+    // Placed, padded or nearest-sampled bitmaps draw on the host
+    if let Some(placement) = materialcraft_nodes::atomic::BitmapPlacement::of(context)
+        && let Some(image) = source.as_ref()
+    {
+        let source_format = if image.integer_sampling() {
+            package.resource(name).and_then(|resource| materialcraft_core::png_sample_format(resource.bytes.as_slice())).unwrap_or(OutputFormat::F32)
+        } else {
+            OutputFormat::F32
+        };
+        let image = placement.image(image, [context.w, context.h], context.b("color_mode"), source_format, context.format, cancel)?;
+        return Ok((NodeOutput::Image(image), None));
+    }
+
+    if let Some(output) = source.as_ref().and_then(|image| resize_bitmap(context, package, image)) {
+        return Ok((output, None));
+    }
+
+    let inputs = [source.as_ref().map(MaterialInput::Host)];
+    let submitted = executor.and_then(|executor| MaterialPass::execute("bitmap", context, &inputs, executor, cancel));
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err("cook cancelled".into());
+    }
+
+    let name = name.to_owned();
+    let size = [context.w, context.h];
+    let (color, tile, format) = (context.b("color_mode"), context.tile, context.format);
+    let render =
+        move || materialcraft_nodes::atomic::bitmap_image(source, &name, size, color, tile, format).map(|image| crate::output_precision::apply(image, format));
+    if let Some((kind, plane, execution)) = submitted {
+        let image = MaterialImage::from_compute(executor, size, kind, format, plane, move || render().ok());
+        Ok((NodeOutput::Device(Arc::new(image)), Some(execution)))
+    } else {
+        Ok((NodeOutput::Image(render()?), None))
+    }
+}
+
 /// Odd-sized normalized PNG resources use the same stored and sampled levels as bound rasters.
-pub(super) fn resize_bitmap(context: &CookContext, package: &Package) -> Option<NodeOutput> {
+fn resize_bitmap(context: &CookContext, package: &Package, image: &Image) -> Option<NodeOutput> {
     let grayscale = !context.b("color_mode");
     if !grayscale && context.bitmap_color_space() == materialcraft_nodes::BitmapColorSpace::Srgb {
         return None;
@@ -24,13 +74,11 @@ pub(super) fn resize_bitmap(context: &CookContext, package: &Package) -> Option<
     let resource = package.resource(name)?;
     let info = materialcraft_core::png_raster_info(resource.bytes.as_slice())?;
     let [width, height] = info.size;
-    // Check the header first so ordinary power-of-two bitmaps still request their decoded image only once.
     if info.grayscale != grayscale || (width.is_power_of_two() && height.is_power_of_two()) || (width, height) == (context.w, context.h) {
         return None;
     }
-    let image = context.bitmap_resource(name)?;
     let kind = if grayscale { Kind::Gray } else { Kind::Color };
-    resize(&image, (context.w, context.h), kind, info.format, context.format)
+    resize(image, (context.w, context.h), kind, info.format, context.format)
 }
 
 /// Non-power-of-two external rasters filter each axis directly, storing the result between passes.
@@ -237,6 +285,79 @@ fn diffuse(image: &Image, mut quantize: impl FnMut(f32, f32) -> (f32, f32)) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placed_bitmap_uses_decoded_sampling_precision() {
+        use materialcraft_core::{Resource, ResourceBytes, Value};
+        use std::collections::BTreeMap;
+
+        // The PNG header says U8, while sRGB decoding produces off-grid linear samples
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend_from_slice(&4_u32.to_be_bytes());
+        header.extend_from_slice(&4_u32.to_be_bytes());
+        header.extend([8, 2, 0, 0, 0]);
+        let mut package = Package::new("Placed bitmap");
+        package.resources.push(Resource::new("field", "field.png", ResourceBytes::new(header)));
+        let level = craft_texture::srgb_to_linear(1.0 / 255.0);
+        let source = Image::filled(4, 4, Kind::Color, [level, level, level, 1.0]).with_integer_sampling(false);
+        let params = BTreeMap::from([
+            ("resource".into(), Value::Text("field".into())),
+            ("color_mode".into(), Value::Bool(true)),
+            ("resize_mode".into(), Value::Enum(2)),
+            ("resize_method".into(), Value::Enum(0)),
+        ]);
+        let context = CookContext {
+            w: 4,
+            h: 4,
+            seed: 0,
+            format: OutputFormat::F32,
+            input_formats: &[],
+            tile: false,
+            inputs: &[],
+            params: &params,
+            resource: &|_| Some(source.clone()),
+            vars: &BTreeMap::new(),
+        };
+
+        let (output, _) = bitmap(&context, &package, None, None).unwrap();
+        let actual = output.as_image().unwrap().get(0, 0, false)[0];
+
+        assert!((actual - level).abs() < 1e-7);
+
+        let normalized = Image::filled(4, 4, Kind::Color, [1.0 / 255.0; 4]).with_integer_sampling(true);
+        let context = CookContext { resource: &|_| Some(normalized.clone()), ..context };
+        let (output, _) = bitmap(&context, &package, None, None).unwrap();
+
+        assert_eq!(output.as_image().unwrap().get(0, 0, false)[0], 1.0 / 255.0);
+    }
+
+    #[test]
+    fn cancelled_smooth_bitmap_placement_returns_no_image() {
+        use materialcraft_core::Value;
+        use std::{collections::BTreeMap, sync::atomic::Ordering};
+
+        let cancel = AtomicBool::new(false);
+        let params = BTreeMap::from([("resize_mode".into(), Value::Enum(1)), ("resize_method".into(), Value::Enum(0))]);
+        let context = CookContext {
+            w: 4,
+            h: 4,
+            seed: 0,
+            format: OutputFormat::F32,
+            input_formats: &[],
+            tile: false,
+            inputs: &[],
+            params: &params,
+            resource: &|_| {
+                // Cancel after the evaluator starts, as the decoded resource becomes available
+                cancel.store(true, Ordering::Relaxed);
+                Some(Image::filled(64, 32, Kind::Color, [1.0; 4]))
+            },
+            vars: &BTreeMap::new(),
+        };
+        let result = bitmap(&context, &Package::new("Bitmap"), None, Some(&cancel));
+
+        assert!(matches!(result, Err(message) if message == "cook cancelled"));
+    }
 
     #[test]
     fn odd_float_rasters_keep_exact_byte_levels_and_dither_fractional_levels() {

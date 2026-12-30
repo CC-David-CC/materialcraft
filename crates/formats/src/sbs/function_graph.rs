@@ -59,7 +59,18 @@ pub(super) fn read(element: XmlNode<'_, '_>) -> Result<FunctionGraph, String> {
         }
 
         let position = child_element(element, "GUILayout").and_then(|layout| child_value(layout, "gpos")).map(parse_floats).unwrap_or_default();
+        let portal = (op == "passthrough")
+            .then(|| {
+                let name = child_value(element, "userId").unwrap_or_default();
+                let linked = child_element(element, "connections")
+                    .into_iter()
+                    .flat_map(|c| children_named(c, "connection"))
+                    .any(|c| child_value(c, "displayType") == Some("1"));
+                (!name.is_empty() || linked).then(|| Box::new(materialcraft_core::DotPortal { name: name.into(), linked }))
+            })
+            .flatten();
         graph.nodes.push(FunctionNode {
+            portal,
             missing: missing.then_some(names),
             missing_data: if missing {
                 child_element(element, "funcDatas").map(|data| element.document().input_text()[data.range()].to_string()).unwrap_or_default()
@@ -123,10 +134,18 @@ pub(super) fn write(graph: &FunctionGraph, writer: &mut SbsWriter) -> Result<Str
         );
         for (input, source) in inputs.zip(&node.inputs) {
             if let Some(source) = source.and_then(|source| identifiers.get(&source)) {
-                let _ = write!(output, "<connection><identifier v=\"{}\"/><connRef v=\"{source}\"/></connection>", xml_escape(input));
+                let _ = write!(
+                    output,
+                    "<connection><identifier v=\"{}\"/><connRef v=\"{source}\"/>{}</connection>",
+                    xml_escape(input),
+                    if node.portal.as_deref().is_some_and(|p| p.linked) { "<displayType v=\"1\"/>" } else { "" }
+                );
             }
         }
         output.push_str("</connections>");
+        if let Some(portal) = node.portal.as_deref().filter(|p| !p.name.is_empty()) {
+            let _ = write!(output, "<userId v=\"{}\"/>", xml_escape(&portal.name));
+        }
         if node.missing.is_some() && !node.missing_data.is_empty() {
             // Only a bounded data element may be emitted; command input must not inject package XML
             let preserved =

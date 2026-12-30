@@ -3,12 +3,13 @@
 
 use std::collections::BTreeSet;
 
+use craft_imaging::ui::raw_develop::RawDevelopCommands;
 use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, CommandScope, Platform, Scope};
 use craft_menu::Node;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_menu::{Item, MenuBar};
 use craft_tracked::Tracked;
-use craft_ui::runtime::commands::{AppCatalog, CommandDefError, CommandSet as _, CommandState, CommandStates, FirePhase, FireSource, Fired};
+use craft_ui::runtime::commands::{AppCatalog, CommandDefError, CommandSet as _, CommandState, CommandStates, FirePhase, FireSource, Fired, QuitCommand};
 use materialcraft_engine::LibraryEntry;
 use serde_json::{Value, json};
 
@@ -16,11 +17,13 @@ use crate::MaterialCraftApp;
 use crate::graph::editor_target::EditorTarget;
 use crate::i18n::tr;
 use crate::menus::{self, CATALOG, TOP};
-use crate::node_shortcuts::NODE_ADD;
+use crate::node_shortcuts::creation;
 use crate::shell::modality::Modality;
 
-/// The scope of the graph editor's keys: node creation, shown while the graph canvas has the keys.
+/// Commands shared by all three graph editors.
 pub(crate) const GRAPH_SCOPE: CommandScope = CommandScope::new("materialcraft.graph");
+
+pub(crate) const EXPLORER_SCOPE: CommandScope = CommandScope::new("materialcraft.explorer");
 
 /// The scope of the 2D view's keys.
 pub(crate) const VIEW2D_SCOPE: CommandScope = CommandScope::new("materialcraft.view2d");
@@ -35,7 +38,7 @@ pub(crate) struct GraphKey {
     pub(crate) id: &'static str,
     /// The `via` parameter that tells this binding's command apart from another binding of the same id.
     pub(crate) via: Option<&'static str>,
-    /// The name the shortcuts list shows.
+    /// The name shown on the Shortcuts page in Preferences.
     pub(crate) label: &'static str,
     /// The default chord, as a shortcut text.
     pub(crate) chord: &'static str,
@@ -54,6 +57,11 @@ impl GraphKey {
 /// The graph canvases' own keys. Tab is a second key of the node search, enabled only while the preference asks for it,
 /// so with the preference off Tab moves the focus.
 pub(crate) const GRAPH_DEFAULTS: &[GraphKey] = &[
+    GraphKey { id: "ui.graph.find", via: None, label: "Find nodes", chord: "Ctrl+F" },
+    GraphKey { id: "ui.graph.resetZoom", via: None, label: "Reset graph zoom", chord: "Z" },
+    GraphKey { id: "graph.align", via: Some("horizontal"), label: "Align in a row", chord: "H" },
+    GraphKey { id: "graph.align", via: Some("vertical"), label: "Align in a column", chord: "V" },
+    GraphKey { id: "graph.align", via: Some("grid"), label: "Snap selected nodes to grid", chord: "S" },
     GraphKey { id: "graph.wire.swap", via: None, label: "Swap links", chord: "X" },
     GraphKey { id: "ui.graph.frame", via: None, label: "Frame graph", chord: "F" },
     GraphKey { id: "ui.graph.nodeSearch", via: None, label: "Open node search", chord: "Space" },
@@ -62,16 +70,19 @@ pub(crate) const GRAPH_DEFAULTS: &[GraphKey] = &[
 
 /// The modes of `graph.align`, as the graph toolbar offers them, with their icons.
 const ALIGN: &[(&str, &str, &str)] = &[
-    ("left", "Align left", "align_edge_left"),
-    ("top", "Align top", "align_edge_top"),
-    ("hcenter", "Align centers horizontally", "align_edge_hcenter"),
-    ("vcenter", "Align centers vertically", "align_edge_vcenter"),
-    ("hdistribute", "Distribute horizontally", "columns"),
-    ("vdistribute", "Distribute vertically", "rows"),
+    ("left", "Align left", "mc-align-left"),
+    ("hcenter", "Align center", "mc-align-center"),
+    ("right", "Align right", "mc-align-right"),
+    ("top", "Align top", "mc-align-top"),
+    ("vcenter", "Align middle", "mc-align-middle"),
+    ("bottom", "Align bottom", "mc-align-bottom"),
+    ("hdistribute", "Distribute horizontally", "mc-distribute-horizontal"),
+    ("vdistribute", "Distribute vertically", "mc-distribute-vertical"),
 ];
 
 /// UI actions only menus show; graph-w8 routes them.
 const MENU_ONLY: &[(&str, &str)] = &[
+    ("ui.graph.openTab", "Open in new tab"),
     ("ui.graph.copyInfo", "Copy node info"),
     ("ui.graph.view2d", "View in 2D view"),
     ("ui.function.copyInfo", "Copy node info"),
@@ -85,52 +96,63 @@ const MENU_ONLY: &[(&str, &str)] = &[
 
 /// The Explorer's own row commands, which run on the row their `explorer` parameter names.
 const EXPLORER_ONLY: &[(&str, &str)] = &[
-    (menus::EXPLORER_COMPUTE, "Compute outputs"),
+    (menus::EXPLORER_COMPUTE, "Compute Outputs"),
     (menus::EXPLORER_SHOW_IN_FOLDER, "Show in folder..."),
     (menus::EXPLORER_OPEN_DEPENDENCIES, "Open dependencies"),
-    (menus::EXPLORER_VIEW_OUTPUTS, "View outputs in 3D view"),
+    (menus::EXPLORER_VIEW_OUTPUTS, "View Outputs In 3D View"),
     (menus::EXPLORER_EXPORT_OUTPUTS, "Export outputs..."),
     (menus::EXPLORER_EXPORT_MATERIAL, "Export material..."),
-    (menus::EXPLORER_UNAVAILABLE, "Not available yet"),
+    (menus::EXPLORER_EXPORT_MATERIALX, "Export as MaterialX..."),
 ];
 
 /// Annotation commands the toolbar and menus run with the parameters of the moment, with their icons; the bare id
 /// answers every one.
 const ANNOTATIONS: &[(&str, &str, &str)] = &[
-    ("graph.frame.add", "Add frame around the selection", "rect_dashed"),
-    ("graph.comment.add", "Add comment", "note"),
-    ("graph.pin.add", "Add navigation pin", "map-pin"),
+    ("graph.frame.add", "Add frame around the selection", "mc-frame"),
+    ("graph.comment.add", "Add comment", "mc-comment"),
+    ("graph.pin.add", "Add navigation pin", "mc-pin"),
 ];
+
+/// An annotation command can be nested inside a function or pattern editor action.
+pub(crate) fn annotation_icon(id: &str) -> Option<craft_behavior::IconId> {
+    ANNOTATIONS.iter().find(|(command, ..)| *command == id).map(|(_, _, icon)| craft_behavior::IconId::new(icon))
+}
 
 /// The view keys: (scope, command id, label, chord).
-const VIEW_KEYS: &[(CommandScope, &str, &str, &str)] = &[
-    (VIEW2D_SCOPE, "view2d.fit", "Fit", "F"),
-    (VIEW2D_SCOPE, "view2d.tiled", "Tiled view", "Space"),
-    (VIEW2D_SCOPE, "view2d.channel.rgba", "RGBA", "C"),
-    (VIEW2D_SCOPE, "view2d.channel.r", "Red", "R"),
-    (VIEW2D_SCOPE, "view2d.channel.g", "Green", "G"),
-    (VIEW2D_SCOPE, "view2d.channel.b", "Blue", "B"),
-    (VIEW2D_SCOPE, "view2d.channel.a", "Alpha", "A"),
-    (VIEW3D_SCOPE, "view3d.frame", "Frame", "F"),
-    (VIEW3D_SCOPE, "view3d.resetCamera", "Reset Position", "R"),
-    (VIEW3D_SCOPE, "view3d.resetSelected", "Reset Selected", "Shift+R"),
-    (VIEW3D_SCOPE, "view3d.saveRender", "Save Render...", "Alt+S"),
-    (VIEW3D_SCOPE, "view3d.copyRender", "Copy Render to Clipboard", "Alt+C"),
-    (VIEW3D_SCOPE, "view3d.tool.camera", "Camera tool", "C"),
-    (VIEW3D_SCOPE, "view3d.tool.light", "Light tool", "L"),
+const VIEW_KEYS: &[(CommandScope, &str, &str, Option<&str>)] = &[
+    (VIEW2D_SCOPE, "view2d.actualPixels", "Actual pixels", Some("Z")),
+    (VIEW2D_SCOPE, "view2d.fit", "Fit", Some("F")),
+    (VIEW2D_SCOPE, "view2d.tiled", "Tiled view", Some("Space")),
+    (VIEW2D_SCOPE, "view2d.sampler", "Color sampler", None),
+    (VIEW2D_SCOPE, "view2d.channel.rgba", "RGBA", None),
+    (VIEW2D_SCOPE, "view2d.channel.r", "Red", None),
+    (VIEW2D_SCOPE, "view2d.channel.g", "Green", None),
+    (VIEW2D_SCOPE, "view2d.channel.b", "Blue", None),
+    (VIEW2D_SCOPE, "view2d.channel.a", "Alpha", None),
+    (VIEW3D_SCOPE, "view3d.frame", "Frame", Some("F")),
+    (VIEW3D_SCOPE, "view3d.resetCamera", "Reset Position", Some("R")),
+    (VIEW3D_SCOPE, "view3d.resetSelected", "Reset Selected", Some("Shift+R")),
+    (VIEW3D_SCOPE, "view3d.saveRender", "Save Render...", Some("Alt+S")),
+    (VIEW3D_SCOPE, "view3d.copyRender", "Copy Render to Clipboard", Some("Alt+C")),
+    (VIEW3D_SCOPE, "view3d.tool.select", "Selection tool", Some("V")),
+    (VIEW3D_SCOPE, "view3d.tool.camera", "Camera tool", None),
+    (VIEW3D_SCOPE, "view3d.tool.light", "Light tool", None),
 ];
 
-/// The toolbar's commands and the icon each shows.
+/// The icons shared by command rows and toolbar buttons.
 const ICONS: &[(&str, &str)] = &[
-    ("ui.newGraph", "new_file"),
+    ("ui.newGraph", "mc-new"),
+    ("ui.newFunctionGraph", "mc-new-function"),
+    ("file.newPackage", "mc-new-package"),
+    ("file.saveAll", "mc-save"),
     // The catalogue's `open` is an external-link arrow; File > Open shows a folder.
-    ("file.open", "folder_open"),
-    ("file.save", "save"),
-    ("edit.undo", "undo"),
-    ("edit.redo", "redo"),
-    // No catalog meaning is an export glyph; the external-link box is the nearest.
-    ("ui.export", "open"),
-    ("ui.graph.snapToGrid", "grid_small"),
+    ("file.open", "mc-folder"),
+    ("file.save", "mc-save"),
+    ("edit.undo", "mc-undo"),
+    ("edit.redo", "mc-redo"),
+    // Export renders the current graph outputs.
+    ("ui.export", "mc-camera"),
+    ("ui.graph.snapToGrid", "mc-grid"),
 ];
 
 /// The scope a [`CommandScope`] names; its names are constants that [`Scope::new`] accepts.
@@ -149,30 +171,27 @@ fn def(command: CommandRef, label: &str, home: &Scope, chord: Option<&str>) -> C
 
 /// The kind of a menu bar row.
 fn kind(id: &str) -> CommandKind {
-    if matches!(id, "ui.view.graph" | "ui.graph.snapToGrid" | "ui.cook.suspend" | "ui.view.toolbar") || crate::docking::view_panel(id).is_some() {
+    if matches!(id, "ui.maximizePanel" | "ui.view.graph" | "ui.graph.snapToGrid" | "ui.cook.suspend") || crate::docking::view_panel(id).is_some() {
         CommandKind::Toggle
     } else {
         CommandKind::Command
     }
 }
 
-/// The graph toolbar's quick nodes: atomic node definitions with their icons and Function operations, each once.
-fn quick_nodes() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
-    // The catalog and the graph toolbar read one list.
-    let atomic = crate::graph::toolbar::ATOMIC_QUICK.iter().flat_map(|group| group.iter().copied()).map(|(def, icon): (&'static str, &'static str)| {
+/// Each quick-add command registered for material, Function, and FX-Map editors.
+fn quick_nodes() -> Vec<(&'static str, &'static str, &'static str)> {
+    // Share definition ids with the toolbar
+    let quick = crate::graph::toolbar::ATOMIC_QUICK.iter().flat_map(|group| group.iter().copied());
+    let atomic = quick.chain(std::iter::once(crate::graph::toolbar::DOT)).map(|(def, icon): (&'static str, &'static str)| {
         let label: &'static str = materialcraft_engine::nodes::find(def).map_or(def, |definition| definition.label);
-        (def, label, Some(icon))
+        (def, label, icon)
     });
-    let function = crate::function::library::QUICK.iter().flat_map(|group| group.iter().copied()).map(|(operation, face)| {
-        let label: &'static str = materialcraft_engine::nodes::function::definition(operation).map_or(operation, |definition| definition.label);
-        let icon = match face {
-            crate::function::library::QuickFace::Icon(icon) => Some(icon),
-            crate::function::library::QuickFace::Text(_) => None,
-        };
-        (operation, label, icon)
+    let function = crate::function::library::QUICK_COMMANDS.iter().map(|&operation| {
+        let label = materialcraft_engine::nodes::function::definition(operation).map_or(operation, |definition| definition.label);
+        (operation, label, crate::function::library::operation_icon(operation))
     });
     let pattern =
-        materialcraft_engine::core::PatternNodeKind::ALL.into_iter().map(|kind| (kind.native_id(), kind.label(), Some(crate::pattern::kind::icon_name(kind))));
+        materialcraft_engine::core::PatternNodeKind::ALL.into_iter().map(|kind| (kind.native_id(), kind.label(), crate::pattern::kind::icon_name(kind)));
     let mut seen = BTreeSet::new();
     atomic.chain(function).chain(pattern).filter(|(def, _, _)| seen.insert(*def)).collect()
 }
@@ -183,71 +202,98 @@ fn quick_nodes() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
 /// Recent packages rows and the node keys. `generation` is the session's `library_generation()`, so the catalog's
 /// moves when the library's node entries change and the board rebuilds its keymap then.
 pub(crate) fn catalog(platform: Platform, entries: &[LibraryEntry], generation: u64) -> AppCatalog {
-    // The defaults are one table on every platform (`Ctrl` in a shortcut text is Command on macOS through the
-    // keymap's effective modifiers), so `platform` chooses nothing here; the board builds the keymap per platform.
-    let _ = platform;
     let (app, graph) = (Scope::app(), scope(GRAPH_SCOPE));
     let mut defs: Vec<CommandDef> = Vec::new();
 
     for row in CATALOG.iter().filter(|row| row.label != "-") {
-        // Ctrl+Q stays the framework's Quit (`window.quit`), which runs from text fields, dialogs and floating panels'
-        // windows and asks the main window to close, as main's runtime quit did; File > Exit is the same close.
-        let chord = if row.id == "ui.quit" { None } else { row.shortcut };
-        let mut row_def = def(CommandRef::new(row.id), row.label, &app, chord).with_kind(kind(row.id));
+        let mut row_def = def(CommandRef::new(row.id), row.label, &app, row.shortcut).with_kind(kind(row.id));
         if let Some((_, icon)) = ICONS.iter().find(|(id, _)| *id == row.id) {
             row_def = row_def.with_icon(*icon);
         }
         defs.push(row_def);
     }
+
     for key in GRAPH_DEFAULTS {
         defs.push(def(key.command(), key.label, &graph, Some(key.chord)));
     }
-    // The toolbar above the canvases shows the align and quick-node commands, so they are app commands, as the
-    // annotation commands beside them are: a toolbar outside every graph-scope instance resolves no graph command.
+
+    let explorer = scope(EXPLORER_SCOPE);
+    for (id, label, chord) in [
+        ("ui.explorer.openRow", "Open a graph", "Enter"),
+        ("ui.explorer.renameRow", "Rename a graph or folder", "F2"),
+        ("ui.explorer.removeRow", "Remove a graph or folder", "Delete"),
+        ("ui.explorer.close", "Close graph tab or package", if platform == Platform::Mac { "Ctrl+W" } else { "Ctrl+F4" }),
+        ("ui.explorer.reload", "Reload package", "Ctrl+R"),
+    ] {
+        defs.push(def(CommandRef::new(id), label, &explorer, Some(chord)));
+    }
+
+    // The toolbar lies outside each canvas and needs app-scoped commands
     for (mode, label, icon) in ALIGN {
         defs.push(def(CommandRef::with_params("graph.align", json!({ "mode": mode })), label, &app, None).with_icon(*icon));
     }
+
     for (node, label, icon) in quick_nodes() {
         let quick = def(CommandRef::with_params("ui.graph.quickAdd", json!({ "def": node })), label, &app, None);
-        defs.push(match icon {
-            Some(icon) => quick.with_icon(icon),
-            None => quick,
-        });
+        defs.push(quick.with_icon(icon));
     }
+
     for (id, label) in MENU_ONLY {
         defs.push(def(CommandRef::new(*id), label, &graph, None));
     }
+
     for (id, label, icon) in ANNOTATIONS {
         defs.push(def(CommandRef::new(*id), label, &app, None).with_icon(*icon));
     }
+    defs.push(def(CommandRef::new("ui.graph.exportView"), "Export the full graph view at 1:1 resolution", &app, None).with_icon("camera"));
+
+    // Ctrl+B belongs to Export outputs, so Reexport starts unbound
+    defs.push(def(CommandRef::new("ui.graph.reexport"), "Reexport outputs", &app, None));
     for (id, label) in EXPLORER_ONLY {
         defs.push(def(CommandRef::new(*id), label, &app, None));
     }
+
     for (home, id, label, chord) in VIEW_KEYS {
-        defs.push(def(CommandRef::new(*id), label, &scope(*home), Some(chord)));
+        defs.push(def(CommandRef::new(*id), label, &scope(*home), *chord));
     }
+
     for spec in materialcraft_engine::command_specs() {
-        defs.push(def(CommandRef::new(spec.id), spec.label, &app, spec.shortcut));
+        // Clearing a dialog shortcut must not expose the raw engine command
+        let shortcut = if matches!(spec.id, "file.new" | "file.export") { None } else { spec.shortcut };
+        defs.push(def(CommandRef::new(spec.id), spec.label, &app, shortcut));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         defs.push(def(CommandRef::new("ui.openRecent"), "Open recent package", &app, None));
         defs.push(def(CommandRef::new("ui.clearRecent"), "Clear recent packages", &app, None));
     }
-    for entry in entries.iter().filter(|entry| crate::node_shortcuts::bindable(entry)) {
-        defs.push(def(CommandRef::new(format!("{NODE_ADD}{}", entry.id)), &entry.label, &graph, None));
+
+    for editor in EditorTarget::ALL {
+        let nodes = scope(editor.node_scope());
+        for entry in entries.iter().filter(|entry| editor.binds(entry)) {
+            let command = CommandRef::new(format!("{}{}", editor.node_prefix(), entry.id));
+            defs.push(def(command, &entry.label, &nodes, None));
+        }
     }
 
     // An id the menu catalog lists keeps the menu's row; the engine's spec of it is not a second def
     let mut keys = BTreeSet::new();
     defs.retain(|def| keys.insert(def.command.key()));
 
-    // The canvases' Hand takes a focused canvas's Space first; production binds Space to the node search and the 2D
-    // tiling and has no Space pan
+    // Reserve Space for node search and 2D tiling instead of panning
     let delete = menus::shortcut_of("edit.delete").and_then(menus::parse_shortcut).map(Binding::new);
+    let redo = menus::shortcut_of("edit.redo").and_then(menus::parse_shortcut).map(Binding::new);
     built(defs, generation)
+        .replace_defaults("window.quit", Vec::new())
+        .replace_defaults("edit.cut", Vec::new())
+        // Clearing a MaterialCraft edit shortcut must also free it in the linked command sets
+        .replace_defaults("edit.select_all", Vec::new())
+        .replace_defaults(RawDevelopCommands::SelectAll.id(), Vec::new())
+        .replace_defaults(RawDevelopCommands::CopySettings.id(), Vec::new())
+        .replace_defaults(RawDevelopCommands::PasteSettings.id(), Vec::new())
+        .replace_defaults("edit.redo", redo.into_iter().collect())
         .replace_defaults(craft_ui::canvas::MomentaryCommands::Hand.id(), Vec::new())
-        // The shared Delete command also binds Backspace. MaterialCraft reserves it for Delete and relink.
+        // Backspace is reserved for Delete and relink
         .replace_defaults("edit.delete", delete.into_iter().collect())
 }
 
@@ -280,6 +326,8 @@ struct Now {
     /// Whether the pointer is over the open graph editor's canvas: Tab opens the node search only there, and walks
     /// the focus on elsewhere, as main's canvas did.
     over_canvas: bool,
+    /// For the checks that cache by frame, such as whether a package is read-only.
+    ctx: egui::Context,
 }
 
 impl Now {
@@ -298,15 +346,63 @@ impl Now {
             selected,
             available: crate::function::library::available_operations(app),
             over_canvas,
+            ctx: ctx.clone(),
         }
     }
+}
+
+/// Keep mouse alternatives in the same scopes, with the same enabled checks as keyboard commands.
+pub(crate) fn pointer_shortcut(
+    app: &mut MaterialCraftApp,
+    ctx: &egui::Context,
+    panel: crate::docking::Panel,
+    pos: egui::Pos2,
+    input: crate::gesture::Pointer,
+    platform: Platform,
+) -> bool {
+    use crate::docking::Panel;
+    use crate::gesture::{Button, Pointer};
+
+    // Older profiles could assign the selection click to a command
+    if input == Pointer::plain(Button::Left) {
+        return false;
+    }
+
+    for (id, alternatives) in &app.ui.prefs.pointer_shortcuts {
+        if !alternatives.iter().any(|key| key.matches(input, platform)) {
+            continue;
+        }
+        if id == "window.quit" {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return true;
+        }
+        let Some(command) = CommandRef::parse_key(id) else { continue };
+        let Some(def) = app.catalog.defs().iter().find(|def| def.command == command) else { continue };
+        let scope = match panel {
+            Panel::Graph => GRAPH_SCOPE,
+            Panel::View2d => VIEW2D_SCOPE,
+            Panel::View3d => VIEW3D_SCOPE,
+            Panel::Explorer => EXPLORER_SCOPE,
+            _ => continue,
+        };
+        if (def.scope.is_app() || def.scope.as_str() == scope.name() || panel == Panel::Graph && creation(&command.id).is_some())
+            && enabled(app, &Now::of(app, ctx), &command)
+        {
+            if let Some((editor, entry)) = creation(&command.id) {
+                return add_at(app, pos, editor, entry);
+            }
+            run(app, ctx, &command);
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `command` can run now, before the modality.
 fn enabled(app: &MaterialCraftApp, now: &Now, command: &CommandRef) -> bool {
     let id = command.id.as_str();
-    if id.starts_with(NODE_ADD) {
-        return now.editor == EditorTarget::Material && now.graph;
+    if let Some((target, _)) = creation(id) {
+        return now.editor == target && now.graph;
     }
 
     if id.starts_with("view2d.") || id.starts_with("view3d.") {
@@ -314,7 +410,15 @@ fn enabled(app: &MaterialCraftApp, now: &Now, command: &CommandRef) -> bool {
     }
 
     if let Some(target) = crate::explorer::row_target(&command.params) {
-        return explorer_enabled(app, &target, id);
+        return explorer_enabled(app, now, &target, id);
+    }
+
+    if crate::explorer::package_shortcut(id).is_some() {
+        return app.ui.explorer.selected.is_some() || app.session.has_package();
+    }
+
+    if crate::explorer::row_shortcut(app, id).is_some() {
+        return true;
     }
 
     // The Explorer's own commands run only on the row their menu names
@@ -327,12 +431,13 @@ fn enabled(app: &MaterialCraftApp, now: &Now, command: &CommandRef) -> bool {
         "ui.graph.nodeSearch" if param("via").is_some() => {
             now.over_canvas && app.ui.prefs.tab_opens_node_search && menus::enabled_with(app, id, &command.params)
         }
-        "graph.align" if param("mode").is_some() => now.selected > 1,
+        "graph.align" if param("via") == Some("grid") => now.selected > 0,
+        "graph.align" => now.selected > 1,
         "ui.graph.quickAdd" => {
             let Some(node) = param("def") else { return false };
             match now.editor {
                 EditorTarget::Function => now.available.contains(&node),
-                EditorTarget::Material => now.graph && crate::graph::toolbar::ATOMIC_QUICK.iter().any(|group| group.iter().any(|(def, _)| *def == node)),
+                EditorTarget::Material => now.graph && crate::graph::toolbar::is_quick(node),
                 EditorTarget::Pattern => materialcraft_engine::core::PatternNodeKind::ALL.iter().any(|kind| kind.native_id() == node),
             }
         }
@@ -343,11 +448,14 @@ fn enabled(app: &MaterialCraftApp, now: &Now, command: &CommandRef) -> bool {
 /// Whether the row `id` of `target`'s Explorer menu can run now: paste needs the Explorer clipboard, reload and
 /// show-in-folder a package file on disk, open-dependencies a linked package file, and the output rows a material
 /// graph (for a package, one of its graphs).
-fn explorer_enabled(app: &MaterialCraftApp, target: &crate::explorer::ExplorerTarget, id: &str) -> bool {
+fn explorer_enabled(app: &MaterialCraftApp, now: &Now, target: &crate::explorer::ExplorerTarget, id: &str) -> bool {
+    if crate::explorer::unavailable_reason(app, &now.ctx, target, id).is_some() {
+        return false;
+    }
+
     let session = &app.session;
     let package = session.package(target.document()).ok();
     match id {
-        menus::EXPLORER_UNAVAILABLE => false,
         "explorer.paste" => package.is_some() && session.explorer_clipboard.is_some(),
         "file.reload" | menus::EXPLORER_SHOW_IN_FOLDER => {
             session.open_packages().into_iter().any(|(document, _, path, _)| document == target.document() && path.is_some())
@@ -366,10 +474,10 @@ fn explorer_enabled(app: &MaterialCraftApp, target: &crate::explorer::ExplorerTa
 /// The checked state of a toggle or radio command of the menu bar.
 fn checked(app: &MaterialCraftApp, id: &str) -> Option<bool> {
     match id {
-        "ui.view.graph" => Some(true),
+        "ui.maximizePanel" => Some(app.ui.dock.is_maximized()),
+        "ui.view.graph" => Some(app.ui.dock.is_open(crate::docking::Panel::Graph)),
         "ui.graph.snapToGrid" => Some(app.ui.prefs.snap_to_grid),
         "ui.cook.suspend" => Some(app.cooker.suspended),
-        "ui.view.toolbar" => Some(app.ui.prefs.show_toolbar),
         id => crate::docking::view_panel(id).map(|panel| app.ui.dock.is_open(panel)),
     }
 }
@@ -380,8 +488,16 @@ fn checked(app: &MaterialCraftApp, id: &str) -> Option<bool> {
 pub(crate) fn states(app: &MaterialCraftApp, ctx: &egui::Context, into: &mut Tracked<CommandStates>) {
     let modality = Modality::capture(app, ctx);
     let now = Now::of(app, ctx);
-    let explorer = app.ui.explorer.selected.as_ref().map_or_else(Vec::new, |target| crate::explorer::row_commands(app, target));
-    let wanted: Vec<(CommandRef, CommandState)> = app
+    let mut explorer = app.ui.explorer.selected.as_ref().map_or_else(Vec::new, |target| crate::explorer::row_commands(app, target));
+
+    // The catalog covers active Save and the package menu supplies its own targeted Save
+    if !matches!(app.ui.explorer.selected, Some(crate::explorer::ExplorerTarget::Package { .. }))
+        && let Some((_, save)) = crate::explorer::inactive_package_save(app)
+    {
+        explorer.push(save);
+    }
+
+    let wanted: Vec<(&CommandRef, CommandState)> = app
         .catalog
         .defs()
         .iter()
@@ -393,14 +509,15 @@ pub(crate) fn states(app: &MaterialCraftApp, ctx: &egui::Context, into: &mut Tra
                 Some(checked) => state.checked(checked),
                 None => state,
             };
-            (command.clone(), state)
+            (command, state)
         })
         .collect();
+
     if wanted.iter().any(|(command, state)| into.get(command) != Some(state)) {
         into.edit(|states| {
             *states = CommandStates::new();
             for (command, state) in wanted {
-                states.set(command, state);
+                states.set(command.clone(), state);
             }
         });
     }
@@ -408,15 +525,25 @@ pub(crate) fn states(app: &MaterialCraftApp, ctx: &egui::Context, into: &mut Tra
 
 /// Whether `id` acts once per key press: a held key adds no second node and opens no second search.
 fn press_only(id: &str) -> bool {
-    id.starts_with(NODE_ADD) || id == "ui.graph.nodeSearch"
+    creation(id).is_some()
+        || matches!(
+            id,
+            "ui.graph.nodeSearch" | "ui.maximizePanel" | "ui.cook.suspend" | "ui.clearCache" | "graph.node.disable" | "view2d.tiled" | "view2d.sampler"
+        )
+        || id.starts_with("ui.explorer.")
 }
 
 /// Runs the commands that fired since the last frame. The runtime hands each fire over once, in the frame whose
 /// input fired it, so a second pass of that frame runs none again. A key's release runs nothing; a held key repeats
 /// every command but those that add or open something at the pointer. Ctrl+E does nothing by key where the menu row
-/// still edits (a Function or FX-Map editor, a linked graph instance).
+/// still edits (a linked graph instance with that preference off).
 pub(crate) fn run_fired(app: &mut MaterialCraftApp, ctx: &egui::Context, fired: &[Fired]) {
     for fire in fired {
+        // The runtime already requested a window close, so skip engine dispatch
+        if QuitCommand::from_ref(&fire.command).is_some() {
+            continue;
+        }
+
         let id = fire.command.id.as_str();
         let runs = match fire.phase {
             FirePhase::Press => true,
@@ -426,6 +553,7 @@ pub(crate) fn run_fired(app: &mut MaterialCraftApp, ctx: &egui::Context, fired: 
         if !runs || (fire.source == FireSource::Key && !crate::graph::editor_actions::shortcut_enabled(app, id)) {
             continue;
         }
+
         run(app, ctx, &fire.command);
     }
 }
@@ -443,8 +571,10 @@ pub(crate) fn run(app: &mut MaterialCraftApp, ctx: &egui::Context, command: &Com
         return;
     }
 
-    if let Some(entry) = id.strip_prefix(NODE_ADD) {
-        add_at_pointer(app, ctx, entry);
+    if let Some((editor, entry)) = creation(id) {
+        if let Some(pos) = ctx.input(|input| input.pointer.latest_pos()) {
+            add_at(app, pos, editor, entry);
+        }
         return;
     }
 
@@ -456,22 +586,52 @@ pub(crate) fn run(app: &mut MaterialCraftApp, ctx: &egui::Context, command: &Com
         return;
     }
 
-    menus::dispatch(app, ctx, id, &command.params);
-}
-
-/// Adds the library entry `entry` under the pointer in the material graph. The pointer is its latest position at the
-/// fire; with none (it left the window, or a touch ended in the browser) or outside the graph canvas, nothing is
-/// added.
-fn add_at_pointer(app: &mut MaterialCraftApp, ctx: &egui::Context, entry: &str) {
-    let Some(pointer) = ctx.input(|input| input.pointer.latest_pos()) else { return };
-    if EditorTarget::resolve(app) != EditorTarget::Material || !app.graph.view.contains(pointer) {
+    if let Some(action) = crate::explorer::package_shortcut(id) {
+        crate::explorer::run_package_shortcut(app, action);
         return;
     }
 
-    let at = app.ui.graph_camera.view(app.graph.view).to_doc(pointer);
-    // The node's title row sits under the pointer, centred across the card
+    if let Some((target, action)) = crate::explorer::row_shortcut(app, id) {
+        crate::explorer::fired(app, ctx, target, action, &command.params);
+        return;
+    }
+
+    menus::dispatch(app, ctx, id, &command.params);
+}
+
+/// A shortcut uses the active canvas transform and the same target checks as dropping a library item.
+fn add_at(app: &mut MaterialCraftApp, pointer: egui::Pos2, editor: EditorTarget, id: &str) -> bool {
+    use materialcraft_engine::{LibraryCanvas, LibraryItem};
+
+    let view = crate::annotation::camera(app);
+    if !view.rect.contains(pointer) || editor != EditorTarget::resolve(app) {
+        return false;
+    }
+
+    let entries = crate::library::entries(app);
+    let Some(entry) = entries.iter().find(|entry| entry.id == id && editor.binds(entry)) else { return false };
+    let target = crate::library::LibraryTarget::of(app);
+    if !target.takes(entry) {
+        app.toast(tr("This function can't use this node"), true);
+        return true;
+    }
+
+    // Center the node title under the pointer, just like the node search
+    let at = view.to_doc(pointer);
     let at = [at.x as f32 - crate::graph::NODE_W * 0.5, at.y as f32 - 20.0];
-    app.run("library.add", json!({"entry": entry, "at": at, "snapToGrid": app.ui.prefs.snap_to_grid}));
+    if entry.canvas == LibraryCanvas::Any {
+        crate::library::add_graph_item(app, entry, at);
+    } else if let LibraryItem::Pattern { kind } = entry.item {
+        crate::pattern::library::add_at(app, kind, at);
+    } else if let Some(payload) = crate::library::function_payload(&target, entry) {
+        if let Some(mut function) = app.function_editor.take() {
+            crate::function::library::insert(app, &mut function, &payload, at);
+            app.function_editor = Some(function);
+        }
+    } else {
+        app.run("library.add", json!({"entry": id, "at": at, "snapToGrid": app.ui.prefs.snap_to_grid}));
+    }
+    true
 }
 
 /// The inputs to the menu hierarchy. Individual command states live on the command board.
@@ -490,11 +650,10 @@ pub(crate) fn menu_bar(app: &mut MaterialCraftApp, modality: Modality) {
         return;
     }
     app.menu_inputs = Some(MenuInputs { language, recent_paths: recent_paths.to_vec(), open_recent });
-    let rows: Vec<craft_menu::Row> = CATALOG.iter().filter(|row| menus::menu_visible(app, row)).map(crate::menu_item::Row::to_craft).collect();
+    let rows: Vec<craft_menu::Row> = menus::BAR.iter().filter(|row| menus::menu_visible(app, row)).map(crate::menu_item::Row::to_craft).collect();
     let tops: Vec<&str> = TOP.iter().map(|top| tr(top)).collect();
     let mut wanted = craft_menu::from_items(&tops, &rows);
-    // File > Exit runs the framework's Quit, which holds Ctrl+Q, so the row shows the chord as 0.4.1's did; the
-    // control channel's `ui.quit` closes the window the same way.
+    // The Exit row and its user binding both go through the framework's close request.
     for menu in &mut wanted.menus {
         quit_row(&mut menu.children);
     }
@@ -510,7 +669,7 @@ pub(crate) fn menu_bar(app: &mut MaterialCraftApp, modality: Modality) {
 fn quit_row(nodes: &mut [Node]) {
     for node in nodes {
         match node {
-            Node::Item(item) if item.command.id == "ui.quit" => item.command = craft_ui::runtime::commands::QuitCommand::Quit.into(),
+            Node::Item(item) if item.command.id == "ui.quit" => item.command = QuitCommand::Quit.into(),
             Node::Submenu { children, .. } => quit_row(children),
             _ => {}
         }
@@ -535,6 +694,20 @@ fn recent(app: &MaterialCraftApp, open_recent: bool, bar: &mut MenuBar) {
 mod tests {
     use super::*;
     use materialcraft_engine::NodeLibrary;
+
+    #[test]
+    fn sampler_shortcut_toggles_once_per_press() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let ctx = egui::Context::default();
+        let fire = |phase| Fired::new(CommandRef::new("view2d.sampler"), FireSource::Key, phase, 0.0);
+
+        for paused in [false, true, false] {
+            run_fired(&mut app, &ctx, &[fire(FirePhase::Press), fire(FirePhase::Repeat), fire(FirePhase::Release)]);
+
+            assert!(app.session.view2d.information);
+            assert_eq!(app.view2d.sampler_paused, paused);
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -574,7 +747,7 @@ mod tests {
     }
 
     fn node_adds(catalog: &AppCatalog) -> BTreeSet<String> {
-        catalog.defs().iter().filter_map(|def| def.command.id.strip_prefix(NODE_ADD).map(str::to_owned)).collect()
+        catalog.defs().iter().filter_map(|def| def.command.id.strip_prefix(crate::node_shortcuts::NODE_ADD).map(str::to_owned)).collect()
     }
 
     #[test]
@@ -593,9 +766,9 @@ mod tests {
         let (before, after) = (catalog(Platform::Linux, &entries(&plain), 1), catalog(Platform::Linux, &entries(&grown), 2));
         for (library, catalog) in [(&plain, &before), (&grown, &after)] {
             let entries = library.entries(&library.packages);
-            let bindable: BTreeSet<String> = entries.iter().filter(|entry| crate::node_shortcuts::bindable(entry)).map(|entry| entry.id.clone()).collect();
+            let bindable: BTreeSet<String> = entries.iter().filter(|entry| EditorTarget::Material.binds(entry)).map(|entry| entry.id.clone()).collect();
             assert_eq!(node_adds(catalog), bindable, "one node.add per node entry and none for the other entries");
-            assert!(entries.iter().any(|entry| !crate::node_shortcuts::bindable(entry)), "the library also has entries that are not nodes");
+            assert!(entries.iter().any(|entry| !EditorTarget::Material.binds(entry)), "the library also has entries that are not nodes");
         }
 
         assert!(node_adds(&after).is_superset(&node_adds(&before)) && node_adds(&after).len() > node_adds(&before).len(), "the package adds a node entry");
@@ -615,7 +788,7 @@ mod tests {
         let added: BTreeSet<String> = session
             .library_entries()
             .iter()
-            .filter(|entry| crate::node_shortcuts::bindable(entry) && !plain.contains(&entry.id))
+            .filter(|entry| EditorTarget::Material.binds(entry) && !plain.contains(&entry.id))
             .map(|entry| entry.id.clone())
             .collect();
         assert!(!added.is_empty(), "the dependency adds a bindable entry");

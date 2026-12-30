@@ -2,11 +2,19 @@ use crate::Resource;
 use crate::{CoreError, Graph, Result};
 use serde::{Deserialize, Serialize};
 
-pub const PACKAGE_EXT: &str = "sbs";
+/// Path of an asset referenced by package, graph or port metadata.
+pub fn metadata_resource_path(entry: &crate::MetadataEntry) -> Option<&str> {
+    (entry.kind == crate::MetadataKind::Url && !entry.value.is_empty() && !entry.value.contains("://")).then_some(entry.value.as_str())
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Package {
     pub name: String,
+    /// Freeform package description and ordered text and resource entries
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<crate::MetadataEntry>,
     /// Original SBS format header. The writer chooses its schema revision for new packages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_version: Option<String>,
@@ -22,6 +30,9 @@ pub struct Package {
     /// Resolved source packages shared by cooks; SBS stores their file references instead
     #[serde(skip)]
     pub dependencies: std::collections::BTreeMap<String, std::sync::Arc<Package>>,
+    /// Authored library link and resolved file per use, kept out of the serialized document.
+    #[serde(skip)]
+    pub dependency_aliases: crate::DependencyAliases,
     /// Format version of `package.json`
     #[serde(default = "version")]
     pub version: u32,
@@ -32,9 +43,38 @@ fn version() -> u32 {
 }
 
 impl Package {
+    /// The external resource packages referenced by the package and its graph ports.
+    pub fn metadata_dependencies(&self) -> impl Iterator<Item = &str> {
+        self.metadata
+            .iter()
+            .filter_map(crate::MetadataEntry::dependency)
+            .chain(self.graphs.iter().flat_map(|graph| &graph.metadata).filter_map(crate::MetadataEntry::dependency))
+            .chain(self.graphs.iter().flat_map(|graph| &graph.nodes).flat_map(crate::Node::metadata_dependencies))
+    }
+
+    /// Rebase package metadata with the same mapping used by the ports.
+    pub fn remap_header_dependencies(&mut self, mut replacement: impl FnMut(&str) -> Option<String>) {
+        for graph in &mut self.graphs {
+            for index in 0..graph.metadata.len() {
+                if let Some(path) = graph.metadata[index].dependency().and_then(&mut replacement)
+                    && path != graph.metadata[index].package
+                {
+                    graph.metadata[index].package = path;
+                }
+            }
+        }
+        for entry in &mut self.metadata {
+            if let Some(path) = entry.dependency().and_then(&mut replacement) {
+                entry.package = path;
+            }
+        }
+    }
+
     pub fn new(name: &str) -> Package {
         Package {
             name: name.into(),
+            description: String::new(),
+            metadata: Vec::new(),
             format_version: None,
             graphs: Vec::new(),
             folders: Vec::new(),
@@ -42,6 +82,7 @@ impl Package {
             resources: Vec::new(),
             version: 1,
             dependencies: Default::default(),
+            dependency_aliases: Default::default(),
         }
     }
 

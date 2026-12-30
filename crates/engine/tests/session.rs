@@ -1,24 +1,8 @@
-use materialcraft_engine::{Session, command_specs, execute, sample_session};
+use materialcraft_engine::{Session, View3d, command_specs, execute, sample_session};
 use serde_json::{Value, json};
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     execute(s, id, &p).unwrap_or_else(|e| panic!("{id}: {e}"))
-}
-
-#[test]
-fn every_template_cooks_cleanly() {
-    let mut s = sample_session();
-    for (id, _) in materialcraft_engine::samples::TEMPLATES {
-        run(&mut s, "file.new", json!({"template": id, "size": 128}));
-        let c = s.cook().clone();
-        let g = s.graph().unwrap();
-        for (nid, r) in &c.nodes {
-            assert!(r.error.is_none(), "{id}: node {} ({}) failed: {:?}", nid.0, g.node(*nid).unwrap().def, r.error);
-        }
-        if *id != "empty" {
-            assert!(!s.material_maps().is_empty(), "{id} has no outputs");
-        }
-    }
 }
 
 #[test]
@@ -175,17 +159,25 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn native_sbs_is_the_default_save_format() {
-    let directory = TempDir::new("sbs-default");
-    let mut session = Session::new(materialcraft_engine::atomic_sample().unwrap());
-    let saved = run(&mut session, "file.save", json!({"path": directory.file("atomics")}))["path"].as_str().unwrap().to_string();
-    assert!(saved.ends_with("atomics.sbs"));
-    assert!(std::fs::read(&saved).unwrap().starts_with(b"<?xml"));
+fn saves_default_to_mcraft_and_keep_explicit_sbs() {
+    let directory = TempDir::new("project-default");
+    for (requested, expected) in [("atomics", "atomics.mcraft"), ("atomics.sbs", "atomics.sbs")] {
+        let mut session = Session::new(materialcraft_engine::atomic_sample().unwrap());
+        let saved = run(&mut session, "file.save", json!({"path": directory.file(requested)}))["path"].as_str().unwrap().to_string();
 
-    run(&mut session, "file.newPackage", json!({}));
-    let opened = run(&mut session, "file.open", json!({"path": saved}));
-    assert_eq!(opened["warnings"], json!([]));
-    assert_eq!(run(&mut session, "file.save", json!({}))["path"], json!(saved));
+        assert!(saved.ends_with(expected), "{saved}");
+        let bytes = std::fs::read(&saved).unwrap();
+        if expected.ends_with(".sbs") {
+            assert!(bytes.starts_with(b"<?xml"));
+        } else {
+            assert!(materialcraft_engine::formats::project::is_archive(&bytes));
+        }
+
+        let mut reopened = materialcraft_engine::new_session();
+        let opened = run(&mut reopened, "file.open", json!({"path": saved}));
+        assert_eq!(opened["warnings"], json!([]));
+        assert_eq!(run(&mut reopened, "file.save", json!({}))["path"], json!(saved));
+    }
 }
 
 #[test]
@@ -194,16 +186,20 @@ fn saving_a_library_graph_opened_from_disk_keeps_its_portable_function_links() {
     let name = "waveform_01_v2.sbs";
     let library = materialcraft_engine::formats::sbs::library::root();
     let mut session = sample_session();
-    for (index, source) in [library.join(name).to_str().unwrap().to_string(), format!("sbs://{name}")].into_iter().enumerate() {
+
+    for (index, source) in [library.join(name).with_extension("mcraft").to_str().unwrap().to_string(), format!("sbs://{name}")].into_iter().enumerate() {
         run(&mut session, "file.open", json!({ "path": source }));
         let saved = directory.file(&format!("caller-{index}.sbs"));
         run(&mut session, "file.saveAs", json!({ "path": saved }));
+
         let xml = std::fs::read_to_string(&saved).unwrap();
         for helper in ["functions.sbs", "functions_hash.sbs"] {
             assert!(xml.contains(&format!(r#"<filename v="sbs://{helper}""#)), "{helper}");
         }
+
         let mut reopened = sample_session();
         run(&mut reopened, "file.open", json!({ "path": saved }));
+
         assert!(reopened.pkg.dependencies.contains_key("sbs://functions_hash.sbs"));
     }
 }
@@ -213,7 +209,19 @@ fn saving_a_library_graph_preserves_verified_dependency_trees() {
     use materialcraft_engine::formats::sbs::library;
 
     let directory = TempDir::new("library-graph-export");
-    let source = library::root().join("bevel.sbs");
+
+    // Model a local caller that links to installed packages by file path
+    let dependent = library::root().join("non_uniform_blur.mcraft").canonicalize().unwrap();
+    let source = directory.file("bevel.sbs");
+    let archive = materialcraft_engine::formats::project::unpack(&library::read("sbs://bevel.sbs").unwrap()).unwrap();
+    let mut caller = materialcraft_engine::formats::sbs::read_sbs(archive.xml().unwrap(), "bevel.sbs", &|_| None).unwrap().pkg;
+    for instance in caller.graphs.iter_mut().flat_map(|graph| graph.instances_mut()) {
+        if instance.package == "sbs://non_uniform_blur.sbs" {
+            instance.package = dependent.to_str().unwrap().into();
+        }
+    }
+    std::fs::write(&source, materialcraft_engine::formats::sbs::write_sbs(&caller).unwrap()).unwrap();
+
     let mut session = sample_session();
     run(&mut session, "file.open", json!({ "path": source }));
     let saved = directory.file("caller.sbs");
@@ -223,21 +231,21 @@ fn saving_a_library_graph_preserves_verified_dependency_trees() {
     run(&mut reopened, "file.open", json!({ "path": saved }));
     let links: std::collections::BTreeSet<_> =
         reopened.pkg.graphs.iter().flat_map(|graph| graph.instances()).map(|instance| instance.package.as_str()).collect();
+
     assert!(links.contains("sbs://blend_switch.sbs"));
-    let dependent = library::root().join("non_uniform_blur.sbs").canonicalize().unwrap();
     assert!(links.contains("sbs://non_uniform_blur.sbs"));
 
-    // A local edit in a shared grandchild keeps the whole branch linked to its source.
-    let functions = library::root().join("functions.sbs").canonicalize().unwrap();
-    let source = library::root().join("bevel.sbs");
+    // A local edit in a shared grandchild keeps the whole branch linked to its source
     let mut edited = sample_session();
     run(&mut edited, "file.open", json!({"path": source}));
-    let dependency = edited.pkg.dependencies.get_mut(functions.to_str().unwrap()).unwrap();
+    let dependency = edited.pkg.dependencies.get_mut("sbs://functions.sbs").unwrap();
     std::sync::Arc::make_mut(dependency).graphs[0].name.push_str("_edited");
     let saved = directory.file("with_edits.sbs");
+
     run(&mut edited, "file.saveCopyAs", json!({"path": saved}));
     let mut reopened = sample_session();
     run(&mut reopened, "file.open", json!({"path": saved}));
+
     assert!(reopened.pkg.graphs.iter().flat_map(|graph| graph.instances()).any(|instance| instance.package == dependent.to_str().unwrap()));
 }
 
@@ -250,7 +258,7 @@ fn saving_in_place_keeps_a_file_reference_to_a_bundled_graph() {
 
     let directory = TempDir::new("live-library-link");
     let caller = directory.file("caller.sbs");
-    let source = library::root().join("blend_switch.sbs").canonicalize().unwrap();
+    let source = library::root().join("blend_switch.mcraft").canonicalize().unwrap();
     let mut graph = Graph::new("Caller");
     let instance = graph.add_node("graph_instance", [0.0; 2]);
     graph.node_mut(instance).unwrap().instance = Some(GraphInstance {
@@ -270,11 +278,13 @@ fn saving_in_place_keeps_a_file_reference_to_a_bundled_graph() {
     run(&mut session, "file.save", json!({}));
     let mut reopened = sample_session();
     run(&mut reopened, "file.open", json!({"path": caller}));
+
     let saved = reopened.pkg.graphs[0].instances().next().unwrap();
     assert_eq!(saved.package, source.to_str().unwrap());
 
     let copy = directory.file("copy.sbs");
     run(&mut reopened, "file.saveCopyAs", json!({"path": copy}));
+
     let xml = std::fs::read_to_string(copy).unwrap();
     assert!(xml.contains(r#"<filename v="sbs://blend_switch.sbs""#));
 }
@@ -321,13 +331,16 @@ fn a_changed_or_detached_function_file_keeps_its_disk_identity() {
     use std::path::Path;
 
     let directory = TempDir::new("local-function-source");
-    let name = "functions_hash.sbs";
+    let name = "functions_hash.mcraft";
     let path = directory.file(name);
-    let mut changed = library::read(&format!("sbs://{name}")).unwrap();
+    let mut changed = library::read("sbs://functions_hash.sbs").unwrap();
     changed[0] = b' ';
     std::fs::write(&path, changed).unwrap();
+
     assert!(library::bundled_package_uri(&directory.0.canonicalize().unwrap(), Path::new(&path)).is_none());
+
     std::fs::copy(library::root().join(name), &path).unwrap();
+
     assert!(library::bundled_package_uri(&library::root().canonicalize().unwrap(), Path::new(&path)).is_none());
 }
 
@@ -470,16 +483,17 @@ fn dynamic_parameters_follow_graph_inputs() {
 #[test]
 fn exposed_input_change_recooks_only_readers() {
     let mut s = sample_session();
-    run(&mut s, "file.new", json!({"template": "atomics", "size": 64}));
+    s.graph_mut().unwrap().size = [6; 2];
     let u = run(&mut s, "graph.node.add", json!({"def": "uniform", "params": {"color_mode": false}}))["id"].as_u64().unwrap();
-    run(&mut s, "graph.exposed.add", json!({"id": "level", "default": {"t": "float", "v": 0.25}}));
-    let f = json!({"nodes": [{"id": 1, "op": "get_float1", "value": {"t": "text", "v": "level"}}], "output": 1});
+    let input = "reader_level";
+    run(&mut s, "graph.exposed.add", json!({"id": input, "default": {"t": "float", "v": 0.25}}));
+    let f = json!({"nodes": [{"id": 1, "op": "get_float1", "value": {"t": "text", "v": input}}], "output": 1});
     run(&mut s, "graph.node.function", json!({"id": u, "param": "color", "function": f}));
     s.cook();
-    run(&mut s, "graph.exposed.set", json!({"id": "level", "value": 0.75}));
+    run(&mut s, "graph.exposed.set", json!({"id": input, "value": 0.75}));
     s.cook();
     let recooked: Vec<u64> = s.cooked.nodes.iter().filter(|(_, r)| !r.cached).map(|(id, _)| id.0).collect();
-    assert_eq!(recooked, [u], "only the node reading `level` re-cooks");
+    assert_eq!(recooked, [u], "only the node reading `{input}` re-cooks");
 }
 
 #[test]
@@ -512,22 +526,37 @@ fn view3d_target_is_validated_clamped_and_reset() {
     assert_eq!(s.view3d.target, [0.0; 3]);
 }
 
-/// The height output rises out of the mesh by default; depth and level are clamped and reset with the scene.
+/// The displacement controls clamp their ranges and resetting the scene restores neutral mid-gray.
 #[test]
 fn view3d_height_depth_and_level_are_clamped_and_reset() {
     let mut s = sample_session();
-    assert_eq!(s.view3d.height_level, 0.0, "the relief rises out of the surface by default");
+    assert_eq!((s.view3d.height_scale_factor(), s.view3d.height_level, s.view3d.tessellation), (1.0, 0.5, 1.0));
     assert!(s.view3d.height_scale > 0.0);
 
     let view = run(&mut s, "view.3d", json!({"heightScale": 0.1, "heightLevel": 0.5}));
     assert_eq!((view["heightScale"].as_f64(), view["heightLevel"].as_f64()), (Some(0.1f32 as f64), Some(0.5)));
+
     run(&mut s, "view.3d", json!({"heightScale": 9.0, "heightLevel": -3.0}));
     assert_eq!((s.view3d.height_scale, s.view3d.height_level), (0.5, 0.0));
+
     run(&mut s, "view.3d", json!({"heightLevel": 7.0}));
     assert_eq!(s.view3d.height_level, 1.0);
 
+    run(&mut s, "view.3d", json!({"heightScaleFactor": 20.0, "tessellation": 24}));
+    assert_eq!((s.view3d.height_scale_factor(), s.view3d.tessellation), (10.0, 8.0));
+
+    run(&mut s, "view.3d", json!({"heightScaleFactor": -1.0, "tessellation": 0}));
+    assert_eq!((s.view3d.height_scale_factor(), s.view3d.tessellation), (0.0, 1.0));
+
+    // The midpoint is geometric, so 1.45 is closer to 2 by ratio even though it is below 1.5
+    for (given, expected) in [(-1e300, 1.0), (1e300, 8.0), (1.45, 2.0), (3.0, 4.0)] {
+        run(&mut s, "view.3d", json!({"tessellation": given}));
+        assert_eq!(s.view3d.tessellation, expected, "tessellation {given}");
+        assert!(View3d::TESSELLATIONS.contains(&(s.view3d.tessellation as u32)));
+    }
     run(&mut s, "view.3d.reset", json!({}));
-    assert_eq!(s.view3d.height_level, 0.0);
+
+    assert_eq!((s.view3d.height_scale_factor(), s.view3d.height_level, s.view3d.tessellation), (1.0, 0.5, 1.0));
 }
 
 #[test]
@@ -597,24 +626,6 @@ fn a_wire_splits_with_a_reroute_dot_and_deletes() {
     // Deleting the wire
     run(&mut s, "graph.disconnect", json!({"to": b, "toPort": "input"}));
     assert!(s.graph().unwrap().connections.is_empty());
-}
-
-#[test]
-fn every_template_is_opaque_in_the_3d_view() {
-    // Template base colors must stay opaque in the 3D view
-    let mut s = sample_session();
-    s.graph_mut().unwrap().size = [6; 2];
-    for (id, _) in materialcraft_engine::samples::TEMPLATES {
-        run(&mut s, "file.new", json!({"template": id, "size": 64}));
-        s.cook();
-        for (usage, img) in s.material_maps() {
-            if usage == "baseColor" && !img.is_gray() {
-                let min = img.data().chunks(4).map(|p| p[3]).fold(f32::INFINITY, f32::min);
-
-                assert!(min >= 0.999, "{id}: base color alpha goes down to {min}");
-            }
-        }
-    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "materialcraft-core"
-description = "MaterialCraft document model: packages, graphs, nodes, connections, parameters"
+description = "MaterialCraft graph editing and preview extensions to craft-material-document"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-material-document = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
-serde_json = { workspace = true }
-thiserror = { workspace = true }

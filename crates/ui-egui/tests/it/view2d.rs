@@ -58,10 +58,10 @@ fn fit_can_show_an_image_wider_than_the_manual_zoom_limit() {
     assert!(camera.zoom < view2d::ZOOM_SCHEME.rungs[0], "Fit needs to use the whole available width; zoom was {}", camera.zoom);
 }
 
-/// Presses "Copy image to the clipboard", replaces the displayed buffer with `pixels` while the button is held, and
+/// Presses "Copy Image to Clipboard", replaces the displayed buffer with `pixels` while the button is held, and
 /// releases it: the copy reads the buffer at the click
 fn copy_with(harness: &mut Harness<'static, MaterialCraftApp>, pixels: (u32, u32, Vec<u8>)) {
-    let position = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Copy image to the clipboard").rect().center();
+    let position = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Copy Image to Clipboard").rect().center();
     harness.event(Event::PointerMoved(position));
     harness.event(Event::PointerButton { pos: position, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     harness.step();
@@ -87,7 +87,8 @@ fn copying_premultiplied_pixels_keeps_their_display_brightness() {
     copy_with(&mut harness, (1, 1, vec![64, 0, 0, 128]));
 
     let [red, _, _, alpha] = copied_pixel(&harness).expect("the copy offers an image").to_srgba_unmultiplied();
-    // The clipboard carries straight alpha: the premultiplied 64 over alpha 128 is about 127.5.
+
+    // Straight alpha converts premultiplied 64 over alpha 128 to about 127.5
     let straight = 64.0 * 255.0 / 128.0;
     assert_eq!(alpha, 128);
     assert!((f32::from(red) - straight).abs() <= 1.0, "the color keeps its brightness over its alpha: {red}");
@@ -99,7 +100,8 @@ fn copy_button_rejects_an_invalid_display_buffer_before_the_clipboard_write() {
     copy_with(&mut harness, (2, 1, vec![1, 2, 3]));
 
     assert!(copied_pixel(&harness).is_none(), "nothing reaches the clipboard");
-    // The component harness runs no `logic`, so the toast stays in the outbox.
+
+    // The component harness leaves the toast in the outbox
     assert!(harness.state().toasts.iter().any(|toast| toast.error && toast.text.contains("displayed RGBA")));
 }
 
@@ -141,7 +143,8 @@ fn the_zoom_buttons_step_the_zoom_and_fit_fills_the_view_exactly() {
     let fitted = harness.state().ui.image_camera;
     assert!(fitted.fit, "a resize keeps the fit");
     assert!(fitted.zoom < first.zoom, "a smaller area fits a smaller zoom: {first:?} then {fitted:?}");
-    // The square image fills the wide view's height edge to edge, with no margin around it
+
+    // A fitted square fills the shorter side
     let area = image_area(&harness);
     let side = fitted.zoom * f64::from(GRAPH_SIZE);
     assert!(area.width() > area.height(), "the view is wider than tall: {area:?}");
@@ -159,7 +162,7 @@ fn the_zoom_buttons_step_the_zoom_and_fit_fills_the_view_exactly() {
     click(&mut harness, "1:1");
     assert!((harness.state().ui.image_camera.zoom - 1.0).abs() < 1.0e-9, "{:?}", harness.state().ui.image_camera);
 
-    click(&mut harness, "Fit");
+    click(&mut harness, "Make the image fit in the view");
     let refitted = harness.state().ui.image_camera;
     assert!(refitted.fit);
     assert!((refitted.zoom - fitted.zoom).abs() < 1.0e-9, "{fitted:?} then {refitted:?}");
@@ -177,8 +180,8 @@ fn dragging_pans_until_the_information_panel_gives_the_primary_button_to_the_sam
     assert_eq!(harness.state().session.view2d.sampler, None);
 
     // With the panel open a click places the sampler under the pointer and the image stays put
-    click(&mut harness, "Fit");
-    click(&mut harness, "Image information");
+    click(&mut harness, "Make the image fit in the view");
+    click(&mut harness, "Image Information");
     let center = image_area(&harness).center();
     let fitted = harness.state().ui.image_camera.center;
     drag(&mut harness, PointerButton::Primary, center, center);
@@ -204,7 +207,7 @@ fn the_zoom_lock_decides_what_a_new_image_size_does() {
         harness.run();
         let before = harness.state().ui.image_camera.zoom;
 
-        // Halving the parent dimensions halves the inherited image.
+        // Halving the parent dimensions halves the inherited image
         let app = harness.state_mut();
         app.run("graph.size", json!({"width": GRAPH_SIZE / 2})).unwrap();
         app.session.cook();
@@ -284,10 +287,8 @@ fn resizing_from_fit_draws_a_resampled_image_on_the_first_frame_until_exact_pixe
             assert_eq!(pixels[i..i + 4], source[j..j + 4], "each resize samples the original pixels");
         }
         assert!(Arc::ptr_eq(&source, &h.state().view2d.shown.as_ref().unwrap().2));
-        let label = format!("{width} x {height} (");
-        assert_eq!(h.get(By::new().label_contains(&label)).accesskit_node().live(), egui::accesskit::Live::Polite);
-        assert!(h.query(By::new().label_contains("Rendering · resized from")).is_some());
-        assert!(h.get_by_label("Copy image to the clipboard").accesskit_node().is_disabled());
+        assert_eq!(h.get(By::new().label_contains("Rendering · resized from")).accesskit_node().live(), egui::accesskit::Live::Polite);
+        assert!(h.get_by_label("Copy Image to Clipboard").accesskit_node().is_disabled());
         assert_eq!(copy(h.state_mut())["ok"], false);
         h.step();
         assert!(Arc::ptr_eq(&source, &h.state().view2d.shown.as_ref().unwrap().2));
@@ -319,16 +320,20 @@ fn resizing_from_fit_draws_a_resampled_image_on_the_first_frame_until_exact_pixe
     assert_eq!([*width, *height], [GRAPH_SIZE / 2, GRAPH_SIZE * 2]);
     assert!(!Arc::ptr_eq(&source, full));
     assert!(h.query(By::new().label_contains("Rendering · resized from")).is_none());
-    assert!(!h.get_by_label("Copy image to the clipboard").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Copy Image to Clipboard").accesskit_node().is_disabled());
     assert_eq!(copy(h.state_mut())["ok"], true);
 }
 
 #[test]
 fn select_output_switches_between_the_graph_outputs() {
+    use egui_kittest::kittest::NodeT;
+
     let mut harness = harness(app(true));
 
-    // A node with one output has nothing to choose from; the title names the node
-    assert!(view2d::title(harness.state()).ends_with(" - 2D View"));
+    // A single port offers no choice
+    assert!(harness.get_by_label("Select output").accesskit_node().is_disabled());
+    assert!(view2d::title(harness.state()).ends_with(" - 2D VIEW"));
+
     let outputs: Vec<u64> = {
         let graph = harness.state().session.graph().unwrap();
         graph.nodes.iter().filter(|node| node.def == "output").map(|node| node.id.0).collect()
@@ -336,20 +341,83 @@ fn select_output_switches_between_the_graph_outputs() {
     harness.state_mut().run("view.2d", json!({"node": outputs[0]})).unwrap();
     harness.state_mut().session.cook();
     harness.run();
-    assert_eq!(view2d::title(harness.state()), "Basecolor - 2D View");
+    assert_eq!(view2d::title(harness.state()), "Basecolor - 2D VIEW");
 
     click(&mut harness, "Select output");
     harness.get_by_label("Roughness (roughness)").click();
     harness.run();
 
     assert_eq!(harness.state().session.view2d.node.map(|node| node.0), Some(outputs[1]));
-    assert_eq!(view2d::title(harness.state()), "Roughness - 2D View");
+    assert_eq!(view2d::title(harness.state()), "Roughness - 2D VIEW");
+
+    harness.state_mut().run("graph.node.port_settings", json!({"id": outputs[0], "visibleIf": "false"})).unwrap();
+    harness.state_mut().session.cook();
+    harness.run();
+    click(&mut harness, "Select output");
+    assert!(harness.query_by_label("Basecolor (basecolor)").is_none());
+    assert!(harness.query_by_label("Roughness (roughness)").is_some());
+}
+
+#[test]
+fn the_channel_menu_settles_and_accepts_keyboard_selection() {
+    let mut harness = harness(app(true));
+
+    // The icon exposes the active channel as its accessible value
+    assert_eq!(harness.get_by_label("Channels shown").value().as_deref(), Some("RGB"));
+
+    harness.get_by_label("Channels shown").hover();
+
+    // Allow for the hover delay before checking the tooltip
+    for _ in 0..300 {
+        if harness.query_by_label_contains("Channels shown: RGB").is_some() {
+            break;
+        }
+
+        harness.step();
+    }
+    assert!(harness.query_by_label_contains("Channels shown: RGB").is_some(), "the tooltip names the shown channel");
+
+    harness.get_by_label("Channels shown").click();
+    harness.run();
+    harness.key_press(egui::Key::End);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+
+    assert_eq!(harness.state().session.view2d.channel, "a");
+    assert_eq!(harness.get_by_label("Channels shown").value().as_deref(), Some("Alpha"));
+}
+
+/// The bottom bar in reading order as the reference lays it out: tiling, sizing, Fit and 1:1; Zoom out, the zoom field
+/// and Zoom in; the zoom lock. Each group sits apart from the next.
+#[test]
+fn the_zoom_controls_come_in_groups_in_reading_order() {
+    let harness = harness(app(false));
+    let at = |label: &str| harness.get_by_label(label).rect();
+    let controls = [
+        at("Toggle repeated tiling on or off"),
+        at("Use the physical size to display the image"),
+        at("Make the image fit in the view"),
+        at("1:1"),
+        at("Zoom out"),
+        at("Zoom"),
+        at("Zoom in"),
+        at("Maintain zoom"),
+    ];
+    for pair in controls.windows(2) {
+        assert!(pair[0].max.x <= pair[1].min.x, "{pair:?} are out of reading order");
+    }
+
+    let gap = |from: usize| controls[from + 1].min.x - controls[from].max.x;
+    let within = gap(2);
+    assert!(gap(3) > within, "no rule between the sizing buttons and the zoom: {} against {within}", gap(3));
+    assert!(gap(6) > within, "no rule between the zoom and the zoom lock: {} against {within}", gap(6));
 }
 
 #[test]
 fn the_histogram_panel_selects_a_range_and_changes_how_it_counts() {
     let mut harness = harness(app(true));
-    click(&mut harness, "Histogram");
+    click(&mut harness, "Display Histogram");
 
     let plot = harness.get_by_label("Histogram plot").rect();
     drag(&mut harness, PointerButton::Primary, plot.left_center() + vec2(plot.width() * 0.25, 0.0), plot.left_center() + vec2(plot.width() * 0.75, 0.0));
@@ -375,7 +443,8 @@ fn the_histogram_panel_selects_a_range_and_changes_how_it_counts() {
     harness.get_by_label("Histogram plot").click();
     harness.run();
     assert_eq!(harness.state().session.view2d.histogram_selection, None);
-    // The panel's header action carries the framework's close word.
+
+    // The panel header uses the framework's close label
     click(&mut harness, "Close");
     assert!(!harness.state().session.view2d.histogram);
 }
@@ -391,4 +460,107 @@ fn a_gray_image_only_offers_its_luminance() {
 
     assert!(harness.query_by_label("Red").is_none());
     assert!(harness.query_all_by_label("Luminance").count() >= 1);
+}
+
+#[test]
+fn the_checkerboard_toolbar_floats_and_redocks_above_the_image() {
+    use egui::accesskit::Role;
+    let mut harness = harness(app(false));
+    let grip = |h: &Harness<'_, MaterialCraftApp>| h.get_by_role_and_label(Role::Button, "Move 2D view display bar").rect().center();
+    let image = |h: &Harness<'_, MaterialCraftApp>| h.get_by_role_and_label(Role::Canvas, "2D view").rect();
+    let from = grip(&harness);
+    let before = image(&harness);
+    super::view3d::drag(&mut harness, PointerButton::Primary, Modifiers::NONE, from, before.center());
+    let floated = grip(&harness);
+    let canvas = image(&harness);
+    assert!(canvas.contains(floated) && canvas.bottom() > before.bottom(), "grip {from:?} -> {floated:?}, canvas {before:?} -> {canvas:?}");
+    let checker = harness.get_by_label("Show Checkerboard").rect();
+    assert!(checker.y_range().contains(floated.y), "the checkerboard moved with the grip");
+    super::view3d::drag(&mut harness, PointerButton::Primary, Modifiers::NONE, floated, canvas.center_top() + vec2(0.0, 3.0));
+    assert!(grip(&harness).y < image(&harness).top());
+}
+
+/// Save both appearances of a synchronously cooked 2D view for manual inspection.
+#[test]
+#[ignore = "requires an offscreen GPU; run explicitly with --ignored"]
+fn view2d_panel() {
+    let directory = std::path::PathBuf::from(std::env::var_os("MC_SNAPSHOT_DIR").expect("set MC_SNAPSHOT_DIR"));
+    std::fs::create_dir_all(&directory).unwrap();
+
+    for name in ["light", "dark"] {
+        let mut app = app(true);
+        if name == "dark" {
+            let pro = craft_theme::ThemePair::same(craft_theme::ThemeId::parse("craft.pro").unwrap());
+            app.ui.prefs.appearance = materialcraft_ui_egui::state::AppearanceChoice::new(Some(pro), Some(craft_theme::ModeChoice::Dark), None);
+        }
+
+        let mut harness = Harness::builder().with_size(vec2(1500.0, 1100.0)).wgpu().build_eframe(|cc| {
+            MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
+            app
+        });
+        harness.run();
+
+        assert!(harness.query_by_label("2D view").is_some());
+        harness.render().expect("render").save(directory.join(format!("view2d-{name}.png"))).unwrap();
+        std::fs::write(directory.join(format!("view2d-{name}-accessibility.txt")), format!("{:#?}", harness.root())).unwrap();
+    }
+}
+
+#[test]
+fn the_information_toggle_controls_the_dimensions_line() {
+    let mut harness = harness(app(true));
+    let dimensions = format!("{GRAPH_SIZE} x {GRAPH_SIZE}");
+    assert!(harness.query_by_label_contains(&dimensions).is_none());
+
+    click(&mut harness, "Image Information");
+    assert!(harness.query_by_label_contains(&dimensions).is_some());
+    click(&mut harness, "Image Information");
+    assert!(harness.query_by_label_contains(&dimensions).is_none());
+}
+
+#[test]
+fn a_2d_screenshot_includes_the_loaded_background() {
+    use base64::Engine;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("background.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])).save(&path).unwrap();
+    let mut harness = harness(app(true));
+    let context = harness.ctx.clone();
+
+    harness.state_mut().run("view.2d", json!({"background": path, "backgroundMix": 1.0, "checkerboard": true})).unwrap();
+    harness.run();
+
+    let screenshot = materialcraft_ui_egui::control::handle(harness.state_mut(), &context, "view.screenshot", &json!({"view": "2d"}));
+
+    assert_eq!(screenshot["ok"], true);
+    let bytes = base64::engine::general_purpose::STANDARD.decode(screenshot["result"]["base64"].as_str().unwrap()).unwrap();
+    let pixels = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    assert!(pixels.pixels().all(|pixel| pixel.0 == [255, 0, 0, 255]));
+}
+
+#[test]
+fn numbered_output_labels_survive_renaming_and_reopening() {
+    use materialcraft_engine::formats::sbs::{read_sbs, write_sbs};
+
+    let mut app = app(false);
+    let graph = app.session.graph().unwrap();
+    let output = graph.nodes.iter().rfind(|node| node.def == "output").unwrap().id;
+
+    app.run("graph.node.rename", json!({"id":output,"label":"Output 42"})).unwrap();
+    let bytes = write_sbs(&app.session.pkg).unwrap();
+    let reopened = read_sbs(&bytes, "Outputs", &|_| None).unwrap().pkg;
+    let mut session = materialcraft_engine::Session::new(reopened);
+    session.graph = app.session.graph;
+    let mut app = MaterialCraftApp::headless(session, UiState::default());
+    let outputs: Vec<_> = app.session.graph().unwrap().nodes.iter().filter(|node| node.def == "output").map(|node| node.id).collect();
+
+    app.run("view.2d", json!({"node": outputs[1]})).unwrap();
+    app.session.cook();
+    let mut harness = harness(app);
+    click(&mut harness, "Select output");
+
+    assert_eq!(view2d::title(harness.state()), "Output 42 - 2D VIEW");
+    assert!(harness.query_by_label("Output 42 (roughness)").is_some());
+    assert!(harness.query_by_label("Basecolor (basecolor)").is_some());
 }

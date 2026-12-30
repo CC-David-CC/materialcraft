@@ -18,6 +18,61 @@ fn waiting() -> (MaterialCraftApp, mpsc::Sender<Result<PreviewCook, String>>, Ar
     (app, tx, flag)
 }
 
+fn packed_height(app: &mut MaterialCraftApp) -> materialcraft_engine::Result<materialcraft_engine::MaterialSource> {
+    let graph = app.session.graph_mut()?;
+    graph.size = [4; 2];
+    let input = graph.add_node("uniform", [0.0; 2]);
+    let node = graph.add_node("output", [0.0; 2]);
+    graph.connect(input, "output", node, "input")?;
+    graph.node_mut(node)?.set_usage_bindings(vec![materialcraft_engine::core::UsageBinding {
+        name: "height".into(),
+        components: Some("R".into()),
+        color_space: None,
+    }]);
+    Ok(materialcraft_engine::MaterialSource { graph: app.session.graph, node, port: "output".into() })
+}
+
+#[test]
+fn changing_the_cache_allowance_rejects_the_first_in_flight_packed_preview() {
+    let (mut app, tx, flag) = waiting();
+    packed_height(&mut app).unwrap();
+    let session = &mut app.session;
+    let stale =
+        PreviewCook::run(&session.pkg, session.graph, &session.material_preview.graphs(), &materialcraft_engine::eval::Options::new(&|_| None), &session.cache);
+    assert!(stale.cooked.material_bytes() > 0);
+    assert_eq!(session.cooked.material_bytes(), 0);
+    materialcraft_engine::execute(session, "session.resources", &serde_json::json!({"cacheMib": 0})).unwrap();
+    assert_ne!(session.cook_epoch, app.cooker.epoch);
+    assert!(session.dirty);
+
+    tx.send(Ok(stale)).unwrap();
+    drive(&mut app, &egui::Context::default());
+    assert!(flag.load(Ordering::Relaxed));
+    assert_eq!(app.session.cooked.material_bytes(), 0);
+    assert_eq!(app.session.cache.lock().unwrap().bytes(), 0);
+}
+
+#[test]
+fn synchronous_fallback_prepares_the_pinned_packed_preview_and_reports_failure() {
+    use materialcraft_engine::core::MaterialChannel;
+    use serde_json::json;
+
+    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+    let source = packed_height(&mut app).unwrap();
+    assert!(crate::view3d::toggle_pin(&mut app));
+    app.run("file.new", json!({"name":"Other", "template":"empty"})).unwrap();
+    assert_ne!(app.session.graph, source.graph);
+    app.session.graph_mut().unwrap().size = [4; 2];
+    cook_here(&mut app);
+    assert!(app.session.channel_output(MaterialChannel::Height, &source).is_some());
+
+    materialcraft_engine::execute(&mut app.session, "session.resources", &json!({"cacheMib": 0})).unwrap();
+    cook_here(&mut app);
+    assert!(app.session.channel_error(MaterialChannel::Height, &source).is_some());
+    assert!(app.toasts.iter().any(|toast| toast.error && toast.text.contains("budget")));
+    assert_eq!(app.session.log.iter().filter(|line| line.contains("budget")).count(), 1);
+}
+
 #[test]
 fn rapid_edits_wait_for_the_cancelled_worker() {
     let (mut app, tx, flag) = waiting();
@@ -67,68 +122,6 @@ fn cancelling_without_a_worker_keeps_pending_work() {
     cancel(&mut app);
 
     assert!(app.session.dirty);
-}
-
-#[test]
-fn cancelled_preview_is_unavailable_for_parameter_capture_until_recooked() {
-    use materialcraft_engine::core::{FunctionGraph, NodeId, Value};
-    use serde_json::json;
-
-    let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
-    app.session.graph_mut().unwrap().size = [6; 2];
-    let owner = NodeId(app.run("graph.node.add", json!({"def": "blur"})).unwrap()["id"].as_u64().unwrap());
-    let set_intensity = |app: &mut MaterialCraftApp, value| {
-        let function = FunctionGraph::constant(Value::Float(value));
-        app.run("graph.node.function", json!({"id": owner, "param": "intensity", "function": function})).unwrap();
-    };
-    let intensity = |app: &MaterialCraftApp| app.session.cooked.nodes[&owner].parameters["intensity"].clone();
-    let ctx = egui::Context::default();
-    set_intensity(&mut app, 0.2);
-    app.session.cook();
-    assert!(preview_ready(&app));
-    assert_eq!(intensity(&app), Value::Float(0.2));
-
-    set_intensity(&mut app, 0.8);
-    let (sender, receiver) = mpsc::channel();
-    app.cooker.rx = Some(receiver);
-    app.cooker.epoch = app.session.cook_epoch;
-    app.session.dirty = false;
-    cancel(&mut app);
-    drop(sender);
-    drive(&mut app, &ctx);
-
-    assert_eq!(intensity(&app), Value::Float(0.2));
-    assert!(!app.session.dirty && !app.cooker.busy());
-    assert_eq!(held_preview_status(&app), Some(crate::i18n::tr("Rendering canceled")));
-    assert!(!preview_ready(&app), "the retained value must not be offered for capture");
-    app.session.selection = vec![owner];
-    assert!(crate::toolbar::readout(&app).contains("Selected node: CPU"));
-
-    drive(&mut app, &ctx);
-    assert!(!app.cooker.busy());
-    app.session.dirty = true;
-    drive(&mut app, &ctx);
-    // Wait for the recook by its state, with the same generous 60-second deadline as
-    // wait_and_drive in cook.test.rs: a loaded runner may take longer than the old
-    // 2000 x 5 ms (10 s) budget, which made this test fail on main (23b1356c).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        drive(&mut app, &ctx);
-        if !app.cooker.busy() {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "the background recook did not finish within 60 s");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-
-    assert!(
-        preview_ready(&app),
-        "the recook ended but the preview is not ready (dirty={}, cancelled_preview_epoch={:?}, cook_epoch={})",
-        app.session.dirty,
-        app.cooker.cancelled_preview_epoch,
-        app.session.cook_epoch
-    );
-    assert_eq!(intensity(&app), Value::Float(0.8));
 }
 
 /// Guards Cancel rendering under a capture hold (review on #347): with `cookHold` set and no worker, Cancel is

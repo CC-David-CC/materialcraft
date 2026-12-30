@@ -13,7 +13,7 @@ use crate::{Result, Session, cmd};
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("edit.copy", "Copy selection", [], Some("Ctrl+C"), "{ids?} copies nodes (and the wires between them)", has_selection, copy),
-        cmd!("edit.cut", "Cut selection", [], Some("Ctrl+X"), "{ids?}", has_selection, cut),
+        cmd!("edit.cut", "Cut selection", [], None, "{ids?}", has_selection, cut),
         cmd!("edit.paste", "Paste", [], Some("Ctrl+V"), "{at? [x, y], clip? (JSON from edit.copy)} pastes nodes, selected", has_clip_or_param, paste),
         cmd!(
             "edit.duplicate",
@@ -28,7 +28,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "edit.pasteWithoutLinks",
             "Paste without link",
             [],
-            Some("Ctrl+Shift+V"),
+            None,
             "{at?, snapToGrid?} pastes without incoming links",
             has_clip_or_param,
             |session, parameters| {

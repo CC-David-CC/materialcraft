@@ -1,5 +1,11 @@
+mod appearance_choice;
+pub use appearance_choice::AppearanceChoice;
 mod prefs;
 pub use prefs::Prefs;
+mod library_icons;
+pub use library_icons::LibraryIcons;
+mod template_grouping;
+pub use template_grouping::TemplateGrouping;
 mod windows;
 pub use windows::Windows;
 mod graph_camera;

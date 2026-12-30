@@ -33,6 +33,41 @@ pub(crate) fn read_regular(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     Ok(data)
 }
 
+/// Try a moved asset beside the owning SBS through the same reader, including in a confined workspace.
+pub(crate) fn read_with_recovery(
+    bytes: &[u8],
+    owner: &str,
+    linked: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> materialcraft_formats::Result<materialcraft_formats::sbs::SbsRead> {
+    let moved = std::cell::RefCell::new(std::collections::BTreeMap::new());
+    let mut read = materialcraft_formats::sbs::read_sbs(bytes, owner, &|reference| {
+        if let Some(bytes) = linked(reference) {
+            return Some(bytes);
+        }
+
+        if owner.contains("://") || reference.contains(':') || reference.starts_with(['/', '\\']) {
+            return None;
+        }
+
+        let (_, leaf) = reference.rsplit_once(['/', '\\'])?;
+        if matches!(leaf, "" | "." | "..") || leaf == owner.rsplit(['/', '\\']).next()? {
+            return None;
+        }
+
+        let bytes = linked(leaf)?;
+        moved.borrow_mut().insert(reference.to_owned(), leaf.to_owned());
+        Some(bytes)
+    })?;
+
+    let moved = moved.into_inner();
+    for resource in &mut read.pkg.resources {
+        if let Some(path) = moved.get(&resource.source) {
+            resource.source.clone_from(path);
+        }
+    }
+    Ok(read)
+}
+
 /// Read resource paths relative to an SBS package, including portable library aliases.
 pub fn reader(path: &str) -> impl Fn(&str) -> Option<Vec<u8>> + use<> {
     let owner = path.to_string();

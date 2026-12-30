@@ -1,12 +1,12 @@
 //! Preferences ▸ Projects: the 3D view a new package and a reset start from
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Entry, Props as _, Show as _};
+use craft_ui::contract::{Gap, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Shade, Text};
+use craft_ui::layout_components::Row;
 use craft_ui::patterns::preferences::{GroupSpec, PageSpec, PrefValue, RowKind, RowSpec};
-use craft_ui::style::TypeRole;
 use egui::Ui;
-use materialcraft_engine::view_cmds::ENVIRONMENTS;
+use materialcraft_engine::geom::view::{ENVIRONMENTS, environment_asset};
 
 use super::edit_view;
 use super::preferences_page::{PROJECTS, PROJECTS_TITLE};
@@ -18,29 +18,32 @@ const ENVIRONMENT: &str = "projects.environment";
 const AMBIENT: &str = "projects.ambient";
 const LIGHT_1: &str = "projects.light1";
 const LIGHT_2: &str = "projects.light2";
-const BUILT_IN: &str = "projects.builtIn";
 
-pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
-    let view = prefs.default_view3d.clone().unwrap_or_default();
-    let environment = ENVIRONMENTS.iter().find(|(id, _)| *id == view.environment).map_or("", |(id, _)| *id);
-    let environments = ENVIRONMENTS.iter().map(|(id, label)| Entry::new(*id, tr(label))).collect();
+fn default_view(prefs: &Prefs) -> std::borrow::Cow<'_, materialcraft_engine::View3d> {
+    match &prefs.default_view3d {
+        Some(view) => std::borrow::Cow::Borrowed(view),
+        None => std::borrow::Cow::Owned(prefs.initial_view3d()),
+    }
+}
 
+pub(super) fn page() -> PageSpec<'static> {
     let mut page = PageSpec::new(PROJECTS, tr(PROJECTS_TITLE), Vec::new());
     page.groups = vec![
         GroupSpec::new(
             Some(tr("Default 3D view")),
             vec![
-                RowSpec::new(STATUS, tr("Default 3D view"), RowKind::CustomRows),
-                RowSpec::new(ENVIRONMENT, tr("Default environment"), RowKind::choice(environment, environments)),
+                RowSpec::new(STATUS, tr("Default 3D view"), RowKind::CustomRows)
+                    .keywords(tr("Use the built-in default"))
+                    .help(tr("Save Current State As Default, in the 3D view's Scene menu, saves the whole view here")),
+                RowSpec::new(ENVIRONMENT, tr("Default environment"), RowKind::Custom),
             ],
         ),
         GroupSpec::new(
             Some(tr("Default lighting state")),
             vec![
-                RowSpec::new(AMBIENT, tr("Ambient Light"), RowKind::Bool(view.ambient.enabled)),
-                RowSpec::new(LIGHT_1, tr("Point Light 1"), RowKind::Bool(view.lights[0].enabled)),
-                RowSpec::new(LIGHT_2, tr("Point Light 2"), RowKind::Bool(view.lights[1].enabled)),
-                RowSpec::new(BUILT_IN, tr("Use the built-in default"), RowKind::CustomRows).enabled(prefs.default_view3d.is_some()),
+                RowSpec::new(AMBIENT, tr("Ambient Light"), RowKind::CustomRows),
+                RowSpec::new(LIGHT_1, tr("Point Light 1"), RowKind::CustomRows),
+                RowSpec::new(LIGHT_2, tr("Point Light 2"), RowKind::CustomRows),
             ],
         ),
     ];
@@ -49,11 +52,6 @@ pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
 
 pub(super) fn set(prefs: &mut Prefs, key: &str, value: PrefValue) {
     match (key, value) {
-        (ENVIRONMENT, PrefValue::Choice(id)) => {
-            if let Some((id, _)) = ENVIRONMENTS.iter().find(|(known, _)| *known == id) {
-                edit_view(prefs, |view| view.environment = (*id).to_owned());
-            }
-        }
         (AMBIENT, PrefValue::Bool(on)) => edit_view(prefs, |view| view.ambient.enabled = on),
         (LIGHT_1, PrefValue::Bool(on)) => edit_view(prefs, |view| view.lights[0].enabled = on),
         (LIGHT_2, PrefValue::Bool(on)) => edit_view(prefs, |view| view.lights[1].enabled = on),
@@ -63,17 +61,39 @@ pub(super) fn set(prefs: &mut Prefs, key: &str, value: PrefValue) {
 
 pub(super) fn custom_row(prefs: &mut Prefs, ui: &mut Ui, key: &str) -> bool {
     match key {
-        STATUS => {
-            let saved = if prefs.default_view3d.is_some() { tr("A saved default is in use") } else { tr("The built-in default is in use") };
-            let _ = Text::new(saved).shade(Shade::Muted).show(ui);
-            let _ = Text::new(tr("Save Current State As Default, in the 3D view's Scene menu, saves the whole view here"))
-                .role(TypeRole::Caption)
-                .shade(Shade::Faint)
-                .show(ui);
-            false
+        AMBIENT | LIGHT_1 | LIGHT_2 => {
+            let view = default_view(prefs);
+            let (label, mut on) = match key {
+                AMBIENT => (tr("Ambient Light"), view.ambient.enabled),
+                LIGHT_1 => (tr("Point Light 1"), view.lights[0].enabled),
+                _ => (tr("Point Light 2"), view.lights[1].enabled),
+            };
+            let changed = super::check(ui, label, &mut on);
+            if changed {
+                set(prefs, key, PrefValue::Bool(on));
+            }
+            changed
         }
-        BUILT_IN => {
-            let pressed = Button::new(tr("Use the built-in default")).enabled(prefs.default_view3d.is_some()).show(ui).clicked();
+        ENVIRONMENT => {
+            let current = &default_view(prefs).environment;
+            let mut selected = environment_asset(current).map_or_else(|| current.clone(), |(id, _)| id.to_owned());
+            let options = ENVIRONMENTS.iter().map(|&(id, file)| (id.to_owned(), file));
+            let changed = super::choice(ui, tr("Default environment"), &mut selected, options);
+            if changed {
+                edit_view(prefs, |view| view.environment = selected);
+            }
+            changed
+        }
+        STATUS => {
+            let custom = prefs.default_view3d.is_some();
+            let mut pressed = false;
+            Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
+                let status = if custom { tr("A saved default is in use") } else { tr("The built-in default is in use") };
+                Text::new(status).shade(Shade::Muted).show(ui);
+                if custom {
+                    pressed = clicked(&Button::new(tr("Use the built-in default")).show(ui));
+                }
+            });
             if pressed {
                 prefs.default_view3d = None;
             }

@@ -77,7 +77,10 @@ pub(crate) fn import_resource_bytes(app: &mut MaterialCraftApp, document: u64, n
 /// Show a mesh file's bytes in the 3D view
 pub(crate) fn mesh(app: &mut MaterialCraftApp, name: &str, bytes: &[u8]) {
     match app.session.load_mesh_bytes(name, bytes) {
-        Ok(()) => app.toast(format!("{} {name}", tr("Showing")), false),
+        Ok(()) => {
+            app.sync_after_command("view.3d.loadMesh", &serde_json::Value::Null, None);
+            app.toast(format!("{} {name}", tr("Showing")), false);
+        }
         Err(e) => app.toast(format!("{} {name}: {e}", tr("Couldn't load")), true),
     }
 }
@@ -117,6 +120,7 @@ pub(crate) fn load_now(app: &mut MaterialCraftApp, name: &str, bytes: &[u8]) {
     let path = name.strip_suffix("_sbs.zip").map_or_else(|| name.to_string(), |stem| format!("{stem}.sbs"));
     match materialcraft_engine::file_cmds::open_bytes(&mut app.session, bytes, Some(path)) {
         Ok(()) => {
+            app.sync_after_command("file.open", &serde_json::Value::Null, None);
             app.close_subgraph_after("file.open");
             app.ui.frame_all = true;
             app.toast(format!("{} {name}", tr("Opened")), false);

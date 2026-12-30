@@ -1,11 +1,11 @@
-use super::{FunctionDefinition, Program};
+use super::{FunctionDefinition, ProgramCode};
 use materialcraft_core::Value;
 use std::collections::BTreeMap;
 
 pub(crate) const DEFINITION: FunctionDefinition = FunctionDefinition { id: "instance", label: "Function instance", inputs: &[], category: "Graph" };
 
 pub(crate) struct FunctionCall {
-    pub program: Program,
+    pub program: ProgramCode,
     pub inputs: Vec<String>,
     pub defaults: BTreeMap<String, Value>,
     /// Parent registers for an argument used only in scalar sums within the call.
@@ -27,7 +27,7 @@ pub(super) enum PatternAccess {
 }
 
 impl PatternAccess {
-    pub(super) fn identify(program: &Program, defaults: &BTreeMap<String, Value>) -> Self {
+    pub(super) fn identify(program: &ProgramCode, defaults: &BTreeMap<String, Value>) -> Self {
         let mut access = Self::Arguments;
         for op in &program.instructions {
             let id = op.definition.id;
@@ -66,7 +66,7 @@ pub(super) enum PatternTarget {
 }
 
 impl PatternArguments {
-    pub(super) fn identify(program: &Program, names: &[String], defaults: &BTreeMap<String, Value>, registers: &[usize]) -> Option<Self> {
+    pub(super) fn identify(program: &ProgramCode, names: &[String], defaults: &BTreeMap<String, Value>, registers: &[usize]) -> Option<Self> {
         if names.is_empty() || !defaults.values().all(|v| matches!(v, Value::Float(_))) {
             return None;
         }

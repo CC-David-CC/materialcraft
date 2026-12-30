@@ -255,7 +255,7 @@ fn the_bundled_library_fills_the_tree_with_what_materialcraft_has() {
         assert_eq!(find(id).category, "Atomic nodes", "{id}");
     }
     assert_eq!(find("function:add").category, "Function nodes/Operator");
-    assert_eq!(find("pattern:paramset").category, "FxMap nodes");
+    assert_eq!(find("pattern:paramset").category, "FX-Map nodes");
     let pi = find("sbs://functions.sbs#Functions/Math/Pi");
     assert_eq!((pi.label.as_str(), pi.category.as_str()), ("Pi", "Functions/Constant"));
     assert_eq!(find("sbs://functions.sbs#Functions/Math/Equality_Float2").category, "Functions/Comparison");
@@ -304,6 +304,34 @@ fn a_layout_lists_what_it_places_and_a_library_package_makes_it_available() {
     assert_eq!((loose.category.as_str(), loose.canvas), ("Filters/Blurs", LibraryCanvas::Material));
 }
 
+#[test]
+fn hiding_graphs_from_scans_preserves_explicit_library_placements() {
+    let frames = materialcraft_formats::sbs::read_layout(LAYOUT.as_bytes(), "sbs://layout.sbs").unwrap();
+    let library = NodeLibrary { placements: placements(&frames), ..Default::default() };
+    let mut package = Package::new("3d_perlin_noise");
+    for name in ["3D_perlin_noise", "Loose"] {
+        let mut graph = Graph::new(name);
+        graph.add_node("output", [0.0; 2]);
+        package.graphs.push(graph);
+    }
+    let mut session = crate::Session::with_library(package, Arc::default());
+    let scan = |session: &crate::Session| library.entries(&BTreeMap::from([("sbs://3d_perlin_noise.sbs".to_string(), Arc::new(session.pkg.clone()))]));
+
+    assert!(scan(&session).iter().any(|entry| entry.id == "sbs://3d_perlin_noise.sbs#Loose"));
+
+    for graph in 0..2 {
+        crate::execute(&mut session, "graph.attributes", &serde_json::json!({"graph": graph, "hideInLibrary": true})).unwrap();
+    }
+
+    let entries = scan(&session);
+
+    assert!(!entries.iter().any(|entry| entry.id == "sbs://3d_perlin_noise.sbs#Loose"));
+    let placed = entries.iter().find(|entry| entry.id == "sbs://3d_perlin_noise.sbs#3D_perlin_noise").unwrap();
+
+    assert!(placed.missing.is_none());
+    assert_eq!(placed.category, "Texture generators/Noises");
+}
+
 /// Invalid library files produce warnings while native entries remain usable.
 #[test]
 fn unreadable_library_files_warn_instead_of_failing() {
@@ -350,6 +378,40 @@ fn library_graphs_cook_previews_from_sample_inputs() {
     assert!(preview("sbs://noise_bnw_spots_1.sbs", "bnw_spots_1").is_some(), "an FX-Map noise reads the variables its size function sets");
     assert!(preview("sbs://blur_hq.sbs", "no_such_graph").is_none());
     assert!(preview("sbs://functions.sbs", "Functions/Math/Pi").is_none(), "a function has no image");
+}
+
+#[test]
+fn small_perlin_previews_match_a_native_lookup_at_the_same_output_size() {
+    use craft_texture::{Image, Kind};
+    use materialcraft_core::Value;
+
+    let source = "sbs://3d_perlin_noise.sbs";
+    let library = Arc::new(NodeLibrary::load(&[source.into(), "sbs://functions.sbs".into()]));
+    let mut session = crate::Session::with_library(Package::clone(&library.packages[source]), library);
+    let decode = session.resource_decoder();
+    for name in ["3D_perlin_noise", "3D_ridged_noise_fractal"] {
+        let (index, _) = session.pkg.graph_by_name(name).unwrap();
+        let graph = &mut session.pkg.graphs[index];
+        graph.absolute_output_size = Some([7, 7]);
+        let output = graph.nodes.iter().find(|node| node.def == "output").unwrap().id;
+        let mut options = materialcraft_eval::Options::new(&decode);
+        options.only = Some(vec![output]);
+        options.inputs.insert("position".into(), Image::generate_uv(128, 128, Kind::Color, |u, v| [u, v, 0.5, 1.0]));
+        options.overrides.insert("scale".into(), Value::Float(8.0));
+
+        let reference = materialcraft_eval::cook(&session.pkg, index, &options, &session.cache);
+        options.max_size = Some(128);
+        options.preserve_preview_lookups = true;
+        let preview = materialcraft_eval::cook(&session.pkg, index, &options, &session.cache);
+
+        for cooked in [&reference, &preview] {
+            assert!(cooked.nodes.values().all(|node| node.error.is_none()), "{name}");
+        }
+        let expected = reference.image(output, 0).unwrap();
+
+        assert_eq!((expected.width(), expected.height()), (128, 128));
+        assert!(preview.image(output, 0).unwrap().data() == expected.data(), "{name}");
+    }
 }
 
 #[test]

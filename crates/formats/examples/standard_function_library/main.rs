@@ -12,10 +12,10 @@ use std::{io::Read, path::Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
-    let source = arguments.next().ok_or("usage: standard_function_library <source.sbs> [destination.sbs]")?;
-    let destination = arguments.next().unwrap_or_else(|| "assets/sbs/functions.sbs".into());
+    let source = arguments.next().ok_or("usage: standard_function_library <source.sbs> [destination.mcraft|destination.sbs]")?;
+    let destination = arguments.next().unwrap_or_else(|| "assets/sbs/functions.mcraft".into());
     if arguments.next().is_some() {
-        return Err("usage: standard_function_library <source.sbs> [destination.sbs]".into());
+        return Err("usage: standard_function_library <source.sbs> [destination.mcraft|destination.sbs]".into());
     }
 
     // Bound allocation before parsing potentially untrusted XML
@@ -28,7 +28,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let package = convert::package(&bytes, &source)?;
     let nodes: usize = package.graphs.iter().flat_map(|graph| graph.functions()).map(|function| function.nodes.len()).sum();
-    let saved = materialcraft_formats::sbs::write_sbs(&package)?;
+    let saved = if Path::new(&destination).extension().is_some_and(|extension| extension.eq_ignore_ascii_case(materialcraft_formats::project::EXT)) {
+        materialcraft_formats::project::ProjectFiles::build(&package, &destination, true)?.zip()?
+    } else {
+        materialcraft_formats::sbs::write_sbs(&package)?
+    };
+
     materialcraft_formats::write_atomic(Path::new(&destination), &saved)?;
 
     eprintln!("Saved {} function graphs and {nodes} nodes to {destination}", package.graphs.len());

@@ -46,6 +46,7 @@ impl NodeLibrary {
         // Cook larger before downsampling so fine detail survives in thumbnails
         let cooked_size = size.max(COOKED_SIZE);
         options.max_size = Some(cooked_size);
+        options.preserve_preview_lookups = true;
         options.cancel = Some(cancel);
 
         // Unconnected experiments and intermediate previews do not contribute to a library tile

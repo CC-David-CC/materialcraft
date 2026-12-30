@@ -26,6 +26,14 @@ pub enum FunctionEdit {
         id: u32,
         value: Value,
     },
+    PortalName {
+        id: u32,
+        name: String,
+    },
+    PortalInput {
+        id: u32,
+        source: Option<u32>,
+    },
     Output {
         id: u32,
     },
@@ -38,6 +46,7 @@ impl FunctionEdit {
                 let definition = materialcraft_nodes::function::definition(operation).ok_or("unknown function operation")?;
                 let id = graph.next_id();
                 graph.nodes.push(FunctionNode {
+                    portal: None,
                     missing: None,
                     missing_data: String::new(),
                     instance: None,
@@ -78,6 +87,41 @@ impl FunctionEdit {
                 node.inputs.resize(count, None);
                 if let Some(slot) = node.inputs.get_mut(*input) {
                     *slot = Some(*from);
+                    if let Some(portal) = node.portal.as_deref_mut() {
+                        portal.linked = false;
+                    }
+                }
+            }
+            Self::PortalName { id, name } => {
+                let node = graph.nodes.iter_mut().find(|n| n.id == *id && n.op == "passthrough").ok_or("select a function Dot")?;
+                node.portal.get_or_insert_with(Default::default).name.clone_from(name);
+            }
+            Self::PortalInput { id, source } => {
+                if let Some(source) = source {
+                    let valid = graph.node(*source).is_some_and(|n| n.op == "passthrough" && n.portal.as_deref().is_some_and(|p| !p.name.is_empty()));
+                    if !valid || *source == *id {
+                        return Err("select a named source Dot".into());
+                    }
+
+                    let mut seen = std::collections::BTreeSet::new();
+                    let mut stack = vec![*source];
+                    while let Some(input) = stack.pop() {
+                        if input == *id {
+                            return Err("a portal cannot create a cycle".into());
+                        }
+
+                        if seen.insert(input)
+                            && let Some(n) = graph.node(input)
+                        {
+                            stack.extend(n.inputs.iter().flatten().copied());
+                        }
+                    }
+                }
+                let node = graph.nodes.iter_mut().find(|n| n.id == *id && n.op == "passthrough").ok_or("select a function Dot")?;
+                if source.is_some() || node.portal.as_deref().is_some_and(|p| p.linked) {
+                    node.inputs.resize(1, None);
+                    node.inputs[0] = *source;
+                    node.portal.get_or_insert_with(Default::default).linked = source.is_some();
                 }
             }
             Self::Value { id, value } => {
@@ -104,6 +148,7 @@ impl FunctionEdit {
     pub(crate) fn merge_key(&self) -> Option<String> {
         match self {
             Self::Value { id, .. } => Some(format!("value:{id}")),
+            Self::PortalName { id, .. } => Some(format!("portal-name:{id}")),
             _ => None,
         }
     }

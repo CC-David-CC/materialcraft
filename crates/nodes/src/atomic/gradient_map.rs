@@ -10,7 +10,10 @@ pub(super) fn definition() -> NodeDefinition {
         .gray_in("input", "Input")
         .gradient("gradient", "Gradient", Gradient::default())
         .choice("interpolation", "Interpolation", &["Linear", "Smooth"], 0)
+        .float("smoothness", "Smoothness", 1.0, 0.0, 1.0)
         .boolean("color_mode", "Color output", true)
+        .boolean("repeat", "Addressing", false)
+        .modes(["Repeat", "Clamp"])
         .any_out()
         .cook(gradient_map)
 }
@@ -19,15 +22,26 @@ fn gradient_map(context: &CookContext) -> CookResult {
     let input = context.gray_or(0, 0.0);
     let gray = !context.b("color_mode");
     let kind = if gray { Kind::Gray } else { Kind::Color };
-    let table = lookup_table(context.gradient("gradient"), context.i("interpolation") == 1, context.format, gray)?;
+    let table = lookup_table(context, gray)?;
     let width = table.width() as f32;
+    let repeat = context.b("repeat");
     Ok(vec![input.map(kind, |p| {
-        let u = (p[0].clamp(0.0, 1.0) * (width - 1.0) + 0.5) / width;
-        texture_sampler::sample(&table, [u, 0.5], [false; 2], OutputFormat::F32, None)
+        let u = super::lookup_coordinate(p[0], width, repeat);
+        texture_sampler::sample(&table, [u, 0.5], [repeat, false], OutputFormat::F32, None)
     })])
 }
 
-fn lookup_table(mut gradient: Gradient, smooth: bool, format: OutputFormat, gray: bool) -> Result<Image, String> {
+pub(super) fn lookup_table(context: &CookContext, gray: bool) -> Result<Image, String> {
+    let strength = if context.i("interpolation") == 1 {
+        context.params.get("smoothness").and_then(materialcraft_core::Value::as_f32).unwrap_or(1.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    gradient_table(context.gradient("gradient"), strength, context.format, gray)
+}
+
+fn gradient_table(mut gradient: Gradient, strength: f32, format: OutputFormat, gray: bool) -> Result<Image, String> {
+    let smooth = strength > 0.0;
     let levels = match format {
         OutputFormat::U8 => Some(255.0),
         OutputFormat::Inherit | OutputFormat::U16 => Some(65535.0),
@@ -80,7 +94,12 @@ fn lookup_table(mut gradient: Gradient, smooth: bool, format: OutputFormat, gray
             let bias = 2.0 * left.midpoint - 1.0;
             for entry in segment {
                 let u = t * (1.0 - bias * (1.0 - t));
-                *entry = if gray {
+                // Interpolate between a linear ramp and the biased smooth segment. Keep
+                // the original arithmetic at full strength for integer lookup tables.
+                *entry = if strength < 1.0 {
+                    let weight = t + strength * (u * u * (3.0 - 2.0 * u) - t);
+                    std::array::from_fn(|c| left.color[c] + delta[c] * weight)
+                } else if gray {
                     [left.color[0] + (delta[0] * u) * (u * (3.0 - 2.0 * u)); 4]
                 } else {
                     let weight = u * u * (3.0 - 2.0 * u);

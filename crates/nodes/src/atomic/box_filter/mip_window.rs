@@ -79,26 +79,49 @@ fn window(position: u32, length: u32, reach: f32, tile: bool, edges: Edges) -> V
     taps
 }
 
-pub(in crate::atomic) fn normalized_taps(axis: crate::atomic::BlurAxis, length: u32, position: u32) -> Vec<crate::atomic::BlurTap> {
-    let mut taps = window(position, length, axis.reach, axis.tile, Edges::Paired);
-    if axis.horizontal {
+fn ordered_window(position: u32, length: u32, reach: f32, horizontal: bool, tile: bool, edges: Edges) -> Vec<Tap> {
+    let mut taps = window(position, length, reach, tile, edges);
+    if horizontal {
         taps.reverse();
     }
-    taps.into_iter()
-        .filter_map(|tap| {
-            let (level, first, second, fraction) = match tap.read {
+    if let Edges::Sheared(slope) = edges {
+        // Start an aligned pair with the full texel before adding the fractional endpoint
+        if let [first, second, ..] = taps.as_mut_slice()
+            && let (Read::Texel { level: 0, position: a }, Read::Texel { level: 0, position: b }) = (&first.read, &second.read)
+            && a.div_euclid(2) == b.div_euclid(2)
+        {
+            std::mem::swap(first, second);
+        }
+        if slope.fract() != 0.0 {
+            for tap in &mut taps {
+                tap.wrap_sheared(length, slope);
+            }
+        }
+    }
+    taps
+}
+
+pub(in crate::atomic) fn normalized_taps(axis: crate::atomic::BlurAxis, length: u32, position: u32, uv_slope: Option<f32>) -> Vec<crate::atomic::BlurTap> {
+    let edges = uv_slope.map_or(Edges::Paired, Edges::Sheared);
+    ordered_window(position, length, axis.reach, axis.horizontal, axis.tile, edges)
+        .into_iter()
+        .map(|tap| {
+            let (level, sample) = match tap.read {
                 Read::Texel { level, position } => {
                     let index = position.rem_euclid(i64::from(length >> level)) as u32;
-                    (level as u32, index, index, None)
+                    (level as u32, crate::atomic::BlurSample::Texel(index))
                 }
                 Read::Filtered(uv) => {
                     let (first, fraction) = texture_sampler::axis(uv, length, axis.tile);
                     let address = |i: i64| if axis.tile { i.rem_euclid(i64::from(length)) as u32 } else { i.clamp(0, i64::from(length) - 1) as u32 };
-                    (0, address(first), address(first + 1), Some(fraction))
+                    (0, crate::atomic::BlurSample::Along { first: address(first), second: address(first + 1), fraction })
                 }
-                Read::AcrossSeam { .. } => return None,
+                Read::AcrossSeam { level, along, shift } => {
+                    let index = (along * (length >> level) as f32) as u32;
+                    (level as u32, crate::atomic::BlurSample::Across { index, shift })
+                }
             };
-            Some(crate::atomic::BlurTap { level, first, second, fraction, weight: tap.weight })
+            crate::atomic::BlurTap { level, sample, weight: tap.weight }
         })
         .collect()
 }
@@ -118,30 +141,7 @@ pub(super) fn filter(input: &Image, reach: f32, horizontal: bool, tile: bool, so
         levels.push(output_precision::apply(reduced, destination));
         format = destination;
     }
-    let windows: Vec<_> = (0..length)
-        .map(|position| {
-            let mut taps = window(position, length, reach, tile, edges);
-            if horizontal {
-                taps.reverse();
-            }
-            if let Edges::Sheared(slope) = edges {
-                // In the first aligned pair the full texel starts the sum. Its fractional
-                // neighbor then contributes one fused multiply-add before the larger mip reads.
-                if let [first, second, ..] = taps.as_mut_slice()
-                    && let (Read::Texel { level: 0, position: a }, Read::Texel { level: 0, position: b }) = (&first.read, &second.read)
-                    && a.div_euclid(2) == b.div_euclid(2)
-                {
-                    std::mem::swap(first, second);
-                }
-                if slope.fract() != 0.0 {
-                    for tap in &mut taps {
-                        tap.wrap_sheared(length, slope);
-                    }
-                }
-            }
-            taps
-        })
-        .collect();
+    let windows: Vec<_> = (0..length).map(|position| ordered_window(position, length, reach, horizontal, tile, edges)).collect();
     let scale = 0.5 / radius;
     // On a sheared grid the normalized integer window includes a positive storage offset.
     // A one-level pulse exposes it before the inverse shear averages neighboring texels.

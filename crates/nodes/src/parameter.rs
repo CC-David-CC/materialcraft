@@ -3,7 +3,7 @@ use materialcraft_core::Value;
 use std::collections::BTreeMap;
 
 /// How many slider spans the hard limit extends past each end of a parameter's range
-const HARD_SPAN: f32 = 16.0;
+pub(super) const HARD_SPAN: f32 = 16.0;
 
 /// Native channel controls also accept a single grayscale function result.
 /// Other vector parameters keep their exact function output type.
@@ -14,6 +14,23 @@ pub fn accepts_scalar_function(definition: &str, parameter: &str) -> bool {
 /// Clamp `v` to `[lo, hi]`; a non-finite `v` becomes `fallback`
 fn clamp_finite(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
     if v.is_finite() { v.clamp(lo, hi) } else { fallback }
+}
+
+/// The engine's finite numeric bounds, or none when the control is not range-limited.
+pub fn numeric_limits(definition: &str, parameter: &crate::ParameterDefinition) -> Option<(f32, f32)> {
+    // These numeric controls can exceed the slider range without increasing allocations
+    let unbounded = matches!(
+        (definition, parameter.id),
+        ("levels", "in_low" | "in_high" | "out_low" | "out_high")
+            | ("transformation", "matrix" | "offset")
+            | ("directional_warp", "intensity")
+            | ("directional_blur", "angle")
+
+            // The pattern renderer bounds copy count and pixel work using the resolved region
+            | ("fx_map", "roughness" | "opacity" | "tiling_region")
+    );
+
+    (parameter.min < parameter.max && !unbounded && (definition, parameter.id) != ("uniform", "color")).then(|| parameter.hard_limits())
 }
 
 pub fn clamp_params(definition: &NodeDefinition, params: &mut BTreeMap<String, Value>) {
@@ -41,7 +58,7 @@ pub fn clamp_params(definition: &NodeDefinition, params: &mut BTreeMap<String, V
             continue;
         }
 
-        // These colors supply image samples, including signed HDR values.
+        // These colors supply image samples, including signed HDR values
         let image_color = matches!((definition.id, parameter.id), ("fx_map", "background") | ("uniform", "color"));
         if let Value::Color(components) = value {
             let (lo, hi) = if image_color { (f32::MIN, f32::MAX) } else { (-HARD_SPAN, 1.0 + HARD_SPAN) };
@@ -51,19 +68,9 @@ pub fn clamp_params(definition: &NodeDefinition, params: &mut BTreeMap<String, V
             continue;
         }
 
-        // These numeric controls can exceed the slider range without increasing allocations.
-        let unbounded = matches!(
-            (definition.id, parameter.id),
-            ("levels", "in_low" | "in_high" | "out_low" | "out_high")
-                | ("transformation", "matrix" | "offset")
-                | ("directional_warp", "intensity")
-                | ("directional_blur", "angle")
-                // The pattern renderer bounds copy count and pixel work using the resolved region.
-                | ("fx_map", "roughness" | "opacity" | "tiling_region")
-        );
-        let ranged = parameter.min < parameter.max && !unbounded && (definition.id, parameter.id) != ("uniform", "color");
-        let span = parameter.max - parameter.min;
-        let (lo, hi) = if ranged { (parameter.min - HARD_SPAN * span, parameter.max + HARD_SPAN * span) } else { (f32::MIN, f32::MAX) };
+        let limits = numeric_limits(definition.id, parameter);
+        let ranged = limits.is_some();
+        let (lo, hi) = limits.unwrap_or((f32::MIN, f32::MAX));
 
         // The default's component at `index`, or 0 for a different variant
         let fallback = |index: usize| match &parameter.default {

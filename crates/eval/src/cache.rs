@@ -23,10 +23,12 @@ pub struct Cache {
     live: HashMap<u64, crate::weak_outputs::WeakOutputs>,
     live_order: VecDeque<u64>,
     bytes: usize,
+    material_bytes: usize,
     cap: usize,
     pub(crate) generation: u64,
     tick: u64,
     pub(crate) input_hashes: HashMap<usize, crate::input_fingerprint::InputFingerprint>,
+    pub(crate) graph_hashes: HashMap<usize, (std::sync::Weak<materialcraft_core::GraphData>, u64)>,
 }
 
 #[cfg(test)]
@@ -52,15 +54,28 @@ impl Cache {
             live: HashMap::new(),
             live_order: VecDeque::new(),
             bytes: 0,
+            material_bytes: 0,
             cap: cap_bytes,
             generation: 0,
             tick: 0,
             input_hashes: HashMap::new(),
+            graph_hashes: HashMap::new(),
         }
     }
 
     pub fn bytes(&self) -> usize {
-        self.bytes + self.expandable.values().map(|plane| plane.growth().0).sum::<usize>()
+        self.material_bytes + self.bytes + self.expandable.values().map(|plane| plane.growth().0).sum::<usize>()
+    }
+
+    /// All material graphs in a replacement preview share the same host memory allowance.
+    pub fn material_budget(&self) -> usize {
+        self.cap
+    }
+
+    /// The displayed preview owns its planes, so only the remaining space can retain history.
+    pub fn set_material_bytes(&mut self, bytes: usize) {
+        self.material_bytes = bytes;
+        self.trim(MAX_ENTRIES);
     }
 
     /// Apply a new history budget without discarding newer results that still fit.
@@ -82,8 +97,12 @@ impl Cache {
         self.entries.is_empty()
     }
 
+    pub(crate) fn limit(&self) -> usize {
+        self.cap.saturating_sub(self.material_bytes)
+    }
+
     pub(crate) fn enabled(&self) -> bool {
-        self.cap != 0
+        self.limit() != 0
     }
 
     pub fn clear(&mut self) {
@@ -95,6 +114,7 @@ impl Cache {
         self.live.clear();
         self.live_order.clear();
         self.input_hashes.clear();
+        self.graph_hashes.clear();
         self.bytes = 0;
     }
 
@@ -103,7 +123,14 @@ impl Cache {
         let tick = self.tick;
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.2 = tick;
-            let outputs = entry.0.clone();
+
+            // Prefer a live device plane to uploading its history copy
+            let outputs = self
+                .live
+                .get(&key)
+                .and_then(crate::weak_outputs::WeakOutputs::upgrade)
+                .filter(|live| matches!(live.values.as_slice(), [NodeOutput::Device(_)]))
+                .unwrap_or_else(|| entry.0.clone());
             self.touch(key);
             return Some(outputs);
         }
@@ -115,6 +142,24 @@ impl Cache {
         if !self.enabled() {
             return;
         }
+        let outputs = if outputs.iter().any(|output| matches!(output, NodeOutput::Device(_) | NodeOutput::DeviceValue(_))) {
+            self.remove(key);
+            let live = CachedOutputs { values: outputs, bases: bases.clone() };
+            self.remember_live(key, &live);
+
+            // Leave room for other history entries and never trigger a download for undo
+            const MIN_HISTORY_IMAGES: usize = 32;
+
+            let [NodeOutput::Device(image)] = live.values.as_slice() else { return };
+            let Some(host) = image.ready_host() else { return };
+            if allocation(host).1 > self.limit() / MIN_HISTORY_IMAGES {
+                return;
+            }
+
+            Arc::new(vec![NodeOutput::Image(host.clone())])
+        } else {
+            outputs
+        };
         let local = outputs.iter().fold(bases.as_deref().map_or(0, std::mem::size_of_val), |size, output| size.saturating_add(output.value_bytes()));
         let mut standalone = local;
         let mut planes = Vec::new();
@@ -131,7 +176,7 @@ impl Cache {
             return;
         }
         let entry = CachedOutputs { values: outputs, bases };
-        if standalone > self.cap {
+        if standalone > self.limit() {
             self.remember_live(key, &entry);
             return;
         }
@@ -162,7 +207,7 @@ impl Cache {
             plane.charged += extra;
             can_grow
         });
-        if self.bytes > self.cap {
+        if self.bytes > self.limit() {
             self.trim(MAX_ENTRIES);
         }
     }
@@ -195,7 +240,7 @@ impl Cache {
     }
 
     fn trim(&mut self, max_entries: usize) {
-        while self.bytes > self.cap || self.entries.len() > max_entries {
+        while self.bytes > self.limit() || self.entries.len() > max_entries {
             let Some((tick, oldest_key)) = self.recency.pop_front() else { break };
             if self.entries.get(&oldest_key).is_some_and(|entry| entry.2 == tick)
                 && let Some(outputs) = self.remove(oldest_key)

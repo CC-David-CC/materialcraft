@@ -121,6 +121,86 @@ fn geometry_command_writes_only_the_captured_mesh() {
 }
 
 #[test]
+fn creating_a_resource_rejects_geometry_the_mesh_reader_cannot_load() {
+    let mut session = new_session();
+    let mut mesh = geom::primitives::cube(1.0);
+
+    // Cross the OBJ import limit without allocating millions of vertices
+    mesh.indices = mesh.indices[..3].repeat(4_000_001);
+    mesh.submeshes.clear();
+    let mesh = Arc::new(mesh);
+    let captured = Arc::downgrade(&mesh);
+    session.begin_display_handoff(DisplaySnapshot::geometry(mesh));
+
+    let result = execute(&mut session, "view.3d.createResource", &json!({"name": "Dense"}));
+
+    assert!(result.is_err_and(|error| error.to_string().contains("too large")));
+    assert!(session.pkg.resource("Dense").is_none());
+    assert!(session.history().is_empty());
+    assert!(captured.upgrade().is_none());
+}
+
+#[test]
+fn layered_export_rejects_a_destination_that_is_also_its_material_library() {
+    let mut session = new_session();
+    let mesh = Arc::new(geom::primitives::cube(1.0));
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("scene.mtl");
+    session.begin_display_handoff(DisplaySnapshot::geometry(mesh));
+
+    let result = execute(&mut session, "view.3d.exportLayers", &json!({"path": output}));
+
+    assert!(result.is_err(), "layered export must use distinct files for the geometry and materials");
+    assert!(!output.exists(), "neither file should be written on a destination error");
+}
+
+#[test]
+fn layered_export_keeps_the_previous_library_when_the_obj_is_a_directory() {
+    let mut session = new_session();
+    let mesh = Arc::new(geom::primitives::cube(1.0));
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("scene.obj");
+    let library = output.with_extension("mtl");
+    std::fs::create_dir(&output).unwrap();
+    std::fs::write(&library, "newmtl OldMaterial\n").unwrap();
+    let params = json!({"path": output, "replaceMaterials": true});
+    session.begin_display_handoff(DisplaySnapshot::geometry(mesh.clone()));
+
+    let result = execute(&mut session, "view.3d.exportLayers", &params);
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), "newmtl OldMaterial\n");
+    assert_eq!(Arc::strong_count(&mesh), 1);
+
+    std::fs::remove_dir(&output).unwrap();
+    session.begin_display_handoff(DisplaySnapshot::geometry(mesh));
+    execute(&mut session, "view.3d.exportLayers", &params).unwrap();
+
+    assert!(std::fs::read_to_string(output).unwrap().contains("mtllib scene.mtl"));
+    assert!(!std::fs::read_to_string(library).unwrap().contains("OldMaterial"));
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn layered_export_requires_permission_to_replace_the_companion_library() {
+    let mut session = new_session();
+    let mesh = Arc::new(geom::primitives::cube(1.0));
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("scene.obj");
+    let library = output.with_extension("mtl");
+    std::fs::write(&output, "old geometry").unwrap();
+    std::fs::write(&library, "newmtl OldMaterial\n").unwrap();
+    session.begin_display_handoff(DisplaySnapshot::geometry(mesh));
+
+    let result = execute(&mut session, "view.3d.exportLayers", &json!({"path": output}));
+
+    assert!(result.is_err_and(|error| error.to_string().contains("already exists")));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "old geometry");
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), "newmtl OldMaterial\n");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
 fn copy_command_returns_the_same_display_buffer_and_alpha_mode() {
     let mut session = new_session();
     let pixels = Arc::new(vec![64, 0, 0, 128]);

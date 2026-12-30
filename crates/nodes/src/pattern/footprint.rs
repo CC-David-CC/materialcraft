@@ -52,6 +52,13 @@ impl Footprint {
         point > center - self.radius[axis] && point - center <= self.radius[axis]
     }
 
+    pub fn gradients(&self, pixel_size: [f32; 2], size: [f32; 2]) -> [[f32; 2]; 2] {
+        [
+            [self.cosine * pixel_size[0] / size[0], -self.sine * pixel_size[0] / size[1]],
+            [self.sine * pixel_size[1] / size[0], self.cosine * pixel_size[1] / size[1]],
+        ]
+    }
+
     pub(super) fn is_axis_aligned(&self) -> bool {
         (self.sine == 0.0 && self.cosine.abs() == 1.0) || (self.cosine == 0.0 && self.sine.abs() == 1.0)
     }

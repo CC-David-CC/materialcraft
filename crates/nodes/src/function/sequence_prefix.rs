@@ -2,7 +2,7 @@ use super::instruction::Instruction;
 
 /// The part of a pattern expression whose branches and packed channels can be planned
 /// without moving a draw or assignment across an opaque call.
-pub(super) fn pattern_planning_end(program: &super::Program) -> usize {
+pub(super) fn pattern_planning_end(program: &super::ProgramCode) -> usize {
     use super::function_call::PatternAccess;
     let instructions = &program.instructions;
     // A closed sampler advances the same stamp stream as a direct draw. Its call site

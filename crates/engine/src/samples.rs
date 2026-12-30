@@ -1,39 +1,87 @@
+//! Embedded MaterialCraft projects for the New dialog, CLI and headless sessions.
+mod catalog;
+mod starter;
+
 use crate::{EngineError, Result};
-use materialcraft_core::{Graph, Value};
+pub use catalog::{CatalogEntry, TemplateSource, catalog};
+pub(crate) use catalog::{instantiate, resolve};
+use materialcraft_core::{Graph, Package};
+use materialcraft_formats::project;
+pub use starter::{CATEGORIES, STARTERS, Starter, starter};
 
-pub const TEMPLATES: &[(&str, &str)] = &[("empty", "Empty"), ("pbr", "Material outputs"), ("atomics", "Atomic sample")];
+/// Opaque sample cases for clients exercising the older material template API.
+pub const TEMPLATES: &[(&str, &str)] = &[("empty", "Empty"), ("layered", "Base"), ("standard", "Metallic Roughness"), ("layered_direction", "Anisotropy")];
 
+pub fn valid_name(name: &str) -> bool {
+    crate::folder_path::name(name).is_ok()
+}
+
+/// Inspect the starter's root. Use `template_package` when cooking or saving to include resolved dependencies.
 pub fn template(id: &str, name: &str, size_log2: u32) -> Result<Graph> {
-    let mut graph = match id {
-        "empty" | "pbr" => Graph::new(name),
-        "atomics" => crate::atomic_sample()?.graphs.into_iter().next().ok_or_else(|| EngineError::Other("atomic sample has no graph".into()))?,
-        _ => return Err(EngineError::Other(format!("unknown template `{id}`"))),
+    template_package(id, name, size_log2)?.graphs.pop().ok_or_else(|| EngineError::Other(format!("No root graph in template `{id}`")))
+}
+
+/// Build a single editable root with graph instances backed by shared library packages.
+pub fn template_package(id: &str, name: &str, size_log2: u32) -> Result<Package> {
+    let entry = starter(id).ok_or_else(|| EngineError::Other(format!("unknown template `{id}`")))?;
+    let mut package = match entry.id {
+        "package" => return Err(EngineError::Other("an empty package has no graph".into())),
+        "function" | "empty" => {
+            let mut package = Package::new(name);
+            let mut graph = Graph::new(name);
+            if entry.id == "function" {
+                graph.function = Some(Default::default());
+            }
+            package.graphs.push(graph);
+            package
+        }
+        _ => read_project(entry)?,
+    };
+    let graph = package.graph_mut(0)?;
+    graph.name = name.into();
+    // Use the new graph's own name in Explorer and graph tabs.
+    graph.attributes.label.clear();
+    if graph.function.is_none() {
+        let side = size_log2.min(materialcraft_core::MAX_SIZE_LOG2);
+        graph.size = [side, entry.linked_height(1 << side).ilog2()];
+    }
+    Ok(package)
+}
+
+/// Load the starter and its library links without granting filesystem access to loose references.
+fn read_project(entry: &Starter) -> Result<Package> {
+    let file = format!("{}.mcraft", entry.id);
+    let identity = format!("starter://{file}");
+    let archive = project::unpack(entry.archive)?;
+    let mut read = project::read_files(&archive, &identity, None, &|_| None)?;
+    let mut package = read.pkg;
+
+    // Drop the root snapshot before attaching the shared library graphs
+    package.dependencies.remove(&format!("{}{}", project::dependency_prefix(&identity), archive.entry));
+    read.warnings.extend(crate::linked_files::load_scoped(&mut package, None, &|_| None));
+    if !read.warnings.is_empty() {
+        return Err(EngineError::Other(format!("Cannot load {file}: {}", read.warnings.join(", "))));
+    }
+
+    let [source] = package.graphs.as_slice() else {
+        return Err(EngineError::Other(format!("Expected a single graph in {file}")));
     };
 
-    graph.name = name.to_string();
-    graph.size = [size_log2, size_log2];
-    if id == "pbr" {
-        for (index, (identifier, color)) in [
-            ("basecolor", [0.5, 0.5, 0.5, 1.0]),
-            ("normal", [0.5, 0.5, 1.0, 1.0]),
-            ("roughness", [0.5, 0.5, 0.5, 1.0]),
-            ("metallic", [0.0, 0.0, 0.0, 1.0]),
-            ("height", [0.0, 0.0, 0.0, 1.0]),
-            ("ambientocclusion", [1.0; 4]),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let source = graph.add_node("uniform", [0.0, index as f32 * 180.0]);
-            let node = graph.node_mut(source)?;
-            node.params.insert("color_mode".into(), Value::Bool(index <= 1));
-            node.params.insert("color".into(), Value::Color(color));
-            let output = graph.add_node("output", [220.0, index as f32 * 180.0]);
-            let node = graph.node_mut(output)?;
-            node.params.insert("identifier".into(), Value::Text(identifier.into()));
-            node.params.insert("usage".into(), Value::Enum(index as u32));
-            graph.connect(source, "output", output, "input")?;
-        }
+    let complete = |owner: &Package| {
+        owner.resources.is_empty()
+            && crate::linked_packages::references(owner).all(|path| path.starts_with("sbs://") && package.dependencies.contains_key(path))
+            && owner.graphs.iter().flat_map(Graph::instances).all(|instance| {
+                let target = if instance.package.is_empty() { Some(owner) } else { package.dependencies.get(&instance.package).map(AsRef::as_ref) };
+                target.is_some_and(|package| package.graph_by_name(&instance.graph).is_some())
+            })
+    };
+    if source.function.is_some() || !complete(&package) || !package.dependencies.values().all(|dependency| complete(dependency)) {
+        return Err(EngineError::Other(format!("Expected a material graph with resolved library references in {file}")));
     }
-    Ok(graph)
+
+    // Resolve instance labels and typed defaults as when opening the same project in a session
+    let dependencies = std::mem::take(&mut package.dependencies);
+    crate::linked_packages::interfaces(&mut package, &dependencies);
+    package.dependencies = dependencies;
+    Ok(package)
 }

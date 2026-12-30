@@ -25,8 +25,8 @@ impl ExportTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            ExportTab::FromGraph => "From graph",
-            ExportTab::Batch => "Batch",
+            ExportTab::FromGraph => "Textures",
+            ExportTab::Batch => "Batch textures",
             ExportTab::MaterialX => "MaterialX",
             ExportTab::Mcmat => "MCMAT",
         }
@@ -58,6 +58,9 @@ pub struct ExportSettings {
     pub automatic: bool,
     pub batch: BatchExportSettings,
     pub material: MaterialExportSettings,
+    /// Older profiles have no flag and only stored a destination after Save settings or Export.
+    #[serde(default)]
+    pub saved: Option<bool>,
 }
 
 impl Default for ExportSettings {
@@ -72,6 +75,7 @@ impl Default for ExportSettings {
             automatic: false,
             batch: BatchExportSettings::default(),
             material: MaterialExportSettings::default(),
+            saved: Some(false),
         }
     }
 }

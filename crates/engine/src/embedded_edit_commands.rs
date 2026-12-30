@@ -1,6 +1,6 @@
 use crate::{
-    FunctionEdit, FunctionGraphTarget, PatternEdit, Result, Session, cmd,
-    commands::{CommandSpec, bad, has_graph},
+    FunctionEdit, FunctionGraphTarget, GraphTarget, PatternEdit, Result, Session, cmd,
+    commands::{CommandSpec, always, bad},
 };
 
 use materialcraft_core::{NodeId, Value};
@@ -13,8 +13,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Edit function node",
             [],
             None,
-            "{target?: {kind: graph|parameter|dynamic|pattern, node?, owner?, parameter?}, edit: {action: add|move|connect|value|output, ...}, merge?: false}",
-            has_graph,
+            "{target?: {kind: graph|graphBase|parameter|base|dynamic|pattern, node?, owner?, parameter?}, edit: {action: add|move|connect|value|output, ...}, merge?: false, document?, graph?}",
+            always,
             function
         ),
         cmd!(
@@ -22,8 +22,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Edit FX-Map node",
             [],
             None,
-            "{id: owner, edit: {action: add|move|connect|disconnect|root|value, ...}, merge?: false}",
-            has_graph,
+            "{id: owner, edit: {action: add|move|connect|disconnect|root|value|selectImage, ...}, merge?: false, document?, graph?}",
+            always,
             pattern
         ),
         cmd!("edit.finish", "Finish edit gesture", [], None, "{} ends the current undo group", crate::commands::always, |session, _| {
@@ -33,19 +33,26 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn commit(session: &mut Session, label: &str, key: Option<String>, run: impl FnOnce(&mut Session) -> Result<Json>) -> Result<Json> {
-    match key {
-        Some(key) => session.edit_merged(&key, label, run),
-        None => session.edit(label, run),
-    }
-}
-
 fn function(session: &mut Session, parameters: &Json) -> Result<Json> {
+    let owner = GraphTarget::resolve(session, parameters)?;
     let target: FunctionGraphTarget = serde_json::from_value(parameters.get("target").cloned().unwrap_or_else(|| json!({"kind": "graph"})))
         .map_err(|error| bad("graph.function.edit", error.to_string()))?;
     let edit: FunctionEdit =
         serde_json::from_value(parameters.get("edit").cloned().unwrap_or(Json::Null)).map_err(|error| bad("graph.function.edit", error.to_string()))?;
-    let current = target.current(session)?;
+    let current = target.in_graph(owner.get(session)?)?;
+    if let FunctionEdit::Value { id, value } = &edit
+        && matches!(target, FunctionGraphTarget::GraphBase { .. })
+        && let Some(node) = current.node(*id)
+    {
+        crate::function_output::validate_graph_setting(&node.op, value).map_err(|error| bad("graph.function.edit", error))?;
+    }
+    if let FunctionEdit::Value { id, value } = &edit
+        && current.node(*id).is_some_and(|node| matches!(node.op.as_str(), "samplelum" | "samplecol"))
+        && target.owner().is_some()
+        && !matches!(value, Value::Int2([0..=255, _]))
+    {
+        return Err(bad("graph.function.edit", "samplers need an image index between 0 and 255 and a filtering mode"));
+    }
     if let FunctionEdit::Add { operation, .. } = &edit
         && !target.available_operations(session).any(|definition| definition.id == operation)
     {
@@ -54,23 +61,24 @@ fn function(session: &mut Session, parameters: &Json) -> Result<Json> {
     let mut graph = current.clone();
     // Type changes can leave an existing output incomplete; constrain explicit output choices
     if let FunctionEdit::Output { id } = &edit {
-        crate::function_output::validate(session.graph()?, &target, &graph, *id).map_err(|error| bad("graph.function.edit", error))?;
+        crate::function_output::validate(owner.get(session)?, &target, &graph, *id).map_err(|error| bad("graph.function.edit", error))?;
     }
     let result = edit.apply(&mut graph, session.grid_size).map_err(|error| bad("graph.function.edit", error))?;
     crate::graph_validation::function(&graph).map_err(|error| bad("graph.function.edit", error))?;
     let key = (parameters.get("merge").and_then(Json::as_bool) == Some(true))
         .then(|| edit.merge_key())
         .flatten()
-        .map(|key| format!("function:{}:{target:?}:{key}", session.graph));
-    commit(session, "Edit Function Graph", key, |session| {
-        target.replace(session, graph)?;
+        .map(|key| format!("function:{}:{target:?}:{key}", owner.graph));
+    session.edit_package(owner.document, "Edit Function Graph", key.as_deref(), |package| {
+        target.replace_in(package.graph_mut(owner.graph)?, graph)?;
         Ok(result)
     })
 }
 
 fn pattern(session: &mut Session, parameters: &Json) -> Result<Json> {
+    let owner = GraphTarget::resolve(session, parameters)?;
     let id = NodeId(parameters.get("id").and_then(Json::as_u64).ok_or_else(|| bad("graph.pattern.edit", "id is required"))?);
-    let node = session.graph()?.node(id)?;
+    let node = owner.get(session)?.node(id)?;
     if node.def != "fx_map" {
         return Err(bad("graph.pattern.edit", "the node is not an FX-Map"));
     }
@@ -84,9 +92,9 @@ fn pattern(session: &mut Session, parameters: &Json) -> Result<Json> {
     let key = (parameters.get("merge").and_then(Json::as_bool) == Some(true))
         .then(|| edit.merge_key())
         .flatten()
-        .map(|key| format!("pattern:{}:{}:{key}", session.graph, id.0));
-    commit(session, "Edit FX-Map graph", key, |session| {
-        session.graph_mut()?.node_mut(id)?.params.insert("pattern".into(), Value::PatternGraph(Box::new(graph)));
+        .map(|key| format!("pattern:{}:{}:{key}", owner.graph, id.0));
+    session.edit_package(owner.document, "Edit FX-Map graph", key.as_deref(), |package| {
+        package.graph_mut(owner.graph)?.node_mut(id)?.params.insert("pattern".into(), Value::PatternGraph(Box::new(graph)));
         Ok(result)
     })
 }

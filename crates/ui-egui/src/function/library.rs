@@ -11,32 +11,37 @@ pub(crate) fn add(app: &mut MaterialCraftApp, entry: &FunctionLibraryDrag) {
     }
 }
 
-/// What a quick function node's toolbar button shows: short text (a value's "F1", an operator's "+") or an icon.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum QuickFace {
-    Text(&'static str),
-    Icon(&'static str),
-}
-
-use QuickFace::{Icon, Text};
-
-/// The common function nodes on the canvas toolbar, in groups: (operation, what the button shows), as 0.4.1's: icons
-/// where one fits, short text where the node is a value or an operator.
-pub(crate) const QUICK: &[&[(&str, QuickFace)]] = &[
-    &[
-        ("const_float1", Text("F1")),
-        ("const_float2", Text("F2")),
-        ("const_float3", Text("F3")),
-        ("const_float4", Text("F4")),
-        ("const_int1", Text("I1")),
-        ("const_bool", Text("B")),
-    ],
-    &[("get_float1", Text("$1")), ("get_float2", Text("$2")), ("get_float3", Text("$3")), ("get_float4", Text("$4"))],
-    &[("vector2", Text("V2")), ("vector3", Text("V3")), ("vector4", Text("V4")), ("swizzle1", Icon("shuffle"))],
-    &[("add", Text("+")), ("sub", Text("\u{2212}")), ("mul", Text("\u{d7}")), ("div", Text("\u{f7}")), ("mulscalar", Text("k\u{d7}")), ("dot", Text("\u{b7}"))],
-    &[("lerp", Icon("adjustments")), ("min", Icon("arrow_down")), ("max", Icon("arrow_up")), ("abs", Text("|x|"))],
-    &[("ifelse", Icon("split")), ("sequence", Icon("list_numbered"))],
-    &[("samplecol", Icon("eyedropper")), ("samplelum", Icon("sampler")), ("passthrough", Icon("dot-outline"))],
+/// Function operations registered as parameterized quick-add commands.
+pub(crate) const QUICK_COMMANDS: &[&str] = &[
+    "const_float1",
+    "const_float2",
+    "const_float3",
+    "const_float4",
+    "const_int1",
+    "const_bool",
+    "get_float1",
+    "get_float2",
+    "get_float3",
+    "get_float4",
+    "vector2",
+    "vector3",
+    "vector4",
+    "swizzle1",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "mulscalar",
+    "dot",
+    "lerp",
+    "min",
+    "max",
+    "abs",
+    "ifelse",
+    "sequence",
+    "samplecol",
+    "samplelum",
+    "passthrough",
 ];
 
 /// Add `operation` right of the one selected node, wired from it when the new node has an input;
@@ -97,47 +102,10 @@ pub(crate) fn insert(app: &mut MaterialCraftApp, editor: &mut super::FunctionEdi
     }
 }
 
-/// The icon of a native function operation, in its toolbar button, its Add node menu row and wherever else it shows:
-/// its own where the icon set has one that fits, else its family's, so every operation has one.
+/// Shared by the function graph, its quick actions, the Add node menu and the Library.
 pub(crate) fn operation_icon(operation: &str) -> &'static str {
-    match operation {
-        "const_bool" => "toggle_right",
-        "const_string" => "text",
-        "swizzle1" | "swizzle2" | "swizzle3" | "swizzle4" | "iswizzle1" | "iswizzle2" | "iswizzle3" | "iswizzle4" => "shuffle",
-        "set" => "pencil",
-        "isdefined" => "check",
-        "samplelum" => "sampler",
-        "samplecol" => "eyedropper",
-        "add" => "plus",
-        "sub" | "neg" => "minus",
-        "mul" => "close",
-        "mulscalar" => "scaling",
-        "div" => "slash",
-        "dot" => "target",
-        "and" => "link",
-        "or" => "split_cross",
-        "not" => "ban",
-        "eq" => "equals",
-        "noteq" => "x_circle",
-        "gt" | "gteq" => "chevron_right",
-        "lr" | "lreq" => "chevron_left",
-        "cos" | "sin" | "tan" | "atan2" => "wave-sine",
-        "cartesian" => "compass",
-        "lerp" => "adjustments",
-        "min" => "arrow_down",
-        "max" => "arrow_up",
-        "rand" => "dice-five",
-        "sequence" => "list_numbered",
-        "ifelse" => "split",
-        "while" => "refresh",
-        "passthrough" => "dot-outline",
-        _ => match materialcraft_engine::nodes::function::definition(operation).map(|definition| definition.category) {
-            Some("Constant") => "hash",
-            Some("Vector") => "vector-three",
-            Some("Variables") => "eye",
-            Some("Cast") => "swap_horizontal",
-            Some("Operator") => "math-operations",
-            _ => "function",
-        },
+    if operation == "passthrough" {
+        return crate::graph::toolbar::DOT.1;
     }
+    crate::app_icons::operation(operation).unwrap_or("function")
 }

@@ -4,22 +4,29 @@ use craft_texture::{Image, Kind};
 
 pub(super) fn definition() -> NodeDefinition {
     node("normal", "Normal", ATOMIC)
-        .desc("Converts a height map to a tangent-space normal map.")
+        .desc("Uses neighboring height samples to calculate the surface normal in tangent space.")
         .atomic()
         .gray_in("input", "Input")
         .float("intensity", "Intensity", 1.0, 0.0, 10.0)
-        .boolean("opengl", "OpenGL normals", false)
-        .boolean("height_alpha", "Height in alpha", true)
+        .slider_range(0.0, 3.0)
+        .boolean("opengl", "Normal format", false)
+        .modes(["OpenGL", "DirectX"])
+        .boolean("height_alpha", "Alpha channel", true)
+        .modes(["Use input height", "Opaque"])
         .color_out()
         .cook(normal)
 }
 
 fn normal(context: &CookContext) -> CookResult {
-    const BASE_RESOLUTION: f32 = 256.0;
     let height_map = context.gray_or(0, 0.0);
-    let intensity = context.f("intensity") * context.w as f32 / BASE_RESOLUTION;
+    let intensity = resolved_intensity(context);
 
     Ok(vec![height_to_normal(&height_map, intensity, !context.b("opengl"), context.tile, context.b("height_alpha"))])
+}
+
+pub(super) fn resolved_intensity(context: &CookContext<'_>) -> f32 {
+    const BASE_RESOLUTION: f32 = 256.0;
+    context.f("intensity") * context.w as f32 / BASE_RESOLUTION
 }
 
 pub fn height_to_normal(height_map: &Image, intensity: f32, directx: bool, tile: bool, alpha_height: bool) -> Image {

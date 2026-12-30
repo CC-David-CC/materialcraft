@@ -6,14 +6,14 @@ implementations have been removed.
 
 ## Try it
 
-Choose **File → New → Atomic sample**, or open [`examples/atomic_sample.sbs`](../examples/atomic_sample.sbs).
+Choose **File → Open** and select [`examples/atomic_sample.sbs`](../examples/atomic_sample.sbs).
 The sample connects a value input to a multiplication function, feeds that value into a pixel
 function, combines its gradient with an iterated pattern, and blurs the result. It has an image
 output and a value output.
 
 Use the library or Space search to add primitives and drag between ports to connect them.
-Space, Tab or a double-click on empty canvas opens the node search in graphs and Function canvases
-alike; a Function canvas lists the operations it takes, then the library's functions. Drop a wire
+Space or a double-click on empty canvas opens node search. Tab is optional in Graph preferences.
+A Function canvas lists the operations it takes, then the library's functions. Drop a wire
 from an output or an input on empty canvas to search for a node that connects to it. The graph
 toolbar's second row adds every atomic node with one click; in a Function canvas it adds the common
 function nodes, wired from the selected node when it has an input.
@@ -35,11 +35,11 @@ incompatible types, and commands reject the same choice without changing the gra
 Processor expects Float in grayscale mode and Float4 in color mode; standalone functions and
 Value Processors have no fixed output type. If an existing output becomes incompatible during
 editing, the graph remains editable and reports the type mismatch.
-Select an FX-Map and press **Ctrl+E**, or right-click it and choose **Edit graph**.
+Select an FX-Map and press **Ctrl+E** (**Command+E** on Mac), or right-click it and choose **Edit graph**.
 This enters its subgraph in the main canvas. Add Quadrant, Switch, Iterate or vertical Dot nodes, drag from
 bottom ports to top ports, and choose **Set as root** from a node’s context menu. Alt-click a port
 to disconnect it. Selected-node parameters appear in Properties. Click the parent breadcrumb
-or press **Alt+Left** to return. Positions and connections are saved in SBS.
+to return. Positions and connections are saved in SBS.
 
 New FX-Map nodes start with a Quadrant root. Their main-graph inputs start with Background and
 Input image 0; connecting an image exposes the next image input. Pixel Processor and Value Processor
@@ -71,8 +71,10 @@ The [catalog status](node-catalog-parity.md) records the current 25 primitives p
 input/output entries.
 
 Image primitives have individual files in `crates/nodes/src/atomic/`. Function evaluation and
-pattern traversal have separate modules. Document types each live in their own file under
-`crates/core/src/`. SBS parsing and writing live under `crates/formats/src/sbs/`.
+pattern traversal have separate modules. [`materialcraft-core`](../crates/core/) extends
+[`craft-material-document`](https://github.com/storytold/craft-libs/tree/main/crates/material-document)
+with MaterialCraft's package, graph, node and resource containers, graph template settings,
+output usages and preview channels. SBS parsing and writing live under `crates/formats/src/sbs/`.
 
 ## Files and execution
 
@@ -90,8 +92,11 @@ SBS library reference resolution is outside this change.
 - SBS version-header compatibility remains unresolved
 - Node IDs, ports and types are mapped. The [catalog status](node-catalog-parity.md) records
   remaining numerical and interoperability gaps; broad rendering parity is unestablished
-- Text renders the original built-in stroke font; external font references produce an explicit
-  error. SVG supports vector geometry, without external images or font loading
+- Text draws with a resolved package font. An empty font reference leaves the background untouched.
+  Select the built-in stroke font to use MaterialCraft's own lettering. SVG supports vector geometry,
+  without external images or font loading
+- Older readers may discard the labels and value mappings of integer input choice lists on resave.
+  Preserve an intact copy when exchanging materials with older builds
 - Some native parameter variants and package/editor metadata remain unsupported; import reports
   unsupported parameters. This is not a lossless importer for arbitrary SBS files
 Pixel Processor, Value Processor and FX-Map image inputs grow as connected, up to 256.
@@ -101,9 +106,9 @@ checks, undo, embedded SVG, function control flow, cycle rejection and execution
 
 ## Graph editing
 
-Node placement and dragging snap to the 32-unit grid by default. The graph toolbar and Tools
-menu toggle snapping. Function nodes use the same setting. Opening an SBS preserves its saved
-positions; snapping takes effect when nodes are placed or moved.
+Node placement and dragging snap to the 32-unit grid by default. Toggle **Snap to grid**
+in **Preferences → Graph**. Function nodes use the same setting. Opening an SBS preserves
+its saved positions. Snapping takes effect when nodes are placed or moved.
 
 A new Value Processor has a Float input named `value1` and a function that returns it. Its
 separate `Image 0` input is for image sampling. Drag an Input Value output to the orange value
@@ -114,8 +119,8 @@ Reconnecting a wire is one undo step; an invalid drop leaves the original connec
 The graph context menu offers a flat Add node list, annotations, output views, thumbnails,
 saving, clipboard actions, navigation pins and selection actions. Paste and Duplicate retain
 incoming links within their source graph; their “without link” variants retain only wires
-between copied nodes. F5 rebuilds node thumbnails. Visible nodes refill automatically. F2 and
-Shift+F2 cycle through navigation pins. Pin names, positions and order persist as native SBS
+between copied nodes. F5 rebuilds node thumbnails. Visible nodes refill automatically. F2 cycles
+through navigation pins. Pin names, positions and order persist as native SBS
 canvas objects in both Graph and Function Graph files.
 
 

@@ -37,33 +37,47 @@ fn non_empty_abs(env: &impl Fn(&str) -> Option<OsString>, key: &str) -> Option<P
     if value.is_empty() {
         return None;
     }
+
     let path = PathBuf::from(value);
     if path.is_absolute() { Some(path) } else { None }
 }
 
+#[cfg(any(test, target_os = "windows"))]
+fn add_windows_install_roots(roots: &mut Vec<PathBuf>, env: &impl Fn(&str) -> Option<OsString>) {
+    // Keep the legacy machine folder fenced when it is still in use
+    for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(program_files) = non_empty_abs(env, key) {
+            roots.push(program_files.join("MaterialCraft"));
+            roots.push(program_files.join("ArtCraft").join("MaterialCraft"));
+        }
+    }
+
+    if let Some(local_app_data) = non_empty_abs(env, "LOCALAPPDATA") {
+        roots.push(local_app_data.join("Programs").join("ArtCraft").join("MaterialCraft"));
+    }
+}
+
 fn extra_forbidden_roots(env: &impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    // Stable Documents/MaterialCraft folder holding autosaves and exported documents.
+
+    // Stable Documents/MaterialCraft holds autosaves and exported documents
     if let Some(home) = non_empty_abs(env, "USERPROFILE").or_else(|| non_empty_abs(env, "HOME")) {
         roots.push(home.join("Documents").join("MaterialCraft"));
     }
+
     #[cfg(target_os = "windows")]
-    {
-        // The MSI's default per-machine folder (materialcraft.wxs).
-        for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(base) = non_empty_abs(env, key) {
-                roots.push(base.join("MaterialCraft"));
-            }
-        }
-    }
+    add_windows_install_roots(&mut roots, env);
+
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         roots.extend(["/usr/bin/materialcraft", "/usr/local/bin/materialcraft", "/opt/materialcraft"].map(PathBuf::from));
-        // The stable Flatpak keeps its data in its own per-app folder.
+
+        // The stable Flatpak keeps its data in its own per-app folder
         if let Some(home) = non_empty_abs(env, "HOME") {
             roots.push(home.join(".var/app/ai.storyteller.materialcraft"));
         }
     }
+
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = non_empty_abs(env, "HOME") {
@@ -74,6 +88,7 @@ fn extra_forbidden_roots(env: &impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf
         }
         roots.push(PathBuf::from("/Applications/MaterialCraft.app"));
     }
+
     roots
 }
 

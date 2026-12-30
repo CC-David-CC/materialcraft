@@ -1,15 +1,16 @@
 //! The app's dialogs and windows (drawn by [`show`]), the Console and History panels and the History footer, and the
 //! file actions behind the File menu
 
+mod about;
+
 use craft_host::PickRequest;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{BarItem, BarItems, ItemDisplay};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::Show as _;
 use craft_ui::contract::{Pad, Scroll, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::EventLevel;
-use craft_ui::patterns::form_dialogs::{AboutDialog, AboutInfo, AboutLink, Credits};
 use craft_ui::patterns::panels::{HistoryEvent, HistoryKey, HistoryPanel, HistoryRow};
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -21,71 +22,38 @@ use crate::MaterialCraftApp;
 use crate::i18n::tr;
 
 /// Draws every open dialog and window of the main window, in a fixed order: New graph, Export, Preferences, About,
-/// Shortcuts, Home, Plug-in manager, the unsaved-changes prompt, Expose parameter, then the browser's Save package
+/// Home, the unsaved-changes prompt, Expose parameter, then the browser's Save package
 /// dialog or the update dialogs
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
+    crate::view3d::property_colors::windows(app, ui);
     if app.ui.windows.new_graph {
         crate::new_graph_dialog::show(app, ui);
     }
+
     if app.ui.windows.export {
         crate::export::show(app, ui);
     }
+
     if app.ui.windows.preferences {
         crate::preferences::show(app, ui);
     }
+
     if app.ui.windows.about {
-        about(app, ui);
+        about::show(app, ui);
     }
-    if app.ui.windows.shortcuts {
-        crate::shortcuts_list::show(app, ui);
-    }
+
     if app.ui.windows.home {
         crate::home_screen::show(app, ui);
     }
-    if app.ui.windows.plugin_manager {
-        crate::plugin_manager::show(app, ui);
-    }
+
+    crate::graph::psd_exporter::show(app, ui);
     crate::unsaved::show(app, ui);
     crate::properties::ExposeParameterDialog::show(app, ui);
+    crate::view3d::show_material_name_dialog(app, ui);
     #[cfg(target_arch = "wasm32")]
     crate::web_files::save_dialog(app, ui);
     #[cfg(not(target_arch = "wasm32"))]
     crate::updates_ui::show(app, ui);
-}
-
-/// Help ▸ About: the version, with the build's commit on a Nightly, the app's links, and on a Nightly a way to report
-/// a problem
-fn about(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    let identity = crate::os_window::identity();
-    let nightly = identity == crate::os_window::LaunchIdentity::NightlyV1;
-    let version = if nightly {
-        // The exact commit the feed names, when the build recorded one. Nothing is invented.
-        let commit = if app.build_commit.is_empty() { tr("unavailable") } else { app.build_commit.as_str() };
-        format!("{} ({commit})", app.build_version)
-    } else {
-        app.build_version.clone()
-    };
-    let mut links = vec![
-        AboutLink::new("getartcraft.com/apps/materialcraft", "https://getartcraft.com/apps/materialcraft"),
-        AboutLink::new("discord.gg/artcraft", "https://discord.gg/artcraft"),
-    ];
-    if nightly {
-        // Opens only after a click. No diagnostics, paths or documents are sent automatically.
-        links.push(AboutLink::new(tr("Report a problem"), "https://github.com/storytold/materialcraft/issues/new"));
-    }
-    let blurb =
-        format!("{} {}", tr("Node-based procedural materials, built in pure Rust."), tr("An open-source Crafting App by the ArtCraft team and community."));
-    if app.account_package() {
-        links.clear();
-    }
-    let info = AboutInfo::new(crate::os_window::name_for(identity), blurb, version).links(links).built_with("MIT OR Apache-2.0");
-
-    let mut open = true;
-    let shown = AboutDialog::new(&info, &Credits::default()).opened(Bind::bound(&mut open)).show(ui);
-    if let Some(url) = shown.link {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-    }
-    app.ui.windows.about = open;
 }
 
 /// The Console panel: the session's log, oldest first, warnings in the warning tone, then each node failure in the
@@ -144,31 +112,30 @@ pub fn history(app: &mut MaterialCraftApp, ui: &mut Ui) {
 }
 
 /// Authoring and published material formats offered by File ▸ Open.
-pub const OPEN_EXTS: &[&str] = &["sbs", "mcraft", "mcmat"];
+pub const OPEN_EXTS: &[&str] = &["mcraft", "sbs", "mcmat"];
 
-pub(crate) fn package_filters(open: bool, archive: bool) -> Vec<(&'static str, &'static [&'static str])> {
-    let mut filters: Vec<(&str, &[&str])> = vec![("SBS XML Package (*.sbs)", &["sbs"]), ("MaterialCraft Project (*.mcraft)", &["mcraft"])];
-    if archive {
-        filters.reverse();
-    }
+pub(crate) fn package_filters(open: bool) -> Vec<(&'static str, &'static [&'static str])> {
+    let mut filters: Vec<(&str, &[&str])> = vec![(tr("MaterialCraft Project (*.mcraft)"), &["mcraft"]), (tr("SBS XML Package (*.sbs)"), &["sbs"])];
     if open {
-        filters.push(("MaterialCraft Material (*.mcmat)", &["mcmat"]));
-        filters.insert(0, ("All formats (*.sbs *.mcraft *.mcmat)", OPEN_EXTS));
+        filters.push((tr("MaterialCraft Material (*.mcmat)"), &["mcmat"]));
+        filters.insert(0, (tr("All formats (*.mcraft *.sbs *.mcmat)"), OPEN_EXTS));
     }
     filters
 }
 
-/// The pick for opening a package, or for saving one as `archive` (a MaterialCraft Project) or SBS, whose typed name
-/// gets that format's extension
-pub(crate) fn package_dialog(open: bool, archive: bool) -> PickRequest {
-    let request = if open { PickRequest::open("document") } else { PickRequest::save("document").suggested_extension(if archive { "mcraft" } else { "sbs" }) };
+/// Open shows all supported formats. Save suggests a MaterialCraft project.
+pub(crate) fn package_dialog(open: bool) -> PickRequest {
+    let request =
+        if open { PickRequest::open("document") } else { PickRequest::save("document").suggested_extension(materialcraft_engine::formats::project::EXT) };
+
     // Browser SBS downloads wrap the XML and its resources in a transport ZIP, which opens as the package
     let download: Option<(&'static str, &'static [&'static str])> =
-        (open && cfg!(target_arch = "wasm32")).then_some(("SBS Package Download (*.zip)", &["zip"][..]));
-    package_filters(open, archive).into_iter().chain(download).fold(request, |request, (name, extensions)| request.filter(name, extensions))
+        (open && cfg!(target_arch = "wasm32")).then_some((tr("SBS Package Download (*.zip)"), &["zip"][..]));
+
+    package_filters(open).into_iter().chain(download).fold(request, |request, (name, extensions)| request.filter(name, extensions))
 }
 
-fn resource_dialog(vector: bool) -> PickRequest {
+pub(crate) fn resource_dialog(vector: bool) -> PickRequest {
     resource_filters(vector).into_iter().fold(PickRequest::open("import"), |request, (label, extensions)| request.filter(label, extensions))
 }
 
@@ -189,6 +156,18 @@ pub fn import_resource(app: &mut MaterialCraftApp, vector: bool) {
     import_resource_into(app, vector, "Resources");
 }
 
+/// The Bitmap or SVG quick button's From file...: pick an image, then add it as a resource with its node in the open
+/// graph.
+pub(crate) fn import_node(app: &mut MaterialCraftApp, vector: bool) {
+    if !app.session.has_package() {
+        return;
+    }
+
+    let target = crate::native_dialogs::GraphRef::active(app);
+    let then = if vector { crate::native_dialogs::Then::ImportVector(target) } else { crate::native_dialogs::Then::ImportBitmap(target) };
+    crate::native_dialogs::ask(app, resource_dialog(vector), then);
+}
+
 /// Import an asset into `folder` of the active package, which the pick keeps as its target
 pub(crate) fn import_resource_into(app: &mut MaterialCraftApp, vector: bool, folder: &str) {
     if !app.session.has_package() {
@@ -204,7 +183,12 @@ pub fn after_open(app: &mut MaterialCraftApp) {
     let warning_count = app.session.load_warnings.len();
     if warning_count > 0 {
         app.ui.dock.focus(crate::docking::Panel::Console);
-        app.toast(format!("{} {warning_count} {}", tr("Opened with"), tr("warnings: see the Console")), false);
+        let message = if warning_count == 1 {
+            tr("Opened with one warning. See the Console.").to_owned()
+        } else {
+            crate::i18n::trf("Opened with {count} warnings. See the Console.", &[("count", &warning_count)])
+        };
+        app.toast(message, false);
     }
 }
 
@@ -219,7 +203,7 @@ pub fn file_action(app: &mut MaterialCraftApp, id: &str) -> bool {
 
     use crate::native_dialogs::{self, Then};
     match id {
-        "file.open" => native_dialogs::ask(app, package_dialog(true, false), Then::OpenPackage),
+        "file.open" => native_dialogs::ask(app, package_dialog(true), Then::OpenPackage),
         "file.importBitmap" => {
             let then = Then::ImportBitmap(native_dialogs::GraphRef::active(app));
             native_dialogs::ask(app, resource_dialog(false), then);
@@ -227,7 +211,7 @@ pub fn file_action(app: &mut MaterialCraftApp, id: &str) -> bool {
         "file.importVector" => import_resource(app, true),
         "file.exportMaterial" => crate::export::open(app, crate::export::ExportTab::Mcmat),
         #[cfg(not(target_arch = "wasm32"))]
-        "file.save" if has_local_path(app) => {
+        "file.save" if writable_package_path(app).is_some() => {
             if let Some(r) = app.run("file.save", json!({})) {
                 let path = r["path"].as_str().unwrap_or_default().to_string();
                 app.ui.add_recent(&path);
@@ -252,6 +236,7 @@ pub fn file_action(app: &mut MaterialCraftApp, id: &str) -> bool {
         "file.saveCopyAs" => crate::web_files::save_copy(app),
         _ => return false,
     }
+
     true
 }
 
@@ -281,13 +266,19 @@ fn save_all(app: &mut MaterialCraftApp) {
         message.push_str(&format!("\n{} {}", tr("Not saved:"), failures.join("; ")));
     }
 
+    for warning in reply["warnings"].as_array().into_iter().flatten() {
+        if let (Some(path), Some(warning)) = (warning["path"].as_str(), warning["message"].as_str()) {
+            message.push_str(&format!("\n{path}: {}", tr(warning)));
+        }
+    }
+
     app.session.log(format!("Save all: {saved_count} saved, {} need Save as, {} failed", without_file.len(), failures.len()));
     app.toast_only(message, !failures.is_empty());
 }
 
-/// Whether File ▸ Save writes straight to the package's path (a package opened from a URL has none to write to)
-pub(crate) fn has_local_path(app: &MaterialCraftApp) -> bool {
-    app.session.path.as_ref().is_some_and(|path| !path.contains("://"))
+/// Save asks for a destination when the package is new or belongs to the app
+pub(crate) fn writable_package_path(app: &MaterialCraftApp) -> Option<&str> {
+    app.session.path.as_deref().filter(|path| materialcraft_engine::file_cmds::check_save_path(path).is_ok())
 }
 
 /// Open a package from a path (recent list, command line)
@@ -301,8 +292,9 @@ pub(crate) fn open_path_now(app: &mut MaterialCraftApp, path: &str) {
     if app.run("file.open", json!({"path": path})).is_some() {
         app.ui.add_recent(path);
         app.ui.frame_all = true;
-        app.toast(format!("{} {path}", tr("Opened")), false);
-        after_open(app);
+        if app.session.load_warnings.is_empty() {
+            app.toast_only(format!("{} {path}", tr("Opened")), false);
+        }
     }
 }
 

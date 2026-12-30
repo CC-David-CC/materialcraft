@@ -16,8 +16,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         "file.saveAll",
         "Save all",
         ["File"],
-        None,
-        "{} saves every modified package that has a file; returns the saved paths, the packages that still need Save as (no file yet), and any that failed",
+        Some("Ctrl+Shift+S"),
+        "{} saves every modified package with a writable path and lists saved paths, packages needing Save as, and failures",
         has_package,
         save_all
     )]
@@ -41,24 +41,29 @@ fn save_all(session: &mut Session, _parameters: &Value) -> Result<Value> {
         .map(|(id, package, path, _)| (id, package.name.clone(), path.map(str::to_string)))
         .collect();
 
-    let (mut saved, mut without_file, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut saved, mut without_file, mut failed, mut warnings) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (document, name, path) in modified {
-        // A package from a library alias or with no file yet needs a name chosen in Save as
-        let Some(path) = path.filter(|path| !path.contains("://")) else {
+        let Some(path) = path.filter(|path| crate::file_cmds::check_save_path(path).is_ok()) else {
             without_file.push(name);
             continue;
         };
 
-        let result = session.activate_document(document).and_then(|()| crate::file_cmds::save_to_path(session, &path));
+        let result = session.switch_document(document).and_then(|()| crate::file_cmds::save_to_path(session, &path));
         match result {
-            Ok(reply) => saved.push(reply["path"].clone()),
+            Ok(reply) => {
+                if let Some(messages) = reply["warnings"].as_array() {
+                    warnings.extend(messages.iter().map(|message| json!({"path": reply["path"], "message": message})));
+                }
+
+                saved.push(reply["path"].clone());
+            }
             Err(error) => failed.push(json!({"package": name, "error": error.to_string()})),
         }
     }
 
     if session.document_id != active {
-        session.activate_document(active)?;
+        session.switch_document(active)?;
     }
 
-    Ok(json!({"saved": saved, "withoutFile": without_file, "failed": failed}))
+    Ok(json!({"saved": saved, "withoutFile": without_file, "failed": failed, "warnings": warnings}))
 }

@@ -15,8 +15,10 @@ mod home_modality_tests {
         app.ui.windows.home = true;
         app.ui.recent.push("recent.sbs".into());
         crate::native_dialogs::ask(&mut app, PickRequest::open("document"), crate::native_dialogs::Then::OpenPackage);
+        // Clicks behind the modal can schedule more than the default four repaint steps
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1200.0, 800.0))
+            .with_max_steps(16)
             .with_context_setup(|ctx| {
                 MaterialCraftApp::install_headless_runtime(ctx, None).expect("runtime");
             })
@@ -49,6 +51,31 @@ mod home_modality_tests {
 #[cfg(test)]
 mod open_guard_tests {
     use crate::{MaterialCraftApp, state::UiState};
+
+    #[test]
+    fn startup_shows_import_warnings_even_when_the_project_has_no_writable_path() {
+        let mut session = materialcraft_engine::new_session();
+        session.load_warnings.push("Missing linked graph".into());
+        let app = MaterialCraftApp::headless(session, UiState::default());
+
+        assert!(app.ui.dock.is_open(crate::docking::Panel::Console));
+        assert!(app.toasts.iter().any(|toast| !toast.error));
+    }
+
+    #[test]
+    fn only_real_import_warnings_bring_the_console_forward() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+        let count = app.toasts.len();
+
+        crate::windows::after_open(&mut app);
+        assert_eq!(app.toasts.len(), count);
+
+        app.session.load_warnings.push("Unresolved graph".into());
+        crate::windows::after_open(&mut app);
+
+        assert!(app.ui.dock.is_open(crate::docking::Panel::Console));
+        assert!(app.toasts.len() > count);
+    }
 
     #[test]
     fn a_failed_open_keeps_unsaved_work_without_a_discard_prompt() {
@@ -102,16 +129,18 @@ fn project_dialogs_offer_separate_formats_and_import_filters_show_full_names() {
     fn extensions(filters: &[(&'static str, &'static [&'static str])]) -> Vec<&'static str> {
         filters.iter().flat_map(|(_, extensions)| extensions.iter().copied()).collect()
     }
-    let saved = package_filters(false, false);
+    let saved = package_filters(false);
 
     assert!(saved.iter().all(|(_, extensions)| !extensions.contains(&"mcmat")), "a package is not saved as a portable material");
     assert!(extensions(&saved).contains(&"sbs") && extensions(&saved).contains(&"mcraft"));
-    assert_eq!(package_filters(false, true).first().map(|(_, extensions)| *extensions), Some(&["mcraft"][..]), "an archive offers its own format first");
+    assert_eq!(saved.first().map(|(_, extensions)| *extensions), Some(&["mcraft"][..]), "Save offers a MaterialCraft project first");
 
-    let opened = package_filters(true, false);
+    let opened = package_filters(true);
     let (_, all) = opened[0];
 
     assert!(extensions(&opened[1..]).iter().all(|extension| all.contains(extension)), "the first entry opens every format");
+    assert_eq!(all.first(), Some(&"mcraft"));
+    assert_eq!(opened[1].1, saved[0].1, "the first individual Open format matches Save");
     assert!(opened.last().is_some_and(|(_, extensions)| extensions.contains(&"mcmat")));
 
     let bitmap = resource_filters(false);

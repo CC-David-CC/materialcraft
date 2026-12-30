@@ -1,4 +1,4 @@
-use super::blur_device::BlurDevice;
+use super::{blur_device::BlurDevice, filter_gpu::FilterGpu, slot::Slot};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
@@ -45,8 +45,15 @@ impl FilterDeviceState {
         true
     }
 
-    pub fn acquire(&mut self, force: bool, warp: bool) -> Option<(&mut BlurDevice, f64)> {
-        self.acquire_with(force, warp, BlurDevice::open)
+    pub fn acquire(&mut self, force: bool, warp: bool, gpu: Option<&FilterGpu>) -> Option<(&mut BlurDevice, f64)> {
+        if gpu.is_some_and(|gpu| !gpu.health.is_ok()) {
+            return None;
+        }
+
+        self.acquire_with(force, warp && gpu.is_none(), |force| match gpu {
+            Some(gpu) => BlurDevice::from_gpu(gpu.clone(), force),
+            None => BlurDevice::open(force),
+        })
     }
 
     pub(super) fn acquire_with(
@@ -78,8 +85,6 @@ impl FilterDeviceState {
         }
     }
 }
-
-type Slot = Mutex<FilterDeviceState>;
 
 /// Concurrent sessions of the same admission mode share a device. Healthy devices disappear with
 /// their last caller. A stalled queue alone stays owned even if that caller closes its document.

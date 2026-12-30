@@ -14,7 +14,9 @@ fn explorer_menus_enable_and_dispatch_by_target() {
     app.run("file.new", json!({"folder": "Tools", "template": "empty", "name": "Surface"})).unwrap();
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2"/></svg>"#;
     let mask = materialcraft_engine::file_cmds::add_resource(&mut app.session, "Mask.svg", svg.to_vec(), None).unwrap();
+
     let document = app.session.document_id;
+    let ctx = egui::Context::default();
     let graph = |app: &MaterialCraftApp, name: &str| app.session.pkg.graphs.iter().position(|graph| graph.name.ends_with(name)).unwrap();
     let folder = |path: &str| ExplorerTarget::Folder { document, path: path.into() };
     let helper = ExplorerTarget::Graph { document, index: graph(&app, "Helper") };
@@ -22,7 +24,7 @@ fn explorer_menus_enable_and_dispatch_by_target() {
     let package = ExplorerTarget::Package { document };
     let resource = ExplorerTarget::Resource { document, name: mask };
 
-    // Which rows each target offers
+    // Resource folders have different creation rules from graph folders
     let new_rows = ["ui.newGraph", "ui.newFunctionGraph", "folder.create"];
     for target in [&package, &folder("Tools")] {
         for id in new_rows {
@@ -52,32 +54,41 @@ fn explorer_menus_enable_and_dispatch_by_target() {
     assert!(offers(&resource, "graph.resource.add") && !offers(&resource, menus::EXPLORER_COMPUTE));
     assert!(!offers(&ExplorerTarget::Node { document, graph: 0, node: materialcraft_engine::core::NodeId(1) }, "graph.open"));
     assert!(!offers(&package, "") && !offers(&package, "no.such.command"));
+
     // The browser has no folders to show and no package files to open
     assert_eq!(offers(&package, menus::EXPLORER_SHOW_IN_FOLDER), !cfg!(target_arch = "wasm32"));
     assert_eq!(offers(&package, menus::EXPLORER_OPEN_DEPENDENCIES), !cfg!(target_arch = "wasm32"));
 
-    // Dispatch: each row runs its command, and a row the target does not offer is refused
-    invoke(&mut app, resource.clone(), "graph.resource.add").unwrap();
+    invoke(&mut app, &ctx, resource.clone(), "graph.resource.add").unwrap();
+
     assert!(app.session.graph().unwrap().nodes.iter().any(|node| node.def == "svg"));
 
-    invoke(&mut app, helper.clone(), "explorer.copy").unwrap();
-    invoke(&mut app, folder("Tools"), "explorer.paste").unwrap();
+    invoke(&mut app, &ctx, helper.clone(), "explorer.copy").unwrap();
+    invoke(&mut app, &ctx, folder("Tools"), "explorer.paste").unwrap();
+
     assert!(app.session.pkg.graph_by_name("Tools/Helper").is_some());
 
     let math = folder("Tools/Math");
-    invoke(&mut app, math.clone(), "ui.newFunctionGraph").unwrap();
+    invoke(&mut app, &ctx, math.clone(), "ui.newFunctionGraph").unwrap();
+
     assert!(app.session.graph().unwrap().function.is_some());
     assert_eq!(app.session.graph().unwrap().folder, "Tools/Math");
-    invoke(&mut app, math.clone(), "ui.newGraph").unwrap();
+
+    invoke(&mut app, &ctx, math.clone(), "ui.newGraph").unwrap();
+
     assert!(app.session.pkg.graph_by_name("Tools/Math/Untitled_Graph_1").is_some());
-    invoke(&mut app, math.clone(), "folder.create").unwrap();
-    invoke(&mut app, math, "folder.create").unwrap();
+
+    invoke(&mut app, &ctx, math.clone(), "folder.create").unwrap();
+    invoke(&mut app, &ctx, math, "folder.create").unwrap();
+
     assert!(app.session.pkg.folder_paths().contains("Tools/Math/Untitled_Folder_1"));
     assert!(app.session.pkg.folder_paths().contains("Tools/Math/Untitled_Folder_2"));
     assert!(!app.ui.windows.new_graph, "the New rows create without a prompt");
 
+    // Reject unsupported actions before they can change the package
     let count = app.session.pkg.graphs.len();
-    assert!(invoke(&mut app, folder("Resources"), "ui.newGraph").is_err());
-    assert!(invoke(&mut app, resource, menus::EXPLORER_COMPUTE).is_err());
+
+    assert!(invoke(&mut app, &ctx, folder("Resources"), "ui.newGraph").is_err());
+    assert!(invoke(&mut app, &ctx, resource, menus::EXPLORER_COMPUTE).is_err());
     assert_eq!(app.session.pkg.graphs.len(), count);
 }

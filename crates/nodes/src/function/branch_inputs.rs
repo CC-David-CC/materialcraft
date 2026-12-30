@@ -1,4 +1,4 @@
-use super::{Program, function_call::PatternAccess, instruction::Instruction, vector::PatternComponent};
+use super::{ProgramCode, function_call::PatternAccess, instruction::Instruction, vector::PatternComponent};
 use materialcraft_core::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -9,6 +9,10 @@ pub(super) struct BranchInputs {
 }
 
 impl BranchInputs {
+    pub(super) fn storage_bytes(&self) -> usize {
+        self.shared.capacity() * size_of::<usize>()
+    }
+
     // The true arm occurs first. A skipped arm still evaluates effects shared with another consumer.
     pub(super) fn skipped(&self, take_true: bool) -> &[usize] {
         let (through_true, through_false_only) = self.shared.split_at(self.true_count);
@@ -17,7 +21,7 @@ impl BranchInputs {
 }
 
 /// Schedule shared writes and draws from a skipped arm. Private expressions stay lazy.
-pub(super) fn identify(program: &mut Program, pattern_tail: Range<usize>) {
+pub(super) fn identify(program: &mut ProgramCode, pattern_tail: Range<usize>) {
     let instructions = &program.instructions;
     if !instructions.iter().any(|op| op.definition.id == "ifelse")
         || !instructions.iter().any(|op| matches!(op.definition.id, "rand" | "set"))
@@ -90,7 +94,7 @@ fn operands<'a>(instructions: &'a [Instruction], index: usize, components: Optio
 }
 
 fn shared_inputs(
-    program: &Program,
+    program: &ProgramCode,
     ranges: &[bool],
     components: Option<&BTreeMap<usize, PatternComponent>>,
     draws: &[PatternDraw],

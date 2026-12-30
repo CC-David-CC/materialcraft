@@ -10,6 +10,7 @@ pub(super) fn definition() -> NodeDefinition {
         .any_in("input", "Input")
         .gray_in("height", "Intensity input")
         .float("intensity", "Intensity", 5.0, 0.0, 32.0)
+        .slider_range(0.0, 10.0)
         .angle("light_angle", "Light angle", 0.0)
         .color("highlight", "Highlight color", [1.0, 1.0, 1.0, 1.0])
         .color("shadow", "Shadow color", [0.0; 4])
@@ -17,23 +18,28 @@ pub(super) fn definition() -> NodeDefinition {
         .cook(emboss)
 }
 
-fn emboss(context: &CookContext) -> CookResult {
-    let input = context.any_or(0, Kind::Gray, [0.0; 4]);
-    let height_map = context.gray_or(1, 0.0);
+pub(super) fn lighting(context: &CookContext, kind: Kind) -> ([f32; 2], [f32; 3], [f32; 3]) {
     let pixel_size = match context.vars.get("$pixelsize") {
         Some(Value::Float2(size)) => *size,
         _ => [1.0; 2],
     };
     let (sin, cos) = (context.f("light_angle") * std::f32::consts::TAU).sin_cos();
-    let intensity = context.f("intensity") * (input.width().min(input.height()) as f32 / 256.0);
+    let intensity = context.f("intensity") * (context.w.min(context.h) as f32 / 256.0);
     let light_x = cos * pixel_size[0] * intensity;
     let light_y = sin * pixel_size[1] * intensity;
     let tint = |id: &str| {
         let [r, g, b, _] = context.v4(id);
-        if input.is_gray() { [(r + g + b) / 3.0; 3] } else { [r, g, b] }
+        if kind == Kind::Gray { [(r + g + b) / 3.0; 3] } else { [r, g, b] }
     };
     let highlight = tint("highlight");
     let shadow = tint("shadow").map(|v| 1.0 - v);
+    ([light_x, light_y], highlight, shadow)
+}
+
+fn emboss(context: &CookContext) -> CookResult {
+    let input = context.any_or(0, Kind::Gray, [0.0; 4]);
+    let height_map = context.gray_or(1, 0.0);
+    let ([light_x, light_y], highlight, shadow) = lighting(context, input.kind());
     let tiling = context.tiling_axes();
 
     Ok(vec![Image::generate(context.w, context.h, input.kind(), |x, y| {

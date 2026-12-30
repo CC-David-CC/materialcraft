@@ -1,6 +1,7 @@
 //! Publish a procedural archive or bake its outputs for MaterialX.
+use crate::toolbar::dropdown::Picker as _;
 use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
-use craft_ui::form::{Field, FieldGroup};
+use craft_ui::form::Field;
 use craft_ui::pickers::Select;
 use craft_ui::text::NumberField;
 use egui::Ui;
@@ -29,9 +30,9 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, settings: &mut Expor
     let depths: Vec<Entry<TextureDepth>> = TextureDepth::ALL.iter().map(|&depth| Entry::new(depth, tr(depth.label()))).collect();
     let conventions = [Entry::new(None, tr("Automatic")), Entry::new(Some(false), tr("OpenGL (Y+)")), Entry::new(Some(true), tr("DirectX (Y-)"))];
     let mut scale = Some(f64::from(material.displacement_scale));
-    FieldGroup::new(tr("Export options")).show(ui, |ui, _| {
+    super::options(ui, tr("Export options")).show(ui, |ui, _| {
         Field::new(tr("Root graph")).show(ui, |ui, _| {
-            let _ = Select::new(tr("Root graph"), Bind::bound(&mut material.root), &roots).show(ui);
+            let _ = Select::new(tr("Root graph"), Bind::bound(&mut material.root), &roots).show_picker(ui);
         });
         #[cfg(not(target_arch = "wasm32"))]
         Field::new(tr("Destination")).show(ui, |ui, _| {
@@ -45,13 +46,15 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, settings: &mut Expor
         });
         if tab == ExportTab::MaterialX {
             Field::new(tr("Resolution")).show(ui, |ui, _| {
-                let _ = Select::new(tr("Resolution"), Bind::bound(&mut material.size), &sizes).show(ui);
+                let _ = Select::new(tr("Resolution"), Bind::bound(&mut material.size), &sizes).show_picker(ui);
             });
-            Field::new(tr("Textures")).show(ui, |ui, _| {
-                let _ = Select::new(tr("Textures"), Bind::bound(&mut material.texture_depth), &depths).show(ui);
+
+            // Not "Textures": that names the window's first tab
+            Field::new(tr("Texture depth")).show(ui, |ui, _| {
+                let _ = Select::new(tr("Texture depth"), Bind::bound(&mut material.texture_depth), &depths).show_picker(ui);
             });
             Field::new(tr("Source normals")).show(ui, |ui, _| {
-                let _ = Select::new(tr("Source normals"), Bind::bound(&mut material.normal_y_down), &conventions).show(ui);
+                let _ = Select::new(tr("Source normals"), Bind::bound(&mut material.normal_y_down), &conventions).show_picker(ui);
             });
             Field::new(tr("Displacement scale")).show(ui, |ui, _| {
                 let _ = NumberField::new(tr("Displacement scale"), Bind::bound(&mut scale)).range(0.0..=100.0).step(0.01).show(ui);
@@ -61,9 +64,14 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, settings: &mut Expor
     if let Some(scale) = scale {
         material.displacement_scale = scale as f32;
     }
+
     if tab == ExportTab::MaterialX {
         let graph = app.session.pkg.graph_by_name(&settings.material.root).map(|(_, graph)| graph);
-        outputs::table(ui, settings, &mut app.ui.export_closed, graph.as_slice());
+        if crate::appearance::is_graphite(&craft_ui::runtime::env::Env::of(ui)) {
+            super::outputs_section(ui, settings, &mut app.ui.export_closed, graph.as_slice());
+        } else {
+            outputs::table(ui, settings, &mut app.ui.export_closed, graph.as_slice());
+        }
     }
     browse.get()
 }

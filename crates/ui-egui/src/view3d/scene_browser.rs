@@ -1,81 +1,73 @@
-//! The scene browser beside the 3D view: what the scene holds. A click on the mesh selects it, a
-//! click on anything else shows it in the Properties panel
+//! The scene hierarchy beside the 3D viewport.
+use std::collections::BTreeSet;
 
-use craft_behavior::{DisplayOrder, IconId, ItemSource, Selection};
-use craft_ui::contract::{ActivateOn, Bind, CollectionEvent, RowHeight, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
-use craft_ui::display::Text;
-use craft_ui::layout_components::Stack;
+use craft_behavior::{DisplayOrder, IconId, Selection, SelectionChange};
+use craft_ui::contract::{ActivateOn, Bind, CollectionEvent, SelectMode};
 use craft_ui::list::{List, ListRow};
-use craft_ui::style::TypeRole;
+use craft_ui::runtime::env::Env;
 use egui::Ui;
 
-use super::Subject;
-use crate::MaterialCraftApp;
-use crate::i18n::tr;
+use super::{Subject, scene_item::SceneItem, scene_rows::SceneRows};
+use crate::{MaterialCraftApp, i18n::tr};
 
-/// The number of rows of the scene: the mesh, the material, three lights, the camera and the environment.
-const ROWS: usize = 7;
+pub(super) struct SceneBrowser {
+    pub(super) selected: Option<SceneItem>,
+    pub(super) open: BTreeSet<SceneItem>,
+}
 
-/// The scene's rows, keyed by position.
-struct Rows;
-
-impl DisplayOrder<usize> for Rows {
-    fn len(&self) -> usize {
-        ROWS
-    }
-
-    fn key(&self, at: usize) -> usize {
-        at
-    }
-
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < ROWS).then_some(*key)
+impl Default for SceneBrowser {
+    fn default() -> Self {
+        Self { selected: None, open: BTreeSet::from([SceneItem::Root]) }
     }
 }
 
-impl ItemSource<usize> for Rows {}
-
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    let inspected = super::inspected(app);
-    let shader = tr(app.session.view3d.shader.label());
-    // Icon, name and the part a click shows in the Properties panel; the mesh has none, a click selects it.
-    let rows: [(&'static str, String, Option<Subject>); ROWS] = [
-        ("cube", super::scene_label(app), None),
-        ("palette", format!("{} ({shader})", tr("Default")), Some(Subject::Material)),
-        ("lightbulb", tr("Ambient Light").to_string(), Some(Subject::Lights)),
-        ("lightbulb", tr("Point Light 1").to_string(), Some(Subject::Lights)),
-        ("lightbulb", tr("Point Light 2").to_string(), Some(Subject::Lights)),
-        ("video-camera", tr("Camera").to_string(), Some(Subject::Camera)),
-        ("globe-hemisphere-west", tr("Environment").to_string(), Some(Subject::Environment)),
-    ];
-    let selected: Vec<usize> = (0..ROWS)
-        .filter(|&at| match rows[at].2 {
-            None => app.view3d.selected,
-            Some(subject) => inspected == Some(subject),
-        })
-        .collect();
-
-    let selection = Selection::new(selected, None, None);
-    let mut activated = Vec::new();
-    let _ = Stack::new().show(ui, |ui, _| {
-        Text::new(tr("Scene")).role(TypeRole::Caption).show(ui);
-        let out = List::<usize>::new("Scene")
-            .select(SelectMode::Multi)
-            .activate(ActivateOn::Click)
-            .row_height(RowHeight::Text)
-            .selection(Bind::given(selection.clone()))
-            .show_items(ui, &Rows, &mut |key, _| ListRow::new(rows[*key].1.clone()).icon(IconId::new(rows[*key].0).into()));
-        for event in &out.events {
-            if let CollectionEvent::Activate(key) = event {
-                activated.push(*key);
-            }
-        }
+    let rows = SceneRows::of(app);
+    let selection = app.view3d.browser.selected.filter(|key| rows.index_of(key).is_some()).map_or_else(Selection::default, Selection::single);
+    let tree = List::new(tr("Scene")).tree(true).select(SelectMode::Single).activate(ActivateOn::Click).selection(Bind::given(selection));
+    let graphite = crate::appearance::is_graphite(&Env::of(ui));
+    let out = crate::sidebar::tree(ui, tree, &rows, |at| {
+        let row = &rows.0[at];
+        let item = ListRow::new(row.name.clone()).icon(IconId::new(row.icon).into()).depth(row.depth);
+        if let Some(open) = row.open { item.group(open).strong(!graphite) } else { item }
     });
-
-    for key in activated {
-        match rows[key].2 {
-            None => app.view3d.selected = !app.view3d.selected,
-            Some(subject) => super::inspect(app, subject),
+    for event in out.events {
+        match event {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                app.view3d.browser.selected = keys.last().copied();
+            }
+            CollectionEvent::Open(change) => {
+                if change.open {
+                    app.view3d.browser.open.insert(change.key);
+                } else {
+                    app.view3d.browser.open.remove(&change.key);
+                }
+            }
+            CollectionEvent::Activate(key) => {
+                app.view3d.browser.selected = Some(key);
+                match key {
+                    SceneItem::Camera => super::inspect(app, Subject::Camera),
+                    SceneItem::Environment => super::inspect(app, Subject::Environment),
+                    SceneItem::Light(index) => super::inspect(app, Subject::Point(index)),
+                    SceneItem::Ambient => super::inspect(app, Subject::Ambient),
+                    SceneItem::Mesh => {
+                        super::navigation::select_mesh(app);
+                        super::inspect(app, Subject::Mesh);
+                    }
+                    SceneItem::Input(index, id) => {
+                        app.view3d.material_index = index;
+                        super::inspect(app, Subject::MaterialInput(id));
+                    }
+                    SceneItem::Material(index) => {
+                        app.view3d.material_index = index;
+                        super::inspect(app, Subject::Material);
+                    }
+                    SceneItem::Root => super::inspect(app, Subject::Scene),
+                    SceneItem::Object => super::inspect(app, Subject::Mesh),
+                    SceneItem::Materials => super::inspect(app, Subject::Material),
+                }
+            }
+            _ => {}
         }
     }
 }

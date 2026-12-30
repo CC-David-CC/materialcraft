@@ -22,5 +22,22 @@ fn grayscale_image_defaults_are_scalar_in_sbs() {
         })
         .collect();
 
-    assert_eq!(defaults, vec![("constantValueFloat1".into(), "0.5".into()), ("constantValueFloat1".into(), "0.25".into())]);
+    assert_eq!(defaults, vec![("constantValueFloat1".into(), "0".into()), ("constantValueFloat1".into(), "0.25".into())]);
+}
+
+#[test]
+fn color_image_defaults_keep_alpha_and_hidden_rgb_on_reopen() {
+    let mut package = Package::new("Image defaults");
+    let mut graph = Graph::new("defaults");
+    graph.add_node("input_color", [0.0; 2]);
+    for (index, rgba) in [[0.2, 0.4, 1.25, 0.0], [0.1, 0.3, 0.6, 0.375]].into_iter().enumerate() {
+        let node = graph.add_node("input_color", [0.0, 100.0 * (index + 1) as f32]);
+        graph.node_mut(node).unwrap().params.insert("default".into(), Value::Color(rgba));
+    }
+    package.graphs.push(graph);
+    let bytes = materialcraft_formats::sbs::write_sbs(&package).unwrap();
+    let saved = materialcraft_formats::sbs::read_sbs(&bytes, "defaults.sbs", &|_| None).unwrap().pkg;
+    let colors: Vec<_> = saved.graphs[0].nodes.iter().map(|n| n.params["default"].as_vec4().unwrap()).collect();
+
+    assert_eq!(colors, [[0.0; 4], [0.2, 0.4, 1.25, 0.0], [0.1, 0.3, 0.6, 0.375]]);
 }

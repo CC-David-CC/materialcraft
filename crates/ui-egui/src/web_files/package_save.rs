@@ -1,11 +1,17 @@
 #[cfg(any(target_arch = "wasm32", test))]
+use craft_behavior::{ColumnWidth, Proposal};
+#[cfg(any(target_arch = "wasm32", test))]
 use craft_ui::choice::{Radio, RadioGroup};
 #[cfg(any(target_arch = "wasm32", test))]
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
 #[cfg(any(target_arch = "wasm32", test))]
-use craft_ui::layout_components::Stack;
+use craft_ui::form::Field;
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::layout_components::{Grid, Row, Stack};
 #[cfg(any(target_arch = "wasm32", test))]
 use craft_ui::patterns::form_dialogs::FormDialog;
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::runtime::env::Env;
 #[cfg(any(target_arch = "wasm32", test))]
 use craft_ui::text::TextField;
 
@@ -37,13 +43,13 @@ impl PackageSave {
             return;
         }
 
-        let archive = app.session.path.as_deref().is_some_and(materialcraft_engine::file_cmds::is_mcraft);
-        app.ui.windows.package_save = Some(Self { document: app.session.document_id, name: app.session.pkg.name.clone(), archive, copy, before_action: false });
+        app.ui.windows.package_save =
+            Some(Self { document: app.session.document_id, name: app.session.pkg.name.clone(), archive: true, copy, before_action: false });
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn save(app: &mut MaterialCraftApp) {
-        if let Some(path) = app.session.path.clone() {
+        if let Some(path) = crate::windows::writable_package_path(app).map(str::to_owned) {
             Self::download(app, &path, false, false);
         } else {
             Self::request(app, false);
@@ -52,7 +58,7 @@ impl PackageSave {
 
     /// The unsaved-changes prompt's Save for the active package: the held action waits until the download answers
     pub(crate) fn save_then(app: &mut MaterialCraftApp) {
-        if let Some(path) = app.session.path.clone() {
+        if let Some(path) = crate::windows::writable_package_path(app).map(str::to_owned) {
             crate::unsaved::wait_for_save(app);
             Self::download(app, &path, false, true);
         } else {
@@ -69,16 +75,50 @@ impl PackageSave {
         let Some(request) = &app.ui.windows.package_save else { return };
 
         let mut form = SaveForm { name: request.name.clone(), archive: request.archive };
-        let shown = FormDialog::new(tr("Save package"), Bind::bound(&mut form)).ok_label(tr("Download")).show(ui, |ui, _, form| {
-            let _ = TextField::new(tr("Name"), Bind::bound(&mut form.name)).show(ui);
-            RadioGroup::new(tr("Format"), Bind::bound(&mut form.archive)).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    Radio::new(false).label(tr("SBS XML Package (*.sbs)")).detail(tr("Downloads the SBS and resources together in a ZIP.")).show(ui);
-                    Radio::new(true).label(tr("MaterialCraft Project (*.mcraft)")).show(ui);
+        let dark = crate::appearance::is_graphite(&Env::of(ui));
+        let mut open = true;
+        let dialog = FormDialog::new(crate::i18n::dialog_title("Save Package", "Save package"), Bind::bound(&mut form))
+            .opened(Bind::bound(&mut open))
+            .ok_label(tr("Download"))
+            .accent_ok(dark)
+            .opens_on_field(true);
+        let shown = crate::appearance::dialog::show_form(
+            ui,
+            dialog,
+            |dialog| dialog.id_salt("save-package"),
+            Some(tr("Download").into()),
+            None,
+            |ui, form| {
+                crate::appearance::dialog::form(ui, |ui| {
+                    crate::appearance::dialog::field_group(ui, tr("Package")).show(ui, |ui, _| {
+                        Field::new(tr("Name")).show(ui, |ui, _| {
+                            if dark {
+                                // Align the input with the format text, leaving room for the radio mark
+                                let mark = Radio::new(false).measure_in(ui, Proposal::Ideal).x;
+                                Grid::of_columns(vec![ColumnWidth::Fixed(mark), ColumnWidth::fill(1.0)]).fill_width().gap(Gap::Inline).show(ui, |ui, _| {
+                                    Row::new().show(ui, |_, _| {});
+                                    let _ = TextField::new(tr("Name"), Bind::bound(&mut form.name)).sizing(Sizing::FillWidth).show(ui);
+                                });
+                            } else {
+                                let _ = TextField::new(tr("Name"), Bind::bound(&mut form.name)).sizing(Sizing::FillWidth).show(ui);
+                            }
+                        });
+                        Field::new(tr("Format")).show(ui, |ui, _| {
+                            RadioGroup::new(tr("Format"), Bind::bound(&mut form.archive)).show(ui, |ui, _| {
+                                Stack::new().show(ui, |ui, _| {
+                                    Radio::new(true).label(tr("MaterialCraft Project (*.mcraft)")).show(ui);
+                                    Radio::new(false)
+                                        .label(tr("SBS XML Package (*.sbs)"))
+                                        .detail(tr("Downloads the SBS and resources together in a ZIP."))
+                                        .show(ui);
+                                });
+                            });
+                        });
+                    });
                 });
-            });
-            true
-        });
+                true
+            },
+        );
         if let Some(request) = &mut app.ui.windows.package_save {
             request.name = form.name;
             request.archive = form.archive;
@@ -121,9 +161,14 @@ impl PackageSave {
                     crate::unsaved::finish_save_dialog(app, false);
                 }
             }
-            // A save that cannot be asked while another file dialog waits must not leave the held action waiting
+
+            // Release the held action if another dialog prevents the save
             Ok(_) if before_action && crate::native_dialogs::pending(app) => crate::unsaved::finish_save_dialog(app, false),
             Ok(bytes) => {
+                // A drag continued while the download waits needs its own undo entry.
+                if !copy {
+                    app.session.finish_edit();
+                }
                 let then = crate::native_dialogs::Then::DownloadPackage {
                     document: app.session.document_id,
                     copy,
@@ -137,25 +182,23 @@ impl PackageSave {
     }
 
     /// The download of `document` as `path` finished: unless it was a copy, the package now has that path, and no
-    /// unsaved changes unless it differs from `saved`, the package the bytes were made from (its resolved linked packages
-    /// aside). The package itself is compared, so edits to other packages meanwhile do not count and edits to this one, typed text included, do.
-    // Package saves use the same host file service on every target.
+    /// unsaved changes unless it differs from `saved`. The engine compares the document and its linked dependencies.
     pub(crate) fn downloaded(app: &mut MaterialCraftApp, document: u64, copy: bool, path: &str, saved: &materialcraft_engine::core::Package) {
+        if let Some(warning) = materialcraft_engine::file_cmds::save_warning(saved, path) {
+            app.session.warn(warning);
+            app.toast_only(tr(warning).to_owned(), false);
+        }
+
         if copy {
             return;
         }
+
         crate::edit_commit::flush_pending_text(app);
         if app.run("package.activate", serde_json::json!({"document": document})).is_none() {
             return;
         }
-        app.session.path = Some(path.to_string());
-        // Linked packages refresh while the download waits (opening another package adds it to `dependencies`); they
-        // are resolved references, not edits to this package, so they do not count.
-        let mut now = app.session.pkg.clone();
-        now.dependencies.clone_from(&saved.dependencies);
-        if now == *saved {
-            app.session.modified = false;
-        }
+
+        app.session.record_download(path, saved);
     }
 }
 

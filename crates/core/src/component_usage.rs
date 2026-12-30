@@ -1,65 +1,52 @@
-/// Input/output semantics shared by node properties, SBS and texture exports
+use crate::MaterialChannel;
+use craft_material_document::ComponentUsage as DocumentUsage;
+
+/// Input/output semantics shared by node properties, SBS and texture exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ComponentUsage {
     pub id: &'static str,
     pub label: &'static str,
 }
 
-impl ComponentUsage {
-    pub const ANY: Self = Self { id: "any", label: "Any" };
-    pub const ANY_INDEX: u32 = 9;
+// Keep the original slots through user7 stable when the shared catalog grows
+const DOCUMENT_USAGES: &[DocumentUsage] = DocumentUsage::ALL.split_at(48).0;
+const PREVIEW_USAGES: &[MaterialChannel] = &[
+    MaterialChannel::CoatAnisotropy,
+    MaterialChannel::SpecularColor,
+    MaterialChannel::TransmissionColor,
+    MaterialChannel::DiffuseRoughness,
+    MaterialChannel::ThinFilm,
+    MaterialChannel::ThinFilmThickness,
+    MaterialChannel::ThinFilmIor,
+    MaterialChannel::BaseWeight,
+    MaterialChannel::Tangent,
+    MaterialChannel::CoatTangent,
+    MaterialChannel::TransmissionScatter,
+    MaterialChannel::TransmissionScatterAnisotropy,
+    MaterialChannel::TransmissionDispersionScale,
+    MaterialChannel::TransmissionDispersionAbbeNumber,
+    MaterialChannel::SpecularWeight,
+];
 
-    // Existing indices are saved in documents; append new entries without reordering
-    pub const ALL: &'static [Self] = &[
-        Self { id: "baseColor", label: "Base color" },
-        Self { id: "normal", label: "Normal" },
-        Self { id: "roughness", label: "Roughness" },
-        Self { id: "metallic", label: "Metallic" },
-        Self { id: "height", label: "Height" },
-        Self { id: "ambientOcclusion", label: "Ambient occlusion" },
-        Self { id: "emissive", label: "Emissive" },
-        Self { id: "opacity", label: "Opacity" },
-        Self { id: "specular", label: "Specular" },
-        Self::ANY,
-        Self { id: "diffuse", label: "Diffuse" },
-        Self { id: "glossiness", label: "Glossiness" },
-        Self { id: "specularLevel", label: "Specular level" },
-        Self { id: "specularEdgeColor", label: "Specular edge color" },
-        Self { id: "anisotropyLevel", label: "Anisotropy level" },
-        Self { id: "anisotropyAngle", label: "Anisotropy angle" },
-        Self { id: "IOR", label: "Index of refraction" },
-        Self { id: "scattering", label: "Scattering" },
-        Self { id: "scatteringColor", label: "Scattering color" },
-        Self { id: "scatteringDistance", label: "Scattering distance" },
-        Self { id: "scatteringDistanceScale", label: "Scattering distance scale" },
-        Self { id: "transmissive", label: "Transmissive" },
-        Self { id: "translucency", label: "Translucency" },
-        Self { id: "absorptionColor", label: "Absorption color" },
-        Self { id: "absorptionDistance", label: "Absorption distance" },
-        Self { id: "coatOpacity", label: "Coat opacity" },
-        Self { id: "coatColor", label: "Coat color" },
-        Self { id: "coatRoughness", label: "Coat roughness" },
-        Self { id: "coatSpecularLevel", label: "Coat specular level" },
-        Self { id: "coatNormal", label: "Coat normal" },
-        Self { id: "coatIOR", label: "Coat index of refraction" },
-        Self { id: "sheenOpacity", label: "Sheen opacity" },
-        Self { id: "sheenColor", label: "Sheen color" },
-        Self { id: "sheenRoughness", label: "Sheen roughness" },
-        Self { id: "reflection", label: "Reflection" },
-        Self { id: "displacement", label: "Displacement" },
-        Self { id: "ambient", label: "Ambient" },
-        Self { id: "mask", label: "Mask" },
-        Self { id: "blendingmask", label: "Blending mask" },
-        Self { id: "bump", label: "Bump" },
-        Self { id: "user0", label: "User 0" },
-        Self { id: "user1", label: "User 1" },
-        Self { id: "user2", label: "User 2" },
-        Self { id: "user3", label: "User 3" },
-        Self { id: "user4", label: "User 4" },
-        Self { id: "user5", label: "User 5" },
-        Self { id: "user6", label: "User 6" },
-        Self { id: "user7", label: "User 7" },
-    ];
+impl ComponentUsage {
+    pub const ANY: Self = Self { id: DocumentUsage::ANY.id, label: DocumentUsage::ANY.label };
+    pub const ANY_INDEX: u32 = DocumentUsage::ANY_INDEX;
+
+    pub const ALL: &'static [Self] = &{
+        let mut usages = [Self::ANY; DOCUMENT_USAGES.len() + PREVIEW_USAGES.len()];
+        let mut index = 0;
+        while index < DOCUMENT_USAGES.len() {
+            let usage = DOCUMENT_USAGES[index];
+            usages[index] = Self { id: usage.id, label: usage.label };
+            index += 1;
+        }
+        while index < usages.len() {
+            let channel = PREVIEW_USAGES[index - DOCUMENT_USAGES.len()];
+            usages[index] = Self { id: channel.id(), label: channel.label() };
+            index += 1;
+        }
+        usages
+    };
 
     pub const LABELS: &'static [&'static str] = &{
         let mut labels = [""; Self::ALL.len()];

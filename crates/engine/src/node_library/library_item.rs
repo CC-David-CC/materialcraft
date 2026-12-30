@@ -31,9 +31,22 @@ pub enum LibraryItem {
     Pattern {
         kind: PatternNodeKind,
     },
+    /// A bitmap or vector image explicitly included in a package's library scan
+    ImageResource {
+        package: String,
+        resource: String,
+        file: String,
+        author: String,
+        tags: String,
+        user_data: String,
+    },
     /// An environment image
     Bitmap {
         resource: String,
+    },
+    /// A bundled HDR panorama for the 3D viewport.
+    Environment {
+        file: String,
     },
 }
 
@@ -45,6 +58,7 @@ impl LibraryItem {
             Self::Node { def } if def == "dot" => LibraryCanvas::Any,
             Self::Operation { .. } | Self::FunctionInstance { .. } => LibraryCanvas::Function,
             Self::Pattern { .. } => LibraryCanvas::Pattern,
+            Self::Environment { .. } => LibraryCanvas::View3d,
             _ => LibraryCanvas::Material,
         }
     }

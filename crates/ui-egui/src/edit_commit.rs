@@ -1,13 +1,20 @@
 //! Maps a control's edit events onto the commands and undo groups they run.
 
-use craft_behavior::value::{EditEvent, EditEvents, Mixed};
+use craft_behavior::value::{EditEvent, EditEvents, GestureId, Mixed};
 
 use crate::MaterialCraftApp;
+
+mod gesture_run;
+
+pub(crate) use gesture_run::GestureRun;
 
 /// Runs `command` for each event in order, closing the undo group as the event says, and returns the result of
 /// the last command it ran. `Begin` closes the open group; `Update` runs the command; `Commit` runs it, then
 /// closes the group; `Cancel` rolls back the gesture's merged edit, or without one runs the command with the prior
 /// value, then closes the group; `Set` closes the group, runs the command, and closes it again.
+///
+/// A `Commit` that repeats the gesture's last run [`GestureRun`] only closes the group: the document already holds
+/// that value, and running it again would mark the document changed and restart the cook for the value shown.
 pub(crate) fn send<T>(
     app: &mut MaterialCraftApp,
     events: &EditEvents<T>,
@@ -17,13 +24,22 @@ pub(crate) fn send<T>(
     let mut last = None;
     for event in events.iter() {
         match event {
-            EditEvent::Begin { .. } => app.session.finish_edit(),
-            EditEvent::Update { value, .. } => last = app.run(command, params(value)),
-            EditEvent::Commit { after, .. } => {
-                last = app.run(command, params(after));
+            EditEvent::Begin { .. } => {
+                app.gesture_run = None;
+                app.session.finish_edit();
+            }
+            EditEvent::Update { id, value, .. } => last = run_in_gesture(app, *id, command, params(value)),
+            EditEvent::Commit { id, after, .. } => {
+                let params = params(after);
+                if !GestureRun::repeats(app, *id, command, &params) {
+                    last = app.run(command, params);
+                }
+                app.gesture_run = None;
                 app.session.finish_edit();
             }
             EditEvent::Cancel { before, .. } => {
+                app.gesture_run = None;
+
                 // Setting the old value back cannot undo all a drag did (a seed drag also clears the seed function)
                 if !app.session.cancel_edit()
                     && let Some(Mixed::Same(before)) = before
@@ -32,11 +48,24 @@ pub(crate) fn send<T>(
                 }
                 app.session.finish_edit();
             }
-            EditEvent::Set { after, .. } => last = run_alone(app, command, params(after)),
+            EditEvent::Set { after, .. } => {
+                app.gesture_run = None;
+                last = run_alone(app, command, params(after));
+            }
             _ => {}
         }
     }
     last
+}
+
+/// Runs a gesture's `Update` and remembers it when it edited the document, for [`GestureRun::repeats`]. A run that
+/// failed or left the revision alone (a view setting) is not remembered, so its `Commit` runs as before.
+fn run_in_gesture(app: &mut MaterialCraftApp, gesture: GestureId, command: &str, params: serde_json::Value) -> Option<serde_json::Value> {
+    let before = app.session.revision();
+    let result = app.run(command, params.clone());
+    let revision = app.session.revision();
+    app.gesture_run = (result.is_some() && revision != before).then(|| GestureRun { gesture, command: command.to_owned(), params, revision });
+    result
 }
 
 /// Text typed into a [`commit_only`] field and not committed yet, with the command and parameters that commit it to the
@@ -210,6 +239,97 @@ mod tests {
 
         let renamed = renamed["result"]["folder"].as_str().unwrap();
         assert_eq!(app.session.pkg.folder_descriptions.get(renamed).map(String::as_str), Some("Typed"));
+    }
+
+    /// Adds a Levels node and returns its id.
+    fn levels_node(app: &mut MaterialCraftApp) -> u64 {
+        app.run("graph.node.add", json!({"def": "levels"})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    /// Sends the events of the node's Input low slider.
+    fn slide(app: &mut MaterialCraftApp, node: u64, events: &EditEvents<f64>) {
+        let _ = send(app, events, "graph.node.param", |v| json!({"id": node, "param": "in_low", "value": [v, v, v, v]}));
+    }
+
+    fn in_low(app: &MaterialCraftApp, node: u64) -> Option<materialcraft_engine::core::Value> {
+        app.session.graph().unwrap().node(materialcraft_engine::core::NodeId(node)).unwrap().params.get("in_low").cloned()
+    }
+
+    /// Begins a drag of the node's slider and moves it to `value` in the first pass, then marks the cook for that
+    /// value as started. Returns the value shown.
+    fn drag(app: &mut MaterialCraftApp, node: u64, gesture: GestureId, value: f64) -> Option<materialcraft_engine::core::Value> {
+        let mut events = EditEvents::new();
+        events.push(EditEvent::begin(gesture, Mixed::Same(0.0), "Input low".into(), None));
+        events.push(EditEvent::update(gesture, value));
+        slide(app, node, &events);
+        app.session.dirty = false;
+        in_low(app, node)
+    }
+
+    /// Releasing a slider at the value its last move already ran changes nothing, so the cook for that value keeps
+    /// running (a dirty session is what makes `cook::drive` cancel it), and the gesture is still one undo step.
+    #[test]
+    fn releasing_a_slider_at_the_value_shown_keeps_its_cook_and_one_undo_step() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let node = levels_node(&mut app);
+        let steps = app.session.history().len();
+        let gesture = GestureId::new(1);
+        let shown = drag(&mut app, node, gesture, 0.3);
+        let revision = app.session.revision();
+
+        let mut release = EditEvents::new();
+        release.push(EditEvent::commit(gesture, Mixed::Same(0.0), 0.3));
+        slide(&mut app, node, &release);
+
+        assert!(!app.session.dirty, "the release restarted the cook for the value shown");
+        assert_eq!(app.session.revision(), revision);
+        assert_eq!(in_low(&app, node), shown);
+        let history = app.session.history();
+        assert_eq!(history.len(), steps + 1);
+        assert_eq!(history.last().map(String::as_str), Some("Set parameter"));
+
+        // The release closed the step: the next edit of the parameter is a step of its own
+        app.run("graph.node.param", json!({"id": node, "param": "in_low", "value": [0.5, 0.5, 0.5, 0.5]})).unwrap();
+        assert_eq!(app.session.history().len(), steps + 2);
+    }
+
+    /// A move in the release's own pass folds into the `Commit` and never ran, so the release runs it.
+    #[test]
+    fn a_release_that_carries_a_new_value_runs_it_in_the_gestures_undo_step() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let node = levels_node(&mut app);
+        let steps = app.session.history().len();
+        let gesture = GestureId::new(1);
+        let shown = drag(&mut app, node, gesture, 0.3);
+
+        let mut release = EditEvents::new();
+        release.push(EditEvent::update(gesture, 0.6));
+        release.push(EditEvent::commit(gesture, Mixed::Same(0.0), 0.6));
+        assert_eq!(release.len(), 1, "the move folds into the commit");
+        slide(&mut app, node, &release);
+
+        assert!(app.session.dirty);
+        assert_ne!(in_low(&app, node), shown);
+        assert_eq!(app.session.history().len(), steps + 1);
+    }
+
+    /// Another edit between the last move and the release (an agent, an undo) means the document no longer holds the
+    /// released value, so the release sets it again.
+    #[test]
+    fn a_release_after_another_edit_sets_its_value_again() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let node = levels_node(&mut app);
+        let gesture = GestureId::new(1);
+        let shown = drag(&mut app, node, gesture, 0.3);
+        app.run("graph.node.param", json!({"id": node, "param": "in_low", "value": [0.9, 0.9, 0.9, 0.9]})).unwrap();
+        app.session.dirty = false;
+
+        let mut release = EditEvents::new();
+        release.push(EditEvent::commit(gesture, Mixed::Same(0.0), 0.3));
+        slide(&mut app, node, &release);
+
+        assert!(app.session.dirty);
+        assert_eq!(in_low(&app, node), shown);
     }
 
     #[test]

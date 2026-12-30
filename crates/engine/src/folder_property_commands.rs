@@ -24,9 +24,11 @@ fn target<'a>(session: &Session, parameters: &'a Value) -> Result<(u64, &'a str)
 
 fn properties(session: &mut Session, parameters: &Value) -> Result<Value> {
     let (document, folder) = target(session, parameters)?;
-    Ok(json!({"document": document, "folder": folder, "identifier": folder.rsplit('/').next().unwrap_or(folder),
+    Ok(
+        json!({"document": document, "folder": folder, "parent": folder.rsplit_once('/').map_or("", |(parent, _)| parent), "identifier": folder.rsplit('/').next().unwrap_or(folder),
         "description": session.package(document)?.folder_descriptions.get(folder).map(String::as_str).unwrap_or(""),
-        "reserved": folder.eq_ignore_ascii_case("Resources")}))
+        "reserved": folder.eq_ignore_ascii_case("Resources")}),
+    )
 }
 
 fn attributes(session: &mut Session, parameters: &Value) -> Result<Value> {

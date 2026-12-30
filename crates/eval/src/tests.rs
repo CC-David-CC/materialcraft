@@ -1,4 +1,5 @@
 mod font_resource;
+mod material_outputs;
 mod switch;
 
 use crate::{cache_key::graph_tree_hash, graph_instance::instances_reach};
@@ -424,6 +425,10 @@ fn cached_instances_distinguish_fixed_and_bound_integer_arguments() {
     let (parent, instance) = instancing("Parent", "Selector");
     let mut child = Graph::new("Selector");
     child.exposed.push(ExposedParameter {
+        user_data: String::new(),
+        widget: None,
+        visible_if: String::new(),
+        option_values: Vec::new(),
         connectable: false,
         id: "index".into(),
         label: "Index".into(),
@@ -458,6 +463,7 @@ fn cached_instances_distinguish_fixed_and_bound_integer_arguments() {
             node.bindings.remove("index");
         }
         let result = cook(&package, 0, &options, &cache);
+
         assert_eq!(result.nodes[&instance].error, None);
         assert_eq!(result.nodes[&instance].outputs[0].as_value(), Some(&Value::Float(if bound { -5.0 } else { 4_294_967_296.0 })));
     }
@@ -480,6 +486,10 @@ fn assert_instance_angle_precision(argument: Value) {
     let (parent, instance) = instancing("Parent", "Angle");
     let mut child = Graph::new("Angle");
     child.exposed.push(ExposedParameter {
+        user_data: String::new(),
+        widget: None,
+        visible_if: String::new(),
+        option_values: Vec::new(),
         id: "turn".into(),
         label: "Turn".into(),
         default: argument.clone(),
@@ -536,8 +546,10 @@ fn assert_instance_angle_precision(argument: Value) {
             node.bindings.remove("turn");
         }
         let result = cook(&package, 0, &options, &cache);
+
         assert_eq!(result.nodes[&instance].error, None);
         let red = result.image(instance, 0).unwrap().get(0, 0, false)[0];
+
         assert_eq!(red.to_bits(), if bound { (-0.0_f32).to_bits() } else { 0x343b_bd2e }, "{argument:?}, explicit {explicit}, bound {bound}");
     }
 }
@@ -585,6 +597,52 @@ fn instancing(name: &str, target: &str) -> (Graph, NodeId) {
     let o = g.add_node("output", [100.0, 0.0]);
     g.connect(inst, "output", o, "input").unwrap();
     (g, inst)
+}
+
+#[test]
+fn external_static_images_survive_reseeding_but_refresh_with_their_source() {
+    let (mut parent, instance) = instancing("Parent", "External");
+    parent.node_mut(instance).unwrap().instance = Some(materialcraft_core::GraphInstance {
+        package: "library".into(),
+        graph: "External".into(),
+        label: String::new(),
+        inputs: Vec::new(),
+        outputs: vec![materialcraft_core::GraphPort { identifier: "output".into(), type_code: 1 }],
+        defaults: Default::default(),
+    });
+    let mut library = Package::new("library");
+    let mut child = Graph::new("External");
+    let source = child.add_node("uniform", [0.0; 2]);
+    let output = child.add_node("output", [0.0; 2]);
+    child.connect(source, "output", output, "input").unwrap();
+    library.graphs.push(child);
+    let mut package = Package::new("Parent");
+    package.graphs.push(parent);
+    package.dependencies.insert("library".into(), std::sync::Arc::new(library));
+    let cache = Mutex::new(Cache::default());
+    let mut options = Options::new(&no_res);
+    let initial = cook(&package, 0, &options, &cache);
+
+    assert!(initial.nodes[&instance].error.is_none(), "{:?}", initial.nodes[&instance].error);
+
+    package.graphs[0].seed += 1;
+    let changed = cook(&package, 0, &options, &cache);
+
+    assert!(changed.nodes[&instance].cached);
+    assert_ne!(initial.nodes[&instance].base.seed, changed.nodes[&instance].base.seed);
+    assert_eq!(changed.nodes[&instance].output_base(0).unwrap().seed, changed.nodes[&instance].base.seed);
+    assert_eq!(initial.image(instance, 0), changed.image(instance, 0));
+
+    options.environment.time_seconds += 1.0;
+
+    assert!(cook(&package, 0, &options, &cache).nodes[&instance].cached);
+
+    let library = std::sync::Arc::make_mut(package.dependencies.get_mut("library").unwrap());
+    library.graphs[0].node_mut(source).unwrap().params.insert("color".into(), materialcraft_core::Value::Color([0.21, 0.47, 0.34, 1.0]));
+    let replaced = cook(&package, 0, &options, &cache);
+
+    assert!(!replaced.nodes[&instance].cached);
+    assert_ne!(initial.image(instance, 0), replaced.image(instance, 0));
 }
 
 #[test]
@@ -1771,6 +1829,7 @@ fn input_change_recooks_only_readers() {
     let (mut p, noise, blur, out) = sample();
     let reader = p.graphs[0].add_node("pixel_processor", [0.0, 100.0]);
     let get_a = FunctionNode {
+        portal: None,
         missing: None,
         missing_data: String::new(),
         instance: None,
@@ -1791,6 +1850,7 @@ fn input_change_recooks_only_readers() {
     let mut opts = Options::new(&no_res);
     opts.overrides.insert("a".into(), Value::Float(0.25));
     let first = cook(&p, 0, &opts, cache);
+
     assert!(first.nodes.values().all(|r| r.error.is_none() && !r.cached));
     opts.overrides.insert("a".into(), Value::Float(0.75));
     let second = cook(&p, 0, &opts, cache);
@@ -1798,6 +1858,36 @@ fn input_change_recooks_only_readers() {
         assert!(second.nodes[&id].cached, "node {} does not read `a`", id.0);
     }
     assert!(!second.nodes[&reader].cached, "the reader must re-cook");
+}
+
+#[test]
+fn a_nested_cook_releases_oversized_host_inputs_after_their_last_reader() {
+    let (mut package, source, filter, output) = sample();
+    let graph = &mut package.graphs[0];
+    graph.node_mut(source).unwrap().params.insert("color".into(), Value::Color([0.2, 0.3, 0.4, 1.0]));
+    let second = graph.add_node("levels", [0.0; 2]);
+    graph.connect(source, "output", second, "input").unwrap();
+    let reference = cook(&package, 0, &Options::new(&no_res), &Mutex::new(Cache::new(0)));
+
+    let mut options = Options::new(&no_res);
+    options.depth = 1;
+    options.only = Some(vec![output, second]);
+    let cache = Mutex::new(Cache::new(1));
+    let produced = Mutex::new(None);
+    let finished = |id, result: &NodeResult| {
+        if id == source {
+            *produced.lock().unwrap() = Some(Arc::downgrade(&result.outputs));
+        }
+    };
+    let observer = CookObserver { focus: None, previous_ms: Default::default(), finished: &finished };
+    options.observer = Some(&observer);
+    let cooked = cook(&package, 0, &options, &cache);
+
+    for id in [output, second] {
+        assert_eq!(cooked.image(id, 0).unwrap(), reference.image(id, 0).unwrap());
+    }
+    assert!(!cooked.nodes.contains_key(&filter));
+    assert!(produced.lock().unwrap().as_ref().unwrap().upgrade().is_none());
 }
 
 #[test]
@@ -1855,6 +1945,74 @@ fn cached_input_fingerprint_tracks_copy_on_write_and_shape() {
     cache.lock().unwrap().clear();
 
     assert_eq!(image_key(&image, &cache), reshaped);
+}
+
+#[test]
+fn preview_preserves_adjacent_lookup_samples_inside_an_instance() {
+    use materialcraft_core::{FunctionGraph, Resource, ResourceBytes, SizeMode};
+
+    // Like the 3D Perlin table, the whole strip fits in a 128-square preview but its width does not
+    let (mut parent, instance) = instancing("Parent", "Lookup");
+    parent.size = [7, 7];
+    let mut child = Graph::new("Lookup");
+    child.size = [7, 7];
+    let bitmap = child.add_node("bitmap", [0.0; 2]);
+    let table = child.node_mut(bitmap).unwrap();
+    table.base.size_mode = SizeMode::Absolute;
+    table.base.size = [10, 4];
+    table.params.insert("resource".into(), Value::Text("table".into()));
+    table.params.insert("color_mode".into(), Value::Bool(false));
+    let output = child.add_node("output", [0.0; 2]);
+    let reader = child.add_node("pixel_processor", [0.0; 2]);
+    let mut function = FunctionGraph::default();
+    let [first, second] = [0.5, 1.5].map(|x| {
+        let pos = function.add_constant(Value::Float2([x / 1024.0, 0.5]));
+        function.add("samplelum", &[pos], Some(Value::Int2([0, 0])))
+    });
+    function.output = Some(function.add("sub", &[second, first], None));
+    let pixel = child.node_mut(reader).unwrap();
+    pixel.base.size_mode = SizeMode::RelativeToParent;
+    pixel.params.insert("function".into(), Value::Function(Box::new(function)));
+    pixel.params.insert("color_mode".into(), Value::Bool(false));
+    child.connect(bitmap, "output", reader, "input0").unwrap();
+    child.connect(reader, "output", output, "input").unwrap();
+    let mut package = Package::new("Lookup preview");
+    package.graphs.extend([parent, child]);
+    package.resources.push(Resource::new("table", "table.bin", ResourceBytes::new(vec![1])));
+    let decode = |_: &str| Some(Image::gray(1024, 16, |x, _| (x % 2) as f32).with_integer_sampling(true));
+    let mut options = Options::new(&decode);
+    options.only = Some(vec![instance]);
+    let cache = Mutex::new(Cache::default());
+    let sample = |options: &Options<'_>| {
+        let cooked = cook(&package, 0, options, &cache);
+        assert_eq!(cooked.nodes[&instance].error, None);
+        cooked.image(instance, 0).unwrap().get_gray(0, 0, false)
+    };
+
+    // The same cache must distinguish a strict cap from a draft that can keep the original table
+    let full = sample(&options);
+    options.max_size = Some(128);
+
+    assert!(sample(&options) < full);
+
+    options.preserve_preview_lookups = true;
+    assert_eq!(sample(&options), full);
+
+    options.preserve_preview_lookups = false;
+    assert!(sample(&options) < full);
+
+    // The bitmap itself still respects the cap when requested directly or too large for the budget
+    options.preserve_preview_lookups = true;
+    options.only = Some(vec![bitmap, reader]);
+    let selected = cook(&package, 1, &options, &cache);
+
+    assert_eq!(selected.image(bitmap, 0).unwrap().width(), 128);
+
+    options.only = Some(vec![reader]);
+    options.max_size = Some(64);
+    let small = cook(&package, 1, &options, &cache);
+
+    assert_eq!(small.image(bitmap, 0).unwrap().width(), 64);
 }
 
 #[test]
@@ -2273,6 +2431,35 @@ fn instanced_seed_field() -> (Package, NodeId, NodeId) {
 }
 
 #[test]
+fn processors_and_nested_outputs_reuse_only_invariant_contexts() {
+    use materialcraft_core::{FunctionGraph, ValueType};
+    let (mut pkg, instance, _) = instanced_seed_field();
+    let cache = Mutex::new(Cache::default());
+    let mut options = Options::new(&no_res);
+    let first = cook(&pkg, 0, &options, &cache);
+    pkg.graphs[0].seed += 1;
+    let second = cook(&pkg, 0, &options, &cache);
+
+    assert_ne!(first.image(instance, 0).unwrap(), second.image(instance, 0).unwrap());
+
+    let pixel = pkg.graphs[1].nodes.iter_mut().find(|n| n.def == "pixel_processor").unwrap();
+    pixel.params.insert("function".into(), Value::Function(Box::new(FunctionGraph::input("$time", ValueType::Float))));
+    let before = cook(&pkg, 0, &options, &cache);
+    options.environment.time_seconds = 0.75;
+    let after = cook(&pkg, 0, &options, &cache);
+
+    assert_ne!(before.image(instance, 0).unwrap(), after.image(instance, 0).unwrap());
+
+    let child = cook(&pkg, 1, &options, &cache);
+    pkg.graphs[1].seed += 1;
+    let reseeded = cook(&pkg, 1, &options, &cache);
+    let pixel = pkg.graphs[1].nodes.iter().find(|n| n.def == "pixel_processor").unwrap().id;
+
+    assert!(reseeded.nodes[&pixel].cached);
+    assert_eq!(reseeded.image(pixel, 0).unwrap(), child.image(pixel, 0).unwrap());
+}
+
+#[test]
 fn an_instanced_graph_resolves_its_own_seed_after_the_instance() {
     use materialcraft_core::ParameterInheritance::{Absolute, RelativeToInput, RelativeToParent};
     let (mut pkg, instance, output) = instanced_seed_field();
@@ -2328,6 +2515,10 @@ fn graph_seed_functions_use_the_child_argument_before_cooking_its_nodes() {
     use materialcraft_core::{ExposedParameter, FunctionGraph, ParameterInheritance, ValueType};
     let (mut package, instance, output) = instanced_seed_field();
     let input = ExposedParameter {
+        user_data: String::new(),
+        widget: None,
+        visible_if: String::new(),
+        option_values: Vec::new(),
         id: "offset".into(),
         label: "Offset".into(),
         default: Value::Int(5),
@@ -2362,6 +2553,7 @@ fn graph_seed_functions_use_the_child_argument_before_cooking_its_nodes() {
         reference.graphs[1].seed = expected;
         let direct = cook(&reference, 1, &options, &cache);
         let nested = cook(&package, 0, &options, &cache);
+
         assert_eq!(nested.nodes[&instance].error, None);
         assert_eq!(nested.image(instance, 0).unwrap().data(), direct.image(output, 0).unwrap().data(), "{mode:?} {input:?}");
     }
@@ -2370,6 +2562,7 @@ fn graph_seed_functions_use_the_child_argument_before_cooking_its_nodes() {
     wrong_type.output = Some(wrong_type.add_constant(Value::Text("invalid".into())));
     package.graphs[1].seed_function = Some(wrong_type);
     let invalid = cook(&package, 0, &options, &cache);
+
     assert!(invalid.nodes[&instance].error.as_deref().unwrap().contains("graph random seed"));
 }
 
@@ -2473,6 +2666,10 @@ fn computed_graph_output_sizes_read_instance_arguments_and_parent_axes() {
     package.graphs[0].size = [5, 4];
     let child = &mut package.graphs[1];
     let input = ExposedParameter {
+        user_data: String::new(),
+        widget: None,
+        visible_if: String::new(),
+        option_values: Vec::new(),
         id: "axes".into(),
         label: "Axes".into(),
         default: Value::Int2([-1, 1]),
@@ -2499,8 +2696,10 @@ fn computed_graph_output_sizes_read_instance_arguments_and_parent_axes() {
         package.graphs[1].relative_output_size = mode;
         package.graphs[0].node_mut(instance).unwrap().params.insert("axes".into(), Value::Int2(axes));
         let result = cook(&package, 0, &options, &cache);
+
         assert_eq!(result.nodes[&instance].error, None);
         let image = result.image(instance, 0).unwrap();
+
         assert_eq!([image.width(), image.height()], expected);
     }
 }
@@ -2772,4 +2971,40 @@ fn a_wide_directional_warp_yields_and_can_be_replaced_mid_node() {
             assert_eq!(cooked.image(warp, 0).unwrap(), sync.image(warp, 0).unwrap());
         }
     }
+}
+
+#[test]
+fn packed_and_expanded_input_keys_match_including_the_final_odd_texel() {
+    let cache = Mutex::new(Cache::default());
+    let mut codes: Vec<_> = (0..257 * 67).map(|i| (i * 31) as u16).collect();
+    let make = |data| Image::from_unorm16(257, 67, Kind::Gray, data, &Limits::default()).unwrap().with_integer_sampling(true);
+    let packed = make(codes.clone());
+    let compact = resident_floats(&packed).is_none();
+    let original = crate::cache_key::image_key(&packed, &cache);
+
+    assert_eq!(resident_floats(&packed).is_none(), compact);
+
+    let expanded = Image::from_data(257, 67, Kind::Gray, packed.data().to_vec(), &Limits::default()).unwrap().with_integer_sampling(true);
+
+    assert_eq!(original, crate::cache_key::image_key(&expanded, &cache));
+
+    *codes.last_mut().unwrap() ^= 1;
+
+    assert_ne!(original, crate::cache_key::image_key(&make(codes), &cache));
+}
+
+#[test]
+fn inherited_root_format_preserves_word_precision() {
+    let mut graph = Graph::new("Inherited format");
+    graph.size = [2; 2];
+    graph.format = materialcraft_core::OutputFormat::Inherit;
+    let uniform = graph.add_node("uniform", [0.0; 2]);
+    graph.node_mut(uniform).unwrap().params.insert("color".into(), Value::Color([1.0 / 65535.0; 4]));
+    let mut package = Package::new("Inherited format");
+    package.graphs.push(graph);
+
+    let cooked = cook(&package, 0, &Options::new(&no_res), &Mutex::new(Cache::default()));
+
+    assert_eq!(cooked.nodes[&uniform].base.format, materialcraft_core::OutputFormat::U16);
+    assert!(cooked.image(uniform, 0).unwrap().get(0, 0, false)[0] > 0.0);
 }

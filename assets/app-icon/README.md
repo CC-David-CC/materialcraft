@@ -15,6 +15,8 @@ full-bleed field, no frame or roundel, with the body running off the tile.
 
 **Tile:** `viewBox="0 0 512 512"`, a rounded square with `rx=112`, clipped. The macOS `.icns` adds
 Apple's transparent margin (tile = 824/1024 of the canvas); Windows and Linux use the tile edge to edge.
+Stable and nightly Mac bundles keep their own `.icns` after launch. Standalone Mac runs
+centre the runtime tile on the same transparent grid.
 
 **Provenance:** the owner's original drawing (2000 px), vectorised with craftrules
 `assets/logo-options/_tools/vectorize_tile.py` at the same settings as the other Crafting App icons

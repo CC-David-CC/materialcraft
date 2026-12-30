@@ -4,6 +4,7 @@ use crate::{
     folder_path,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
@@ -15,7 +16,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Move Explorer item",
             [],
             None,
-            "{graph? index, folder?, resource?, parent?} moves a graph, folder or resource within its package",
+            "{graph? index, folder?, resource?, document? (resource only), parent?} moves a graph, folder or resource within its package",
             has_package,
             move_item
         ),
@@ -97,13 +98,60 @@ pub(crate) fn relocate_in_package(package: &mut materialcraft_core::Package, old
         .into_iter()
         .map(|(path, description)| (if folder_path::contains(old, &path) { replace(&path) } else { path }, description))
         .collect();
+    let mut resource_paths = BTreeMap::new();
     for resource in &mut package.resources {
         if folder_path::contains(old, &resource.folder) {
+            let path = resource.sbs_path();
             resource.folder = replace(&resource.folder);
+            resource_paths.insert(path, resource.sbs_path());
         }
     }
+    remap_resource_urls(package, &resource_paths);
     crate::graph_references::remap(package, &names);
     Ok(json!({"folder": new}))
+}
+
+pub(crate) fn remap_resource_urls(package: &mut materialcraft_core::Package, paths: &BTreeMap<String, String>) {
+    if paths.is_empty() {
+        return;
+    }
+
+    let replacement = |entry: &materialcraft_core::MetadataEntry| {
+        if !entry.package.is_empty() {
+            return None;
+        }
+
+        paths.get(materialcraft_core::metadata_resource_path(entry)?)
+    };
+    let moved = |entry: &materialcraft_core::MetadataEntry| replacement(entry).is_some();
+    for entry in &mut package.metadata {
+        if let Some(path) = replacement(entry) {
+            entry.value.clone_from(path);
+        }
+    }
+    for graph in &mut package.graphs {
+        // Preserve shared graph snapshots unless this graph actually refers to a moved asset
+        if graph.metadata.iter().any(moved) {
+            for entry in &mut graph.metadata {
+                if let Some(path) = replacement(entry) {
+                    entry.value.clone_from(path);
+                }
+            }
+        }
+        if !graph.nodes.iter().filter_map(|node| node.port_metadata.as_ref()).any(|metadata| metadata.entries.iter().any(moved)) {
+            continue;
+        }
+
+        for metadata in graph.nodes.iter_mut().filter_map(|node| node.port_metadata.as_mut()) {
+            if metadata.entries.iter().any(moved) {
+                for entry in &mut std::sync::Arc::make_mut(metadata).entries {
+                    if let Some(path) = replacement(entry) {
+                        entry.value.clone_from(path);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn remove(session: &mut Session, parameters: &Value) -> Result<Value> {
@@ -119,6 +167,14 @@ fn remove(session: &mut Session, parameters: &Value) -> Result<Value> {
                 session.graph -= 1;
             }
         }
+        if session
+            .pkg
+            .resources
+            .iter()
+            .any(|asset| folder_path::contains(folder, &asset.folder) && session.pkg.graphs.iter().any(|graph| graph.icon == asset.name))
+        {
+            return Err(bad("folder.remove", "Clear the graph icons in this folder before removing it"));
+        }
         session.pkg.resources.retain(|resource| !folder_path::contains(folder, &resource.folder));
         session.pkg.folder_descriptions.retain(|path, _| !folder_path::contains(folder, path));
         session.graph = session.graph.min(session.pkg.graphs.len().saturating_sub(1));
@@ -132,27 +188,31 @@ fn remove(session: &mut Session, parameters: &Value) -> Result<Value> {
 
 fn move_item(session: &mut Session, parameters: &Value) -> Result<Value> {
     let parent = strp(parameters, "parent").unwrap_or("");
-    folder_path::require(&session.pkg, parent)?;
     if let Some(name) = strp(parameters, "resource") {
-        folder_path::require_resource_folder(&session.pkg, parent)?;
-        let resource = session.pkg.resource(name).ok_or_else(|| bad("explorer.move", "Resource not found"))?;
+        let document = crate::package_property_commands::document(session, parameters)?;
+        let package = session.package(document)?;
+        folder_path::require_resource_folder(package, parent)?;
+        let resource = package.resource(name).ok_or_else(|| bad("explorer.move", "Resource not found"))?;
         if resource.folder == parent {
             return Ok(json!({"resource": name}));
         }
 
         let path = folder_path::join(parent, name);
-        if session.pkg.folder_paths().contains(&path) {
+        if package.folder_paths().contains(&path) {
             return Err(bad("explorer.move", "The destination already contains a folder with this name"));
         }
 
-        return session.edit("Move resource", |session| {
-            if let Some(resource) = session.pkg.resources.iter_mut().find(|resource| resource.name == name) {
+        let paths = [(resource.sbs_path(), path)].into();
+        return session.edit_package(document, "Move resource", None, |package| {
+            if let Some(resource) = package.resources.iter_mut().find(|resource| resource.name == name) {
                 resource.folder = parent.into();
             }
+            remap_resource_urls(package, &paths);
             Ok(json!({"resource": name}))
         });
     }
 
+    folder_path::require(&session.pkg, parent)?;
     if let Some(index) = parameters.get("graph").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()) {
         folder_path::require_graph_folder(parent)?;
         let graph = session.pkg.graph(index)?;

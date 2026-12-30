@@ -1,7 +1,11 @@
 //! Orbit camera (3D view navigation) and picking rays.
 
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+
+mod ray_caster;
+
+pub use ray_caster::RayCaster;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OrbitCamera {
@@ -95,11 +99,12 @@ impl OrbitCamera {
 
     /// Ray through a viewport point given in normalized device coordinates (-1..1, y up).
     pub fn ray(&self, ndc: Vec2, aspect: f32) -> Ray {
-        let inv = self.view_proj(aspect).inverse();
-        let a = inv * Vec4::new(ndc.x, ndc.y, 0.0, 1.0);
-        let b = inv * Vec4::new(ndc.x, ndc.y, 1.0, 1.0);
-        let (a, b) = (a.truncate() / a.w, b.truncate() / b.w);
-        Ray { origin: a, dir: (b - a).try_normalize().unwrap_or(self.forward()) }
+        self.rays(aspect).ray(ndc)
+    }
+
+    /// The rays of this camera at `aspect`, set up once for many [`RayCaster::ray`] calls.
+    pub fn rays(&self, aspect: f32) -> RayCaster {
+        RayCaster::new(self, aspect)
     }
 
     /// Project a world point to NDC (x, y in -1..1, y up; z depth). None behind the camera.
@@ -112,6 +117,7 @@ impl OrbitCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec4;
 
     #[test]
     fn center_ray_points_at_target_and_projection_inverts() {
@@ -124,6 +130,33 @@ mod tests {
         let r = c.ray(ndc.truncate(), 1.5);
         let to_p = (p - r.origin).normalize();
         assert!(to_p.dot(r.dir) > 0.9999);
+    }
+
+    #[test]
+    fn rays_set_up_once_per_frame_match_the_per_ray_formula() {
+        let cameras = [
+            OrbitCamera::default(),
+            OrbitCamera { target: Vec3::new(0.4, -0.3, 1.2), yaw: 2.7, pitch: -1.2, distance: 3.1, fov: 70.0, scene_radius: 1.4, ortho: false },
+            OrbitCamera { yaw: -0.8, pitch: 0.9, fov: 20.0, ortho: true, ..OrbitCamera::default() },
+        ];
+        for camera in cameras {
+            for aspect in [0.5, 16.0 / 9.0, f32::NAN] {
+                let rays = camera.rays(aspect);
+                let inverse = camera.view_proj(aspect).inverse();
+                for step in 0..21 * 21 {
+                    let ndc = Vec2::new((step % 21) as f32 / 10.0 - 1.0, (step / 21) as f32 / 10.0 - 1.0);
+
+                    // The formula a ray used before the setup moved out of it
+                    let near = inverse * Vec4::new(ndc.x, ndc.y, 0.0, 1.0);
+                    let far = inverse * Vec4::new(ndc.x, ndc.y, 1.0, 1.0);
+                    let (near, far) = (near.truncate() / near.w, far.truncate() / far.w);
+                    let expected = Ray { origin: near, dir: (far - near).try_normalize().unwrap_or(camera.forward()) };
+
+                    assert_eq!(rays.ray(ndc), expected, "{camera:?} at {aspect}, {ndc}");
+                }
+                assert_eq!((rays.eye(), rays.forward()), (camera.eye(), camera.forward()));
+            }
+        }
     }
 
     #[test]

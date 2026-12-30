@@ -7,13 +7,21 @@ pub mod project;
 pub mod sbs;
 mod svg;
 
+mod dds_export;
 mod dds_image;
 mod depth;
 mod file;
 mod format_error;
 mod guard;
 mod image;
+mod layered_psd;
+mod psd_item;
+mod resource_details;
+mod resource_kind;
+pub use resource_details::{ResourceDetails, resource_details};
+pub use resource_kind::{ResourceKind, resource_kind, validate_graph_icon, validate_image_replacement};
 
+pub use dds_export::DdsExport;
 pub use depth::Depth;
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{StagedFile, write_atomic};
@@ -21,11 +29,13 @@ pub use file::{output_name, safe_file_name};
 pub use format_error::FormatError;
 pub(crate) use guard::guard;
 pub use image::{decode, decode_with_color_space, encode};
+pub use layered_psd::encode_layered_psd;
+pub use psd_item::PsdItem;
 
 pub type Result<T> = std::result::Result<T, FormatError>;
 pub(crate) const MAX_RESOURCE: u64 = 256 << 20;
 pub const EXPORT_FORMATS: &[(&str, &str)] =
-    &[("png", "PNG"), ("jpg", "JPEG"), ("tga", "TGA"), ("bmp", "BMP"), ("webp", "WEBP"), ("exr", "OpenEXR"), ("hdr", "Radiance HDR")];
+    &[("png", "PNG"), ("jpg", "JPEG"), ("tga", "TGA"), ("bmp", "BMP"), ("webp", "WEBP"), ("exr", "OpenEXR"), ("hdr", "Radiance HDR"), ("dds", "DDS")];
 pub const VECTOR_EXTENSIONS: &[&str] = &["svg"];
 pub const VECTOR_FORMATS: &[(&str, &[&str])] = &[("All formats", VECTOR_EXTENSIONS), ("Scalable Vector Graphics", VECTOR_EXTENSIONS)];
 pub const BITMAP_EXTENSIONS: &[&str] = &["dds", "webp", "gif", "hdr", "exr", "jpg", "jif", "jpeg", "jpe", "pgm", "png", "tif", "tiff", "tga", "targa", "bmp"];

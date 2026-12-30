@@ -1,5 +1,8 @@
+mod uniform_sample;
+
 use craft_texture::{Image, Kind};
 use materialcraft_core::OutputFormat;
+pub(crate) use uniform_sample::UniformSample;
 
 /// Resample one stored input level at destination pixel centers.
 pub fn resize_input_level(image: &Image, width: u32, height: u32, format: OutputFormat, tiling: [bool; 2]) -> Image {
@@ -7,7 +10,7 @@ pub fn resize_input_level(image: &Image, width: u32, height: u32, format: Output
 }
 
 /// Leave each axis within one doubling or halving for the final two-dimensional filter.
-pub(crate) fn next_filter_size(current: (u32, u32), target: (u32, u32)) -> (u32, u32) {
+pub fn next_filter_size(current: (u32, u32), target: (u32, u32)) -> (u32, u32) {
     let advance = |now: u32, end: u32| {
         if now.saturating_mul(2) < end {
             now.saturating_mul(2)
@@ -23,10 +26,12 @@ pub(crate) fn next_filter_size(current: (u32, u32), target: (u32, u32)) -> (u32,
 
 /// Resize a raster bound directly to an input, converting its channels after the first sampling pass.
 pub fn resize_bound_image(image: Image, size: (u32, u32), kind: Kind, source: OutputFormat, output: OutputFormat, tiling: [bool; 2]) -> Image {
-    resize_stored_levels(image, size, kind, source, output, tiling, |current, target| {
-        let next = |from: u32, to: u32| if from < to { from.saturating_mul(2).min(to) } else { from.div_ceil(2).max(to) };
-        (next(current.0, target.0), next(current.1, target.1))
-    })
+    resize_stored_levels(image, size, kind, source, output, tiling, next_bound_size)
+}
+
+pub(crate) fn next_bound_size(current: (u32, u32), target: (u32, u32)) -> (u32, u32) {
+    let next = |from: u32, to: u32| if from < to { from.saturating_mul(2).min(to) } else { from.div_ceil(2).max(to) };
+    (next(current.0, target.0), next(current.1, target.1))
 }
 
 /// A graph connection uses the same final two-axis filter as an atomic node input.
@@ -69,52 +74,15 @@ fn resize_stored_levels(
 }
 
 /// Value and pattern functions filter stored channel levels using full-precision texel fractions.
-pub(crate) fn sample_uniform(image: &Image, uv: [f32; 2], format: OutputFormat, bilinear: bool, repeat: bool) -> [f32; 4] {
-    if !uv.iter().all(|v| v.is_finite()) {
+pub fn sample_uniform(image: &Image, uv: [f32; 2], format: OutputFormat, bilinear: bool, repeat: bool) -> [f32; 4] {
+    let Some(sample) = UniformSample::new([image.width(), image.height()], uv, bilinear, repeat) else {
         return [0.0, 0.0, 0.0, 1.0];
+    };
+    let mut pixels = [[0.0; 4]; 4];
+    for (&[x, y], pixel) in sample.texels().iter().zip(&mut pixels) {
+        *pixel = image.get(i64::from(x), i64::from(y), false);
     }
-    let offset = if bilinear { 0.5 } else { 0.0 };
-    let axis = |v: f32, size: u32| {
-        let extent = size as f32;
-        let scaled = v * extent;
-        if !repeat {
-            // Clamp the tap indices. Even four reads of one corner retain their original filter weights.
-            let texel = if scaled.is_finite() { scaled - offset } else { scaled.signum() * extent };
-            let first = texel.floor();
-            return (first.clamp(-1.0, extent) as i64, texel - first);
-        }
-        // At extreme magnitudes the UV is a whole number of repeats. Keep neighboring indices bounded.
-        let texel = if scaled.is_finite() { scaled - offset } else { -offset };
-        let first = texel.floor();
-        // A nearest read exactly on a negative texel boundary belongs to the preceding texel.
-        let previous = !bilinear && texel < 0.0 && texel == first;
-        ((first % extent) as i64 - i64::from(previous), texel - first)
-    };
-    let (x, dx) = axis(uv[0], image.width());
-    let (y, dy) = axis(uv[1], image.height());
-    let levels = match format {
-        OutputFormat::U8 => Some(255.0_f32),
-        OutputFormat::U16 => Some(65535.0_f32),
-        _ => None,
-    };
-    let fetch = |x, y| {
-        let pixel = image.get(x, y, repeat);
-        levels.map_or(pixel, |maximum| pixel.map(|v| (v * maximum).round()))
-    };
-    let a = fetch(x, y);
-    let filtered = if bilinear {
-        let b = fetch(x + 1, y);
-        let c = fetch(x, y + 1);
-        let d = fetch(x + 1, y + 1);
-        std::array::from_fn(|i| {
-            let top = a[i] * (1.0 - dx) + b[i] * dx;
-            let bottom = c[i] * (1.0 - dx) + d[i] * dx;
-            top * (1.0 - dy) + bottom * dy
-        })
-    } else {
-        a
-    };
-    levels.map_or(filtered, |maximum| filtered.map(|v| v * maximum.recip()))
+    sample.filter(pixels, format)
 }
 
 /// Bilinear texture filtering. Untiled axes clamp unless the caller supplies a border color.

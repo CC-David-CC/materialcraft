@@ -1,13 +1,19 @@
+use std::sync::Arc;
+
 use materialcraft_engine::core::{NodeId, OutputFormat};
-use materialcraft_engine::image::Image;
+use materialcraft_engine::eval::NodeOutput;
 
 use super::picture_source::{PictureSource, picture};
+use super::shown_image::ShownImage;
+#[cfg(not(target_arch = "wasm32"))]
+use super::suspended_preview::SuspendedPreview;
 use crate::MaterialCraftApp;
 
 /// The image the 2D view shows this frame
+#[derive(Clone)]
 pub(super) struct Shown {
     pub(super) node: NodeId,
-    pub(super) image: Image,
+    pub(super) image: ShownImage,
     /// Display and navigation extent for the current request. The cooked image retains its original size
     pub(super) size: [u32; 2],
     /// Identifies the cooked image: its result, its size and its port
@@ -21,11 +27,84 @@ pub(super) struct Shown {
 }
 
 impl Shown {
+    fn picture(app: &MaterialCraftApp, node: NodeId, port: usize) -> Option<(&materialcraft_engine::eval::NodeResult, PictureSource)> {
+        let graph = super::pinned_image::graph(app);
+        if graph == materialcraft_engine::GraphTarget::active(&app.session) {
+            return picture(app, node, port);
+        }
+
+        if graph.document != app.session.document_id {
+            return None;
+        }
+
+        Some((app.session.preview_cooked(graph.graph)?.nodes.get(&node)?, PictureSource::Accepted))
+    }
+
+    fn image_port(outputs: &[NodeOutput], port: usize) -> usize {
+        if outputs.get(port).is_some_and(|output| !output.is_value()) { port } else { 0 }
+    }
+
+    /// Asks for the host pixels of a device image the window cannot draw on its device; one it can draw stays there
+    pub(super) fn request_host(app: &mut MaterialCraftApp, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !app.cooker.suspended {
+            app.view2d.suspended_preview = None;
+        }
+
+        let Some((node, port)) = super::pinned_image::target(app) else { return };
+        let Some((result, _)) = Self::picture(app, node, port) else { return };
+        if let Some(output @ NodeOutput::Device(image)) = result.outputs.get(Self::image_port(&result.outputs, port))
+            && !app.view2d.device_shows(image, &app.session.view2d)
+            && image.host_pending()
+        {
+            if output.is_thumbnail() {
+                #[cfg(not(target_arch = "wasm32"))]
+                if app.cooker.suspended {
+                    let image = image.clone();
+                    SuspendedPreview::request(app, ctx, image);
+                }
+
+                return;
+            }
+
+            let (ctx, viewport) = (ctx.clone(), ctx.viewport_id());
+            image.request_host(move || ctx.request_repaint_of(viewport));
+        }
+    }
+
+    pub(super) fn first_available_port(app: &MaterialCraftApp, node: NodeId) -> Option<usize> {
+        let (result, _) = Self::picture(app, node, 0)?;
+        if result.outputs.len() == 1 {
+            return Self::from_target(app, node, 0).map(|_| 0);
+        }
+
+        crate::graph::visible_node_outputs(app, node)
+            .map(|(port, _)| port)
+            .find(|&port| result.outputs.get(port).is_some_and(|output| !output.is_value()) && Self::from_target(app, node, port).is_some())
+    }
+
     pub(super) fn current(app: &MaterialCraftApp) -> Option<Shown> {
-        let (node, port) = app.session.view2d_target()?;
-        let (result, source) = picture(app, node, port)?;
-        let get = |port: usize| result.outputs.get(port)?.as_image().map(|image| (port, image));
-        let (port, image) = get(port).or_else(|| get(0))?;
+        super::pinned_image::target(app).and_then(|(node, port)| Self::from_target(app, node, port)).or_else(|| app.view2d.pinned.as_ref()?.image.clone())
+    }
+
+    fn from_target(app: &MaterialCraftApp, node: NodeId, port: usize) -> Option<Shown> {
+        let (result, source) = Self::picture(app, node, port)?;
+
+        // Draw a resident image without waiting for a host copy
+        let port = Self::image_port(&result.outputs, port);
+        let (image, thumbnail) = match result.outputs.get(port)? {
+            NodeOutput::Device(image) if app.view2d.device_shows(image, &app.session.view2d) => (ShownImage::Device(Arc::clone(image)), false),
+            #[cfg(not(target_arch = "wasm32"))]
+            NodeOutput::Device(image) if app.cooker.suspended && image.ready_host().is_none() => {
+                let held = app.view2d.suspended_preview.as_ref().filter(|held| held.source.ptr_eq(&Arc::downgrade(image)))?;
+
+                // Even a same-size card has lost precision in the RGBA8 conversion
+                (ShownImage::Host(held.pixels.get()?.clone()?), true)
+            }
+            output => (ShownImage::Host(output.ready_image()?.clone()), false),
+        };
+
+        let pixels = image.size();
         let base = result.output_base(port)?;
         let format = base.format;
         let levels = match format {
@@ -33,24 +112,35 @@ impl Shown {
             OutputFormat::Inherit | OutputFormat::U16 => Some(u32::from(u16::MAX)),
             OutputFormat::F16 | OutputFormat::F32 => None,
         };
-        // The cooked key alone does not name the size or the port
-        let key = result.key ^ u64::from(image.width()).rotate_left(16) ^ u64::from(image.height()) ^ (port as u64).wrapping_mul(0x9e37);
 
-        let parent = app.session.graph().ok()?.parent_size_px();
-        let pixels = [image.width(), image.height()];
-        let (size, refining_to) = if source == PictureSource::Exact {
-            (pixels, None)
+        // Distinguish a same-size card from the full-precision image that replaces it
+        const THUMBNAIL_BIT: u32 = u64::BITS - 1;
+        const PORT_HASH_MULTIPLIER: u64 = 0x9e37;
+        let dimensions = u64::from(pixels[0]).rotate_left(u16::BITS) ^ u64::from(pixels[1]);
+        let key = result.key ^ dimensions ^ (port as u64).wrapping_mul(PORT_HASH_MULTIPLIER) ^ (u64::from(thumbnail) << THUMBNAIL_BIT);
+
+        let graph = super::pinned_image::graph(app);
+        let parent = graph.get(&app.session).ok()?.parent_size_px();
+        let cooked_parent =
+            if graph.graph == app.session.graph { app.session.cooked.parent_size } else { app.session.preview_cooked(graph.graph)?.parent_size };
+        let changed = cooked_parent.is_some_and(|previous| previous != parent);
+        let (size, refining_to) = if thumbnail {
+            let extent = if changed && base.scales_with_parent { base.parent_extent.at(parent) } else { base.size };
+            (extent, Some(parent))
         } else if source == PictureSource::Draft {
             (base.size, Some(parent))
+        } else if source == PictureSource::Exact {
+            (pixels, None)
         } else if source == PictureSource::Held {
             (pixels, Some(parent))
-        } else if app.session.cooked.parent_size.is_some_and(|previous| previous != parent) {
+        } else if changed {
             let extent = if base.scales_with_parent { base.parent_extent.at(parent) } else { pixels };
             (extent, Some(parent))
         } else {
             (pixels, None)
         };
-        Some(Shown { node, image: image.clone(), size, key, levels, bits: format.bits(), refining_to, draft: source == PictureSource::Draft })
+
+        Some(Shown { node, image, size, key, levels, bits: format.bits(), refining_to, draft: thumbnail || source == PictureSource::Draft })
     }
 
     /// Bits per channel a histogram of this image counts in by default
@@ -63,10 +153,55 @@ impl Shown {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod card;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use materialcraft_engine::core::{Graph, Package, ParameterInheritance, Value};
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn suspended_card_stays_provisional_at_native_size_and_tracks_parent() {
+        use super::card::Card;
+        use materialcraft_engine::{
+            core::SizeMode,
+            image::{Image, Kind},
+            nodes::atomic::MaterialImage,
+        };
+
+        let mut graph = Graph::new("Preview");
+        graph.size = [6; 2];
+        graph.format = OutputFormat::F32;
+        let node = graph.add_node("uniform", [0.0; 2]);
+        graph.node_mut(node).unwrap().base.size_mode = SizeMode::RelativeToParent;
+        let mut package = Package::new("Preview");
+        package.graphs.push(graph);
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::Session::new(package), crate::UiState::default());
+        app.session.view2d.node = Some(node);
+        app.session.cook();
+        let image = Arc::new(MaterialImage::new([64; 2], Kind::Color, OutputFormat::F32, Arc::new(Card), || None));
+        let result = app.session.cooked.nodes.get_mut(&node).unwrap();
+        result.outputs = Arc::new(vec![NodeOutput::Device(image.clone())]);
+        app.cooker.suspended = true;
+        app.view2d.suspended_preview = Some(SuspendedPreview {
+            source: Arc::downgrade(&image),
+            pixels: Arc::new(std::sync::OnceLock::from(Some(Image::filled(64, 64, Kind::Color, [1.0; 4])))),
+        });
+        let card = Shown::current(&app).unwrap();
+        assert_eq!(card.size, card.image.size());
+        assert!(card.draft && card.refining_to.is_some());
+        app.session.graph_mut().unwrap().size = [7, 8];
+        let resized = Shown::current(&app).unwrap();
+        assert_eq!(resized.size, app.session.graph().unwrap().parent_size_px());
+        assert_eq!(resized.image.size(), card.image.size());
+        app.session.graph_mut().unwrap().size = [6; 2];
+        image.host().unwrap();
+        let exact = Shown::current(&app).unwrap();
+        assert_ne!(card.key, exact.key);
+        assert!(!exact.draft && exact.refining_to.is_none());
+    }
 
     #[test]
     fn a_resized_instance_previews_each_port_at_its_own_extent() {
@@ -97,7 +232,7 @@ mod tests {
             app.session.view2d.port = port;
             let shown = Shown::current(&app).unwrap();
             let exact = oracle.image(instance, port).unwrap();
-            assert_eq!([shown.image.width(), shown.image.height()], [16, 8], "both source textures had the same extent");
+            assert_eq!(shown.image.size(), [16, 8], "both source textures had the same extent");
             assert_eq!(shown.size, [exact.width(), exact.height()]);
             assert_eq!(shown.refining_to, Some([16, 32]));
         }
@@ -121,8 +256,8 @@ mod tests {
         let exact = oracle.image(source, 0).unwrap();
 
         assert_eq!(preview.size, [exact.width(), exact.height()]);
-        assert_eq!(preview.size[0], preview.image.width());
-        assert!(preview.size[1] > preview.image.height());
+        assert_eq!(preview.size[0], preview.image.size()[0]);
+        assert!(preview.size[1] > preview.image.size()[1]);
     }
 
     #[test]
@@ -146,7 +281,7 @@ mod tests {
             app.session.view2d.node = Some(id);
             let preview = Shown::current(&app).unwrap();
             let exact = oracle.image(id, 0).unwrap();
-            assert!(exact.width() < preview.image.width());
+            assert!(exact.width() < preview.image.size()[0]);
             assert_eq!(preview.size, [exact.width(), exact.height()]);
         }
     }

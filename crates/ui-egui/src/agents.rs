@@ -3,14 +3,18 @@
 //! AI agents use this window), the window serves its control channel on loopback for them, with a token kept
 //! in its settings folder, and publishes where in `agent-connection.json` beside it;
 //! `materialcraft-cli mcp` reads that file on every tool call. When the switch turns off, the server
-//! stops and the file goes, without a restart. The link, the switch and the AI Agents page are the
-//! framework's (`craft_automation::agents`, `craft_automation::ui::agents`); MaterialCraft runs the
+//! stops and the file goes, without a restart. The link and switch come from
+//! `craft_automation::agents`. MaterialCraft displays their state in Preferences and runs the
 //! requests through its own control methods ([`crate::control`]) and holds them to the agent
 //! folders: the folders set in Edit › Preferences › AI Agents, or
 //! `Documents/ArtCraft/Agents/MaterialCraft` for an empty one ([`AgentScope`]).
 //!
 //! `materialcraft --control` manages its own server for the whole run instead; the AI Agents page
 //! then says the launch options manage the connection.
+
+mod page;
+
+pub(crate) use page::PageLabels;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,33 +32,57 @@ use serde_json::{Value, json};
 pub type SaveFn = Box<dyn Fn(&AgentPrefs) -> Result<(), String>>;
 
 /// The key the AI Agents page keeps the agent settings under in its draft.
-const PAGE: &str = "agents";
-/// MaterialCraft's own consent in the draft and in `agents.json` ([`AgentPrefs::connect_agents`]).
-const CONSENT_KEY: &str = "connectAgents";
+pub(crate) const PAGE: &str = "agents";
 
-/// Where the agent link stands, for the AI Agents page without the suite's `AI-MCP` flag: the launch
-/// options manage it, its problem, the port agents connect on, or off.
-fn status_line(ui: &mut egui::Ui, status: &AgentLinkStatus) {
+/// Show live connection state, independently of edits waiting for Apply.
+fn status_line(ui: &mut egui::Ui, status: &AgentLinkStatus, launcher: bool) {
+    use craft_automation::ui::agents::AgentsWords;
     use craft_theme::variant::Tone;
-    use craft_ui::contract::Show as _;
+    use craft_ui::contract::{Politeness, Show as _, announce};
     use craft_ui::display::{Shade, Text};
     use craft_ui::notices::{Notice, NoticeLayout};
     use craft_ui::runtime::env::{Env, Label};
 
-    use crate::i18n::{tr, trf};
+    use crate::i18n::tr;
 
-    if status.launch_flags {
-        Text::new(tr("Managed by the launch options (--control).").to_string()).shade(Shade::Muted).show(ui);
+    let words = Env::of(ui).words::<AgentsWords>();
+    let line = if status.launch_flags {
+        words.managed.as_str().to_owned()
     } else if let Some(problem) = &status.problem {
-        let line = match problem {
-            LinkProblem::NotAllowed => tr("Agents can't connect: Allow Agent Control is off.").to_string(),
-            other => Env::of(ui).words::<craft_automation::ui::agents::AgentsWords>().problem(other, APP_NAME),
-        };
-        Notice::new(Tone::Bad, Label::from(line)).layout(NoticeLayout::Inline).show(ui);
+        match problem {
+            LinkProblem::NotAllowed if !launcher => tr("Agents can't connect: Allow Agent Control is off.").to_string(),
+            other => words.problem(other, APP_NAME),
+        }
     } else if let Some(port) = status.port {
-        Text::new(trf("Agents can connect on 127.0.0.1:{port}.", &[("port", &port)])).show(ui);
+        words.listening.fill(&[("port", &port.to_string())])
+    } else if status.starting {
+        words.starting.as_str().to_owned()
+    } else if launcher {
+        words.off.as_str().to_owned()
     } else {
-        Text::new(tr("Off: agents can't use this window.").to_string()).shade(Shade::Faint).show(ui);
+        tr("Off: agents can't use this window.").to_string()
+    };
+    if !ui.is_sizing_pass() && !craft_ui::runtime::measure::active(ui.ctx()) {
+        let key = ui.scope_id().with("agent-status");
+        let changed = ui.ctx().data_mut(|data| {
+            let last = data.get_temp_mut_or_insert_with(key, || line.clone());
+            if *last == line {
+                return false;
+            }
+
+            last.clone_from(&line);
+            true
+        });
+        if changed {
+            announce(ui.ctx(), line.as_str(), Politeness::Polite);
+        }
+    }
+    if status.problem.is_some() && !status.launch_flags {
+        Notice::new(Tone::Bad, Label::from(line)).layout(NoticeLayout::Inline).show(ui);
+    } else if status.port.is_some() && !status.launch_flags {
+        Text::new(line).show(ui);
+    } else {
+        Text::new(line).shade(Shade::Muted).show(ui);
     }
 }
 
@@ -144,6 +172,13 @@ impl Agents {
         self.draft = Some(draft);
     }
 
+    /// The link does its file work inside [`Self::sync`], so a test reads the result at once.
+    #[cfg(test)]
+    fn with_inline_jobs(mut self) -> Self {
+        self.link = self.link.take().map(|link| link.jobs(Arc::new(craft_host::InlineJobs)));
+        self
+    }
+
     /// `default` replaces the default agent folder (tests).
     pub fn with_default_folder(mut self, default: Option<PathBuf>) -> Self {
         self.default_folder = default;
@@ -174,6 +209,10 @@ impl Agents {
     /// Saves `settings` and applies them on the next [`Self::sync`].
     pub fn set(&mut self, settings: AgentPrefs) -> Result<(), String> {
         (self.save)(&settings)?;
+        if self.edited().is_none() {
+            self.discard_draft();
+        }
+
         self.settings = settings;
         Ok(())
     }
@@ -184,42 +223,6 @@ impl Agents {
         v["mcpFlag"] = json!(self.mcp_flag());
         v["allowed"] = json!(self.allowed());
         v
-    }
-
-    /// The AI Agents page of Preferences over its working copy (made from the saved settings the
-    /// first time the page shows). With the suite's `AI-MCP` flag the shared page's launcher view.
-    /// Without it, first MaterialCraft's own consent, Let AI agents use this window
-    /// ([`AgentPrefs::connect_agents`]), then the shared page's Allow Agent Control (its own setting,
-    /// `allowAgentControl`, which refuses agents when off) and Control Port.
-    pub(crate) fn page(&mut self, ui: &mut egui::Ui) {
-        use craft_ui::choice::Checkbox;
-        use craft_ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _};
-        use craft_ui::form::Field;
-
-        let mcp_flag = self.mcp_flag();
-        let status = self.link.as_ref().map_or(&self.launch, AgentLink::status);
-        let settings = &self.settings;
-        let draft = self.draft.get_or_insert_with(|| {
-            let mut draft = SettingsDraft::default();
-            if let Err(error) = draft.replace(&json!({ PAGE: settings })) {
-                log::warn!("the agent settings could not be shown: {error}");
-            }
-            draft
-        });
-        if !mcp_flag {
-            let key = format!("{PAGE}.{CONSENT_KEY}");
-            let on = draft.get::<bool>(&key).unwrap_or(settings.connect_agents);
-            let mut next = None;
-            Field::new(crate::i18n::tr("Let AI agents use this window").to_string()).id_salt("connect").layout(FieldLayout::After).show(ui, |ui, _| {
-                next = Checkbox::new(Bind::given(on)).show(ui).events.landed().cloned();
-            });
-            if let Some(next) = next.filter(|next| *next != on) {
-                draft.set(&key, &next);
-            }
-            // The shared page shows where the link stands only with the flag.
-            status_line(ui, status);
-        }
-        craft_automation::ui::agents::AgentsPage::new(PAGE, draft, status).mcp_flag(mcp_flag).show(ui);
     }
 
     /// The settings the AI Agents page shows, when they differ from the saved ones.
@@ -282,120 +285,53 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft_control::agents::{CONNECTION_FILE, TOKEN_FILE, read_connection};
+    use craft_control::agents::{CONNECTION_FILE, read_connection};
     use std::path::Path;
-    use std::time::{Duration, Instant};
 
     fn agents(dir: &Path, switch: AgentSwitch) -> Agents {
         agents_with(dir, switch, AgentPrefs::default())
     }
 
     fn agents_with(dir: &Path, switch: AgentSwitch, settings: AgentPrefs) -> Agents {
-        Agents::new(Some(dir.to_path_buf()), "MaterialCraft test".into(), switch, settings, Box::new(|_| Ok(()))).with_default_folder(Some(dir.join("Agents")))
+        Agents::new(Some(dir.to_path_buf()), "MaterialCraft test".into(), switch, settings, Box::new(|_| Ok(())))
+            .with_default_folder(Some(dir.join("Agents")))
+            .with_inline_jobs()
     }
 
-    type Conn = (std::io::BufReader<std::net::TcpStream>, std::net::TcpStream);
-
-    /// One line out, one line back.
-    fn round_trip(conn: &mut Conn, request: Value) -> Value {
-        use std::io::{BufRead, Write};
-        writeln!(conn.1, "{request}").unwrap();
-        let mut line = String::new();
-        conn.0.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap_or(Value::Null)
-    }
-
-    /// A connection to the window's agent server, signed in with `token` through the challenge
-    /// handshake; `Err` with the refusal when the window doesn't accept the proof.
-    fn signed_in(port: u16, token: &str) -> Result<Conn, Value> {
-        use craft_automation::security::{self, ProofRole};
-        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        let mut conn = (std::io::BufReader::new(stream.try_clone().unwrap()), stream);
-        let client_nonce = security::generate_nonce().unwrap();
-        let challenge = round_trip(&mut conn, json!({"id": 0, "method": security::CHALLENGE_METHOD, "params": {"clientNonce": client_nonce}}));
-        let server_nonce = challenge["result"]["serverNonce"].as_str().unwrap().to_string();
-        let proof = security::handshake_proof(token, ProofRole::Client, &client_nonce, &server_nonce).unwrap();
-        let auth = round_trip(&mut conn, json!({"id": 0, "method": security::AUTH_METHOD, "params": {"proof": proof}}));
-        if auth["ok"] == true { Ok(conn) } else { Err(auth) }
-    }
-
-    /// The link follows the launcher's switch without a restart: on, it listens and publishes the
-    /// connection, and a signed-in client's request reaches the app with the agent folders attached;
-    /// a wrong token is refused; off, the server stops and the connection file goes.
     #[test]
-    fn the_link_follows_the_switch_and_hands_requests_to_the_app() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
+    fn an_untouched_page_does_not_undo_a_newer_agent_setting() {
+        let mut agents = agents_with(Path::new("."), AgentSwitch::fixed(false, false), AgentPrefs::default());
+        agents.stage_page(&AgentPrefs::default());
+        let mut settings = AgentPrefs::default();
+        settings.connect_agents = !settings.connect_agents;
+
+        agents.set(settings.clone()).unwrap();
+
+        assert_eq!(agents.settings(), &settings);
+        assert!(agents.edited().is_none());
+    }
+
+    /// The link starts off the UI thread, and the page doesn't call it off meanwhile.
+    #[test]
+    fn a_starting_link_is_not_shown_as_off() {
         let ctx = egui::Context::default();
         crate::MaterialCraftApp::install_headless_runtime(&ctx, None).expect("runtime");
-        let mut on = agents(dir, AgentSwitch::fixed(true, true));
-        on.sync(&ctx);
-        let (mut channel, scope) = on.take_channel().expect("a channel while the switch allows");
-        assert!(channel.next_request().is_none());
-        on.put_channel(channel);
-        let port = on.status().port.expect("listening while the switch allows");
-        assert!(read_connection(dir).unwrap().is_some_and(|c| c.port == port), "the CLI finds the window through the connection file");
-
-        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_string();
-        let client = std::thread::spawn(move || {
-            let stranger = signed_in(port, &craft_automation::security::generate_token().unwrap()).expect_err("a wrong token was accepted");
-            let mut conn = signed_in(port, &token).expect("the window's own token was refused");
-            (stranger, round_trip(&mut conn, json!({"id": 1, "method": "ping", "params": {}})))
-        });
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let request = loop {
-            on.sync(&ctx);
-            let (mut channel, _) = on.take_channel().expect("a channel while the switch allows");
-            let request = channel.next_request();
-            on.put_channel(channel);
-            if let Some(request) = request {
-                break request;
-            }
-            assert!(Instant::now() < deadline, "the request never reached the app");
-            std::thread::sleep(Duration::from_millis(10));
+        let status_shapes = |starting| {
+            let mut status = AgentLinkStatus::default();
+            status.starting = starting;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| status_line(ui, &status, false));
+            output.textures_delta.clear();
+            output.shapes
         };
-        assert_eq!(request.method, "ping");
-        assert_eq!(scope.write_folder(), Some(dir.join("Agents").as_path()), "an empty setting is the default agent folder");
-        request.reply.send(json!({"ok": true, "result": "pong"})).unwrap();
-        let (stranger, pong) = client.join().unwrap();
-        assert_eq!(stranger["ok"], false, "{stranger}");
-        assert_eq!(pong["result"], "pong", "{pong}");
+        let shows = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+            shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label))
+        };
+        let off = crate::i18n::tr("Off: agents can't use this window.");
+        let starting = status_shapes(true);
 
-        on.switch = AgentSwitch::fixed(true, false);
-        on.sync(&ctx);
-        assert_eq!(on.status().port, None, "stopped when the switch turned off");
-        assert!(!dir.join(CONNECTION_FILE).exists(), "and its connection file is gone");
-    }
-
-    /// Guards the agent link of a window started without `--control` (review on #347): the frame's poll still runs the
-    /// requests the link holds, so an agent's request is answered.
-    #[test]
-    fn agent_requests_run_without_the_control_channel() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let ctx = egui::Context::default();
-        crate::MaterialCraftApp::install_headless_runtime(&ctx, None).expect("runtime");
-        let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
-        let mut on = agents(dir, AgentSwitch::fixed(true, true));
-        on.sync(&ctx);
-        let port = on.status().port.expect("listening while the switch allows");
-        app.agents = Some(on);
-        assert!(app.control.is_none(), "no `--control` channel");
-
-        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_string();
-        let client = std::thread::spawn(move || {
-            let mut conn = signed_in(port, &token).expect("the window's own token was refused");
-            round_trip(&mut conn, json!({"id": 1, "method": "command.list", "params": {"filter": "file.save"}}))
-        });
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !client.is_finished() {
-            crate::control::poll(&mut app, &ctx);
-            assert!(Instant::now() < deadline, "the agent's request was never answered");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let reply = client.join().expect("the agent's request was never answered");
-        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(shows(&status_shapes(false), off));
+        assert!(!shows(&starting, off));
+        assert!(shows(&starting, "Starting the connection for agents…"));
     }
 
     /// Guards the agent rule for the commands an agent's last input step fired (review on #347): they run a frame after

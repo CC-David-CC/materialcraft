@@ -71,6 +71,11 @@ impl Session {
         if self.has_package() && document == self.document_id { Some(&self.history) } else { self.documents.get(&document).map(|document| &document.history) }
     }
 
+    /// Successful edits on this document only. Reading, undo and redo leave the count unchanged.
+    pub fn document_edit_count(&self, document: u64) -> Option<u64> {
+        self.document_history(document).map(|history| history.edits)
+    }
+
     pub fn can_undo_document(&self, document: u64) -> bool {
         self.document_history(document).is_some_and(DocumentHistory::can_undo)
     }
@@ -95,7 +100,7 @@ impl Session {
         let label = target.undo(self.history_prefs.undo_limit as usize);
         if label.is_some() {
             self.finish_edit();
-            self.refresh_links();
+            self.refresh_history_links(document);
         }
         Ok(label)
     }
@@ -111,8 +116,23 @@ impl Session {
         let label = target.redo(self.history_prefs.undo_limit as usize);
         if label.is_some() {
             self.finish_edit();
-            self.refresh_links();
+            self.refresh_history_links(document);
         }
         Ok(label)
+    }
+
+    pub(crate) fn refresh_history_links(&mut self, document: u64) {
+        // An instance deleted before migration may exist only in the restored snapshot
+        let restored = if document == self.document_id { Some(&self.pkg) } else { self.documents.get(&document).map(|doc| &doc.pkg) };
+        if let Some(package) = restored
+            && crate::linked_packages::references(package).any(|key| key.starts_with("mcraft://"))
+        {
+            for key in crate::linked_packages::reachable(package, &package.dependencies).filter(|key| key.starts_with("mcraft://")) {
+                if let Some(source) = package.dependencies.get(key) {
+                    self.linked_sources.entry(key.to_owned()).or_insert_with(|| source.clone());
+                }
+            }
+        }
+        self.refresh_links();
     }
 }

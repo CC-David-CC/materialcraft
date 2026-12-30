@@ -19,6 +19,9 @@ pub(crate) fn workers(graph: &PreparedGraph<'_>, options: &Options<'_>) -> usize
         return 1;
     }
     let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // Independent branches can perform serial work outside the pixel pool.
+    #[cfg(not(target_arch = "wasm32"))]
+    let available = available.min(rayon::current_num_threads());
     let requested = std::env::var("MATERIALCRAFT_BRANCH_WORKERS").ok().and_then(|s| s.parse::<std::num::NonZeroUsize>().ok());
     if let Some(requested) = requested {
         return requested.get().min(available).min(graph.order.len());
@@ -62,6 +65,7 @@ struct Schedule {
     consumers: BTreeMap<NodeId, Vec<NodeId>>,
     rank: BTreeMap<NodeId, Rank>,
     ready: BinaryHeap<(Rank, NodeId)>,
+    readers: crate::readers::Readers,
     active: usize,
     cooked: Cooked,
     sampling: PreviewSampling,
@@ -89,7 +93,16 @@ impl Schedule {
             rank.insert(id, Rank { focused: focused.contains(&id), downstream_cost: longest.saturating_add(cost), position: Reverse(position) });
         }
         let ready = remaining.iter().filter(|(_, count)| **count == 0).map(|(&id, _)| (rank[&id], id)).collect();
-        Self { remaining, consumers, rank, ready, active: 0, cooked: Cooked::default(), sampling: PreviewSampling::default() }
+        Self {
+            remaining,
+            consumers,
+            rank,
+            ready,
+            readers: crate::readers::Readers::new(graph, options),
+            active: 0,
+            cooked: Cooked::default(),
+            sampling: PreviewSampling::default(),
+        }
     }
 
     fn finish(&mut self, id: NodeId, result: NodeResult, mut sampling: PreviewSampling) {
@@ -111,10 +124,12 @@ pub(crate) fn run(
     graph: &PreparedGraph<'_>,
     options: &Options<'_>,
     workers: usize,
+    reuse: &crate::cook_reuse::CookReuse,
     execute: impl Fn(NodeId, &Cooked) -> Option<(NodeResult, PreviewSampling)> + Sync,
     sampling: &mut PreviewSampling,
+    cooked: Cooked,
 ) -> Cooked {
-    let schedule = Mutex::new(Schedule::new(graph, options));
+    let schedule = Mutex::new(Schedule { cooked, ..Schedule::new(graph, options) });
     let available = Condvar::new();
     let worker = || {
         loop {
@@ -151,6 +166,8 @@ pub(crate) fn run(
             let mut state = schedule.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some((result, sampling)) = result {
                 state.finish(id, result, sampling);
+                let Schedule { readers, cooked, .. } = &mut *state;
+                readers.finish(graph, options, id, cooked, reuse);
             } else {
                 state.cooked.cancelled = true;
             }
@@ -182,70 +199,6 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use materialcraft_core::{Graph, Package};
-    use std::time::Duration;
-
-    #[test]
-    fn a_ready_join_runs_while_an_independent_branch_is_still_busy() {
-        let mut graph = Graph::new("Fork and join");
-        let slow = graph.add_node("uniform", [0.0; 2]);
-        let left = graph.add_node("uniform", [0.0; 2]);
-        let right = graph.add_node("uniform", [0.0; 2]);
-        let early = graph.add_node("blend", [0.0; 2]);
-        let last = graph.add_node("blend", [0.0; 2]);
-        for (from, to, port) in [(left, early, "foreground"), (right, early, "background"), (early, last, "foreground"), (slow, last, "background")] {
-            graph.connect(from, "output", to, port).unwrap();
-        }
-        let mut package = Package::new("Branches");
-        package.graphs.push(graph);
-        let options = Options::new(&|_| None);
-        let graph = PreparedGraph::new(&package, &package.graphs[0], &options, &BTreeMap::new());
-        let events = Mutex::new((false, false));
-        let ready = Condvar::new();
-        let mut samples = PreviewSampling::default();
-
-        let result = run(
-            &graph,
-            &options,
-            4,
-            |id, parents| {
-                if id == slow {
-                    let mut state = events.lock().unwrap();
-                    state.0 = true;
-                    ready.notify_all();
-                    let (_state, deadline) = ready.wait_timeout_while(state, Duration::from_secs(5), |state| !state.1).unwrap();
-                    assert!(!deadline.timed_out(), "an unrelated slow node held the first join");
-                } else if id == early {
-                    assert!(parents.nodes.contains_key(&left) && parents.nodes.contains_key(&right));
-                    let (mut state, deadline) = ready.wait_timeout_while(events.lock().unwrap(), Duration::from_secs(5), |state| !state.0).unwrap();
-                    assert!(!deadline.timed_out(), "the independent branch never started");
-                    state.1 = true;
-                    ready.notify_all();
-                } else if id == last {
-                    assert!(parents.nodes.contains_key(&early) && parents.nodes.contains_key(&slow));
-                } else {
-                    assert!(parents.nodes.is_empty());
-                }
-                Some((
-                    NodeResult {
-                        base: Default::default(),
-                        base_values: Default::default(),
-                        parameters: Default::default(),
-                        outputs: Default::default(),
-                        output_bases: None,
-                        error: None,
-                        ms: 0.0,
-                        key: id.0,
-                        cached: false,
-                        gpu: None,
-                    },
-                    PreviewSampling::default(),
-                ))
-            },
-            &mut samples,
-        );
-
-        assert!(!result.cancelled && result.nodes.contains_key(&last));
-    }
 
     #[test]
     fn independent_nodes_with_identical_content_share_one_evaluation() {

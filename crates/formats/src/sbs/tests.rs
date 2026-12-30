@@ -589,12 +589,24 @@ fn input_usage_defaults_and_unknown_metadata_stay_unclassified() {
     package.graphs.push(graph);
     let saved = String::from_utf8(write_sbs(&package).unwrap()).unwrap();
     let usage = "<usages><usage><components v=\"RGBA\"/><name v=\"any\"/></usage></usages>";
-    assert_eq!(saved.matches(usage).count(), 3);
-    for xml in [saved.clone(), saved.replace(usage, ""), saved.replace("<name v=\"any\"/>", "<name v=\"futureUsage\"/>")] {
+
+    assert!(!saved.contains("<usages>"));
+
+    // Old project nodes inferred an Any assignment from the absence of port metadata
+    for node in &mut package.graphs[0].nodes {
+        node.port_metadata = None;
+        node.params.remove("usage");
+    }
+    let legacy = String::from_utf8(write_sbs(&package).unwrap()).unwrap();
+
+    assert_eq!(legacy.matches(usage).count(), 3);
+    for (xml, expected) in [(saved, None), (legacy.clone(), Some("any")), (legacy.replace("v=\"any\"", "v=\"futureUsage\""), Some("futureUsage"))] {
         let restored = read_sbs(xml.as_bytes(), "inputs.sbs", &no_linked_files).unwrap();
+
         assert_eq!(restored.pkg.graphs[0].nodes.len(), 3);
         for node in &restored.pkg.graphs[0].nodes {
             assert_eq!(node.params.get("usage"), Some(&Value::Enum(ComponentUsage::ANY_INDEX)));
+            assert_eq!(node.usage_bindings().first().map(|row| row.name.as_str()), expected);
         }
     }
 }

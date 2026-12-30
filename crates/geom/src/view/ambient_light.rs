@@ -7,10 +7,12 @@ pub struct AmbientLight {
     pub enabled: bool,
     /// Linear RGB
     pub color: [f32; 3],
+    #[serde(skip_serializing_if = "super::opaque")]
+    pub alpha: f32,
 }
 
 impl Default for AmbientLight {
     fn default() -> Self {
-        AmbientLight { enabled: true, color: [0.0; 3] }
+        AmbientLight { enabled: true, color: [0.0; 3], alpha: 1.0 }
     }
 }

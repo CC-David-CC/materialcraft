@@ -33,6 +33,16 @@ pub struct StagedFile {
 impl StagedFile {
     pub fn write(path: &std::path::Path, bytes: &[u8]) -> Result<Self> {
         use std::io::Write;
+
+        Self::stage(path, |file| file.write_all(bytes))
+    }
+
+    /// Stream a rollback copy to a staging file without retaining the old contents in memory.
+    pub fn backup(path: &std::path::Path) -> Result<Self> {
+        Self::stage(path, |file| std::io::copy(&mut std::fs::File::open(path)?, file).map(|_| ()))
+    }
+
+    fn stage(path: &std::path::Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<Self> {
         let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
         let error = |e: std::io::Error| FormatError::Io(format!("{}: {e}", path.display()));
         let mut builder = tempfile::Builder::new();
@@ -46,19 +56,37 @@ impl StagedFile {
             if dir.path().metadata().map_err(error)?.permissions().mode() & 0o700 != 0o700 {
                 std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(error)?;
             }
-            // Ordinary exclusive creation applies the caller's umask and the directory's default ACL.
+
+            // Exclusive creation applies the caller's umask and the directory's default ACL
             let file = builder.make_in(dir.path(), |path| std::fs::File::create_new(path)).map_err(error)?;
             (dir, file)
         };
         #[cfg(not(unix))]
         let mut file = builder.tempfile_in(parent).map_err(error)?;
-        file.write_all(bytes).and_then(|_| file.as_file().sync_all()).map_err(error)?;
+
+        write(file.as_file_mut()).and_then(|_| file.as_file().sync_all()).map_err(error)?;
+
         Ok(Self {
             destination: path.to_owned(),
             temporary: file.into_temp_path(),
             #[cfg(unix)]
             _private_dir: private_dir,
         })
+    }
+
+    /// Detect an existing destination before publishing any other file in a batch.
+    /// The final publish must still use exclusive creation.
+    pub fn check_new(&self) -> Result<()> {
+        match std::fs::symlink_metadata(&self.destination) {
+            Ok(_) => Err(FormatError::Io(format!("{} already exists", self.destination.display()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(FormatError::Io(format!("{}: {error}", self.destination.display()))),
+        }
+    }
+
+    /// Expose only a complete new file. Fail if the filesystem would require copying into the final name.
+    pub fn publish_new(self) -> Result<()> {
+        self.temporary.persist_noclobber(&self.destination).map_err(|e| FormatError::Io(format!("{}: {}", self.destination.display(), e.error)))
     }
 
     pub fn publish(self, replace: bool) -> Result<()> {

@@ -5,13 +5,13 @@ use serde::{Deserialize, Serialize};
 pub struct ExportParams {
     /// Output folder relative to the write root (created if missing; `.` = the root)
     pub dir: String,
-    /// png (default), jpg, tga, bmp, webp, exr, hdr
+    /// png (default), jpg, tga, bmp, webp, exr, hdr or dds. DDS uses each output's export format and mipmaps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// File name pattern with $(graph), $(identifier) and $(usage) (default `$(graph)_$(identifier)`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
-    /// 8, 16 or 32 bits (default: the graph's output format)
+    /// 8, 16 or 32 bits. For DDS this applies only to outputs whose export format is Default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<u32>,
     /// The larger side or [width, height] in pixels, rounded down to powers of two from 16 to 8192.

@@ -1,6 +1,5 @@
 mod base_parameters;
 mod canvas;
-mod component_usage;
 mod connection;
 mod constant;
 mod embedded;
@@ -21,10 +20,12 @@ mod linked_resources;
 mod node_identifiers;
 mod node_parameter;
 mod output;
+mod output_bridge;
 mod parameter_array;
 mod parameter_widget;
 mod pattern_graph;
 mod placeholder;
+mod port_metadata;
 mod read_node;
 mod sbs_document;
 mod sbs_read;
@@ -56,3 +57,4 @@ mod preview_binding;
 
 mod resource;
 mod resource_replacement;
+pub(crate) use resource_replacement::is_font;

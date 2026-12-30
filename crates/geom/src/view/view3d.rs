@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{AmbientLight, Background, ColorSpace, HeightTechnique, MaterialParameter, MaterialValue, MeshInfo, PointLight, Projection, Shader, ViewChannels};
+use super::{
+    AmbientLight, Background, ColorSpace, DiagnosticMode, HeightTechnique, MaterialParameter, MaterialValue, MeshInfo, PointLight, Projection,
+    RenderResolution, SceneMaterial, Shader, ViewChannels,
+};
 
 /// Scene units per mesh unit: the built-in meshes are 2 across and count as 100 units, one meter
 pub const UNITS_PER_MESH_UNIT: f32 = 50.0;
@@ -43,6 +46,8 @@ pub struct View3d {
     pub background: Background,
     /// Linear RGB of the uniform background
     pub background_color: [f32; 3],
+    #[serde(skip_serializing_if = "super::opaque")]
+    pub background_alpha: f32,
     /// Render at `render_resolution` (or the view's size) times `render_scale` instead of the view's size
     pub override_resolution: bool,
     /// With the override: start from the view's size instead of `render_resolution`
@@ -50,6 +55,8 @@ pub struct View3d {
     pub render_resolution: [u32; 2],
     /// Percent
     pub render_scale: u32,
+    /// Renderer settings, retained independently of the camera override.
+    pub renderer_resolution: RenderResolution,
     /// Fit the clip planes to the scene instead of using `near_clip` and `far_clip`
     pub auto_clip: bool,
     /// Scene units from the camera
@@ -70,26 +77,64 @@ pub struct View3d {
     pub show_resolution: bool,
     pub scene_stats: bool,
     pub fps: bool,
+    /// Show how long the shown frame took to render
+    pub render_time: bool,
+    /// Show how many rays each pixel of the shown frame averages
+    pub show_samples: bool,
 
     pub shader: Shader,
+    /// Use an assigned graph model on the default material until a shader is chosen by hand.
+    pub follow_graph_model: bool,
     pub technique: HeightTechnique,
     pub mesh_info: MeshInfo,
     pub uv_scale: [f32; 2],
     /// Size the material on the mesh by the graph's physical size
     pub physical_size: bool,
-    /// Material parameters that differ from their defaults, by id
+    /// Material overrides by id. An explicit default can override a graph value.
     pub material: BTreeMap<String, MaterialValue>,
     /// Ids of material parameters switched off: the shader reads them as absent
     pub disabled: BTreeSet<String>,
-    /// How finely the displaced mesh is subdivided, 1 (coarse) to 8
+    /// Materials added besides the default one (whose shader and values are the fields above), each on its mesh parts
+    pub materials: Vec<SceneMaterial>,
+    /// How finely the displaced mesh is subdivided: one of [`View3d::TESSELLATIONS`]
     pub tessellation: f32,
 
-    /// Rays per pixel along each side of a resting frame
+    /// Rays per pixel of a resting frame (a view saved when this counted rays along each side of
+    /// a pixel reads its old number as a smaller count)
     pub samples: u32,
     /// Ambient occlusion rays per sample (0 = off)
     pub ambient_occlusion: u32,
+    /// How strongly ambient occlusion darkens the surface, 0 (not at all) to 1
+    pub ambient_occlusion_opacity: f32,
+    /// What the renderer shows in place of the lit material (`None` = the material)
+    pub diagnostic_mode: DiagnosticMode,
     /// The point lights cast shadows
     pub shadows: bool,
+    /// Shadow rays toward each point light per shaded point: more give softer, smoother shadow edges
+    pub shadow_samples: u32,
+    /// How much light a shadow takes away, 0 (none) to 1 (all)
+    pub shadow_opacity: f32,
+    /// The renderer allows subsurface scattering on materials with Scatter enabled.
+    pub sss: bool,
+    /// A floor under the mesh that catches its shadow
+    pub ground_plane: bool,
+    /// Whether the two point lights also illuminate the floor
+    pub ground_local_lights: bool,
+    /// How far above the mesh's lowest point the floor lies, in scene units
+    pub ground_height: f32,
+    /// How dark the mesh's shadow on the floor is, 0 to 1
+    pub ground_shadow_intensity: f32,
+    /// Render with the GPU path tracer: a resting frame keeps adding rays, with one diffuse bounce, until it has
+    /// `path_samples` per pixel; a moving camera shows the ray tracer
+    pub path_tracer: bool,
+    /// Rays per pixel the path tracer gathers before it stops
+    pub path_samples: u32,
+    /// The path tracer's ground plane mirrors the scene
+    pub ground_reflections: bool,
+    /// How much of the mirrored scene shows on the ground plane, 0 to 1
+    pub reflections_opacity: f32,
+    /// How blurred the ground plane's reflections are, 0 (sharp) to 1
+    pub reflections_roughness: f32,
     /// Raise the mesh by the height output
     pub displacement: bool,
 
@@ -98,8 +143,17 @@ pub struct View3d {
 }
 
 impl View3d {
-    /// Places the studio key to one side of the initial camera so adjacent faces read differently.
-    const STUDIO_ROTATION: f32 = 45.0;
+    /// Display one revolution, including its right endpoint, while accepting older signed angles.
+    pub fn environment_angle(degrees: f32) -> f32 {
+        if !degrees.is_finite() {
+            0.0
+        } else if (0.0..=360.0).contains(&degrees) {
+            degrees
+        } else {
+            degrees.rem_euclid(360.0)
+        }
+    }
+
     pub const FOCAL_LENGTH: std::ops::RangeInclusive<f32> = 0.01..=100.0;
     /// Camera distance, in mesh radii
     pub const DISTANCE: std::ops::RangeInclusive<f32> = 1.2..=20.0;
@@ -108,19 +162,60 @@ impl View3d {
     pub const REPEATS: std::ops::RangeInclusive<f32> = 0.1..=64.0;
     /// Mesh radii
     pub const HEIGHT_SCALE: std::ops::RangeInclusive<f32> = 0.0..=0.5;
+    /// Mesh radii at a height scale factor of one, the studio's original relief depth
+    pub const BASE_HEIGHT_SCALE: f32 = 0.04;
+    pub const HEIGHT_SCALE_FACTOR: std::ops::RangeInclusive<f32> = 0.0..=10.0;
+    pub const HEIGHT_LEVEL: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+
     /// Scene units: the nearest and the farthest a clip plane may be
     pub const CLIP: std::ops::RangeInclusive<f32> = 0.001..=1_000_000.0;
-    pub const MIN_RENDER_SIDE: u32 = 16;
-    pub const TESSELLATION: std::ops::RangeInclusive<f32> = 1.0..=8.0;
-    pub const MAX_SAMPLES: u32 = 4;
+    pub const MIN_RENDER_SIDE: u32 = 8;
+    /// The tessellation factors the view offers, coarse to fine
+    pub const TESSELLATIONS: [u32; 4] = [1, 2, 4, 8];
+    pub const TESSELLATION: std::ops::RangeInclusive<f32> = Self::TESSELLATIONS[0] as f32..=Self::TESSELLATIONS[Self::TESSELLATIONS.len() - 1] as f32;
+    pub const MAX_SAMPLES: u32 = 16;
+    /// Most shadow rays toward one light per shaded point
+    pub const MAX_SHADOW_SAMPLES: u32 = 16;
+    /// Most rays per pixel the path tracer can be asked to gather
+    pub const MAX_PATH_SAMPLES: u32 = 4096;
+    /// Most materials added besides the default one
+    pub const MAX_MATERIALS: usize = 7;
+    /// Each added material has one bit per assignable mesh group in the renderer.
+    pub const MAX_MATERIAL_GROUPS: usize = u64::BITS as usize;
+    /// Scene units the ground plane may move from the mesh's lowest point
+    pub const GROUND_HEIGHT: std::ops::RangeInclusive<f32> = -1000.0..=1000.0;
     pub const MAX_AMBIENT_OCCLUSION: u32 = 32;
     pub const MAX_RENDER_SIDE: u32 = 4096;
-    pub const RENDER_SCALES: [u32; 4] = [25, 50, 100, 200];
+    pub const RENDER_SCALES: [u32; 5] = [200, 100, 66, 50, 25];
 
     /// Height of the camera's frame in millimeters: a focal length means what it does on 36 x 24 film
     pub const FRAME_HEIGHT_MM: f32 = 24.0;
     /// How much wider than the mesh the framed view is
     const FRAMING_MARGIN: f32 = 1.1;
+
+    pub fn effective_resolution(&self) -> RenderResolution {
+        if self.override_resolution {
+            RenderResolution { viewport: self.viewport_resolution, size: self.render_resolution, scale: self.render_scale }
+        } else {
+            self.renderer_resolution
+        }
+    }
+
+    /// The tessellation factor nearest `value` by ratio (3 gives 4, 1.4 gives 1); 1 for a non-finite value
+    pub fn nearest_tessellation(value: f32) -> f32 {
+        let (coarsest, finest) = Self::TESSELLATION.into_inner();
+
+        if !value.is_finite() {
+            return coarsest;
+        }
+
+        value.clamp(coarsest, finest).log2().round().exp2()
+    }
+
+    /// Height scale shown in the displacement controls; stored scenes keep their depth in mesh radii
+    pub fn height_scale_factor(&self) -> f32 {
+        self.height_scale / Self::BASE_HEIGHT_SCALE
+    }
 
     /// The camera's vertical field of view in degrees, from its focal length
     pub fn vertical_fov(&self) -> f32 {
@@ -169,6 +264,15 @@ impl View3d {
         !self.disabled.contains(id) && MaterialParameter::of(id).is_some_and(|parameter| parameter.applies_to(self.shader))
     }
 
+    /// Renderer and material switches must both allow scattering for the slot.
+    pub fn scattering_enabled(&self, added: Option<&SceneMaterial>) -> bool {
+        let (material, disabled) = match added {
+            Some(slot) => (&slot.material, &slot.disabled),
+            None => (&self.material, &self.disabled),
+        };
+        self.sss && !disabled.contains("scatter") && !matches!(material.get("scatter"), Some(MaterialValue::Toggle(false)))
+    }
+
     /// This view with every number finite and in range and nothing unknown in its material: what
     /// a view read from a file becomes before it is used
     pub fn sanitized(mut self) -> View3d {
@@ -183,36 +287,77 @@ impl View3d {
         self.pitch = held(self.pitch, fresh.pitch, -89.0..=89.0);
         self.distance = held(self.distance, fresh.distance, View3d::DISTANCE);
         self.target = self.target.map(|axis| if axis.is_finite() { axis } else { 0.0 });
-        self.env_rotation = held(self.env_rotation, Self::STUDIO_ROTATION, -360.0..=360.0).rem_euclid(360.0);
+        self.env_rotation = Self::environment_angle(self.env_rotation);
         self.exposure = held(self.exposure, 0.0, View3d::EXPOSURE);
         self.height_scale = held(self.height_scale, fresh.height_scale, View3d::HEIGHT_SCALE);
-        self.height_level = held(self.height_level, fresh.height_level, 0.0..=1.0);
+        self.height_level = held(self.height_level, fresh.height_level, View3d::HEIGHT_LEVEL);
         self.focal_length = held(self.focal_length, fresh.focal_length, View3d::FOCAL_LENGTH);
         self.background_color = self.background_color.map(|channel| held(channel, 0.0, 0.0..=1.0));
+        self.background_alpha = held(self.background_alpha, 1.0, 0.0..=1.0);
         self.render_resolution = self.render_resolution.map(|side| side.clamp(View3d::MIN_RENDER_SIDE, View3d::MAX_RENDER_SIDE));
+        self.renderer_resolution = self.renderer_resolution.sanitized();
+
         if !View3d::RENDER_SCALES.contains(&self.render_scale) {
             self.render_scale = fresh.render_scale;
         }
+
         self.near_clip = held(self.near_clip, fresh.near_clip, View3d::CLIP);
         self.far_clip = held(self.far_clip, fresh.far_clip, View3d::CLIP).max(self.near_clip);
         self.ambient.color = self.ambient.color.map(|channel| held(channel, 0.0, 0.0..=1.0));
+        self.ambient.alpha = held(self.ambient.alpha, 1.0, 0.0..=1.0);
         self.lights = self.lights.map(PointLight::sanitized);
-        self.tessellation = held(self.tessellation, fresh.tessellation, View3d::TESSELLATION);
+        self.tessellation = if self.tessellation.is_finite() { View3d::nearest_tessellation(self.tessellation) } else { fresh.tessellation };
         self.samples = self.samples.clamp(1, View3d::MAX_SAMPLES);
         self.ambient_occlusion = self.ambient_occlusion.min(View3d::MAX_AMBIENT_OCCLUSION);
+        self.shadow_samples = self.shadow_samples.clamp(1, View3d::MAX_SHADOW_SAMPLES);
+        self.shadow_opacity = held(self.shadow_opacity, fresh.shadow_opacity, 0.0..=1.0);
+        self.ground_height = held(self.ground_height, 0.0, View3d::GROUND_HEIGHT);
+        self.ground_shadow_intensity = held(self.ground_shadow_intensity, fresh.ground_shadow_intensity, 0.0..=1.0);
+        self.path_samples = self.path_samples.clamp(1, View3d::MAX_PATH_SAMPLES);
+        self.reflections_opacity = held(self.reflections_opacity, fresh.reflections_opacity, 0.0..=1.0);
+        self.reflections_roughness = held(self.reflections_roughness, fresh.reflections_roughness, 0.0..=1.0);
+        self.ambient_occlusion_opacity = held(self.ambient_occlusion_opacity, fresh.ambient_occlusion_opacity, 0.0..=1.0);
 
-        // A stored value stays only if its parameter exists, takes it and it is not the default
-        let material = std::mem::take(&mut self.material);
-        self.material = material
-            .into_iter()
-            .filter_map(|(id, value)| {
-                let parameter = MaterialParameter::of(&id)?;
-                let value = parameter.kind.accepted(value)?;
-                (value != parameter.kind.default()).then_some((id, value))
-            })
-            .collect();
+        // Preserve an explicit default when it overrides a connected graph value.
+        let held_values = |material: BTreeMap<String, MaterialValue>| {
+            material
+                .into_iter()
+                .filter_map(|(id, value)| {
+                    let parameter = MaterialParameter::of(&id)?;
+                    let value = parameter.kind.accepted(value)?;
+                    (value != parameter.kind.default() || !parameter.graph_scalar_usages().is_empty()).then_some((id, value))
+                })
+                .collect()
+        };
+        self.material = held_values(std::mem::take(&mut self.material));
         self.disabled.retain(|id| MaterialParameter::of(id).is_some());
+        self.materials.truncate(View3d::MAX_MATERIALS);
+        for added in &mut self.materials {
+            added.material = held_values(std::mem::take(&mut added.material));
+            added.disabled.retain(|id| MaterialParameter::of(id).is_some());
+        }
         self
+    }
+
+    /// Exchange the default material's shader and values with those of material `index` (1 is the first added one; 0
+    /// changes nothing): the fields that describe the default material then describe that one. A second call undoes
+    /// it. False when there is no such material
+    pub fn swap_material(&mut self, index: usize) -> bool {
+        if index == 0 {
+            return true;
+        }
+
+        let Some(added) = self.materials.get_mut(index - 1) else { return false };
+        std::mem::swap(&mut self.shader, &mut added.shader);
+        std::mem::swap(&mut self.material, &mut added.material);
+        std::mem::swap(&mut self.disabled, &mut added.disabled);
+        true
+    }
+
+    /// This view as material `index` sees it (see [`View3d::swap_material`]), or `None` when there is no such material
+    pub fn as_material(&self, index: usize) -> Option<View3d> {
+        let mut view = self.clone();
+        view.swap_material(index).then_some(view)
     }
 
     /// Camera position and lens of a new view; the scene and everything else stay
@@ -229,6 +374,7 @@ impl View3d {
             projection: fresh.projection,
             background: fresh.background,
             background_color: fresh.background_color,
+            background_alpha: fresh.background_alpha,
             override_resolution: fresh.override_resolution,
             viewport_resolution: fresh.viewport_resolution,
             render_resolution: fresh.render_resolution,
@@ -266,6 +412,7 @@ impl View3d {
         view.normal_y_flip = fresh.normal_y_flip;
         if !common_only {
             view.shader = fresh.shader;
+            view.follow_graph_model = fresh.follow_graph_model;
             view.technique = fresh.technique;
             view.mesh_info = fresh.mesh_info;
             view.tessellation = fresh.tessellation;
@@ -284,10 +431,10 @@ impl Default for View3d {
             distance: 3.2,
             target: [0.0; 3],
             environment: "studio".into(),
-            env_rotation: Self::STUDIO_ROTATION,
+            env_rotation: 0.0,
             exposure: 0.0,
-            height_scale: 0.04,
-            height_level: 0.0,
+            height_scale: Self::BASE_HEIGHT_SCALE,
+            height_level: 0.5,
             normal_y_flip: true,
             show_axis: false,
             show_grid: false,
@@ -296,12 +443,15 @@ impl Default for View3d {
             focal_length: 35.0,
             projection: Projection::Perspective,
             background: Background::Studio,
+
             // sRGB 4, as dark as a view can be without reading as off
             background_color: [0.0012; 3],
+            background_alpha: 1.0,
             override_resolution: false,
             viewport_resolution: true,
             render_resolution: [1920, 1080],
             render_scale: 100,
+            renderer_resolution: RenderResolution::default(),
             auto_clip: true,
             near_clip: 1.0,
             far_clip: 10_000.0,
@@ -316,20 +466,38 @@ impl Default for View3d {
             show_resolution: false,
             scene_stats: false,
             fps: false,
+            render_time: false,
+            show_samples: false,
             shader: Shader::OpenPbr,
+            follow_graph_model: true,
             technique: HeightTechnique::Tessellation,
             mesh_info: MeshInfo::Normal,
             uv_scale: [1.0; 2],
             physical_size: false,
             material: BTreeMap::new(),
             disabled: BTreeSet::new(),
-            tessellation: 4.0,
-            samples: 2,
+            materials: Vec::new(),
+            tessellation: 1.0,
+            samples: 8,
             ambient_occlusion: 0,
-            shadows: false,
+            ambient_occlusion_opacity: 0.8,
+            diagnostic_mode: DiagnosticMode::None,
+            shadows: true,
+            shadow_samples: 4,
+            shadow_opacity: 0.75,
+            sss: true,
+            ground_plane: false,
+            ground_local_lights: true,
+            ground_height: 0.0,
+            ground_shadow_intensity: 1.0,
+            path_tracer: false,
+            path_samples: 256,
+            ground_reflections: false,
+            reflections_opacity: 1.0,
+            reflections_roughness: 0.0,
             displacement: true,
             view_channels: ViewChannels::Rgb,
-            color_space: ColorSpace::Aces,
+            color_space: ColorSpace::Srgb,
         }
     }
 }
@@ -415,7 +583,7 @@ mod tests {
 
         let view = view.sanitized();
         assert_eq!((view.distance, view.focal_length, view.tiling), (20.0, 35.0, 0.1));
-        assert_eq!((view.near_clip, view.far_clip, view.render_scale, view.samples), (50.0, 50.0, 100, 4));
+        assert_eq!((view.near_clip, view.far_clip, view.render_scale, view.samples), (50.0, 50.0, 100, View3d::MAX_SAMPLES));
         assert_eq!(view.lights[0].intensity, 1.0);
         assert_eq!(view.material.into_iter().collect::<Vec<_>>(), [("coatWeight".to_string(), MaterialValue::Number(1.0))]);
         assert!(view.disabled.is_empty());
@@ -427,6 +595,22 @@ mod tests {
         let view: View3d = serde_json::from_str(r#"{"scene": "torus", "yaw": 10.0, "showGrid": true}"#).unwrap();
 
         assert_eq!((view.scene.as_str(), view.yaw, view.show_grid), ("torus", 10.0, true));
+        assert!(view.effective_resolution().viewport);
         assert_eq!(View3d { scene: "rounded_cube".into(), yaw: 35.0, show_grid: false, ..view }, View3d::default());
+    }
+
+    #[test]
+    fn a_saved_fixed_resolution_survives_the_viewport_default() {
+        for saved in [r#"{"rendererResolution":{"viewport":false,"size":[640,480]}}"#, r#"{"rendererResolution":{"size":[640,480]}}"#] {
+            let view: View3d = serde_json::from_str(saved).unwrap();
+            let resolution = view.sanitized().effective_resolution();
+
+            assert!(!resolution.viewport);
+            assert_eq!(resolution.size, [640, 480]);
+        }
+
+        let missing: View3d = serde_json::from_str("{}").unwrap();
+
+        assert!(missing.effective_resolution().viewport);
     }
 }

@@ -23,28 +23,38 @@ impl Histogram {
         let series_count = if channel == HistogramChannel::Rgb { 3 } else { 1 };
         let mut histogram = Histogram { series: vec![[0; BINS]; series_count], pixels: 0, used: [f32::INFINITY, f32::NEG_INFINITY] };
 
-        for pixel in image.data().chunks_exact(image.channels()) {
-            histogram.pixels += 1;
-            match (channel, pixel) {
-                (HistogramChannel::Luminance, &[red, green, blue, alpha]) => histogram.count(0, luminance([red, green, blue, alpha])),
-                (HistogramChannel::Red, &[red, ..]) => histogram.count(0, red),
-                (HistogramChannel::Green, &[_, green, ..]) => histogram.count(0, green),
-                (HistogramChannel::Blue, &[_, _, blue, _]) => histogram.count(0, blue),
-                (HistogramChannel::Alpha, &[.., alpha]) => histogram.count(0, alpha),
-                (HistogramChannel::Rgb, &[red, green, blue, _]) => {
-                    histogram.count(0, red);
-                    histogram.count(1, green);
-                    histogram.count(2, blue);
-                }
-                (_, &[gray, ..]) => histogram.count(0, gray),
-                (_, []) => {}
-            }
+        // Read packed samples directly to avoid expanding the preview
+        use materialcraft_engine::image::StoredSamples;
+        let stride = image.channels();
+        match image.stored_samples() {
+            StoredSamples::U8(samples) => histogram.count_samples(samples, stride, channel, |v| f32::from(v) / f32::from(u8::MAX)),
+            StoredSamples::U16(samples) => histogram.count_samples(samples, stride, channel, |v| f32::from(v) / f32::from(u16::MAX)),
+            StoredSamples::Float(samples) => histogram.count_samples(samples, stride, channel, |v| v),
+            _ => histogram.count_samples(image.data(), stride, channel, |v| v),
         }
-
         if histogram.pixels == 0 {
             histogram.used = [0.0, 0.0];
         }
         histogram
+    }
+
+    fn count_samples<T: Copy>(&mut self, samples: &[T], stride: usize, channel: HistogramChannel, decode: impl Fn(T) -> f32) {
+        self.pixels = (samples.len() / stride) as u64;
+        for pixel in samples.chunks_exact(stride) {
+            match (channel, pixel) {
+                (HistogramChannel::Rgb, &[r, g, b, _]) => {
+                    self.count(0, decode(r));
+                    self.count(1, decode(g));
+                    self.count(2, decode(b));
+                }
+                (HistogramChannel::Luminance, &[r, g, b, _]) => self.count(0, luminance([decode(r), decode(g), decode(b), 1.0])),
+                (HistogramChannel::Green, &[_, g, ..]) => self.count(0, decode(g)),
+                (HistogramChannel::Blue, &[_, _, b, _]) => self.count(0, decode(b)),
+                (HistogramChannel::Alpha, &[.., a]) => self.count(0, decode(a)),
+                (_, &[r, ..]) => self.count(0, decode(r)),
+                (_, []) => {}
+            }
+        }
     }
 
     fn count(&mut self, series: usize, value: f32) {

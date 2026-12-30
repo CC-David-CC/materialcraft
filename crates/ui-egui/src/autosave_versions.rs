@@ -1,6 +1,6 @@
 //! Write numbered recovery copies and retain the newest copies for each document
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
@@ -47,6 +47,9 @@ fn next_path(folder: &Path) -> io::Result<PathBuf> {
         let path = folder.join(format!("{version}{EXTENSION}"));
 
         // A directory or link can occupy a name without counting toward retention
+        if path.with_extension("sidecars").try_exists()? {
+            continue;
+        }
         match path.symlink_metadata() {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(path),
             Err(error) => return Err(error),
@@ -158,32 +161,266 @@ fn prune(folder: &Path, keep: u32, mut remove: impl FnMut(&Path) -> io::Result<(
     first_error.map_or(Ok(()), Err)
 }
 
-pub(crate) fn save(folder: &Path, package: &Package, keep: u32) -> io::Result<()> {
-    let files = ProjectFiles::build(package, "autosave.mcraft", true).map_err(io::Error::other)?;
-    save_with(folder, keep, |file| files.write_zip(file).map(|_| ()).map_err(io::Error::other))
+// Leave each lock file in place so concurrent processes lock the same file.
+fn lock(path: &Path) -> io::Result<File> {
+    if path.symlink_metadata().is_ok_and(|meta| !meta.is_file()) {
+        return Err(io::Error::other("Invalid recovery lock"));
+    }
+
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    lock.lock()?;
+    Ok(lock)
 }
 
-fn save_with(folder: &Path, keep: u32, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+const HELPER_LOCK: &str = ".recovery-helpers.lock";
+// A recovery inventory contains only generated relative paths and SHA-256 digests.
+const MAX_INVENTORY_BYTES: u64 = 32 << 20;
+type Inventory = BTreeMap<PathBuf, [u8; 32]>;
+
+fn sidecars(path: &Path) -> io::Result<Inventory> {
+    let inventory = path.with_extension("sidecars");
+    match inventory.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_INVENTORY_BYTES => {
+            let file = io::BufReader::new(File::open(inventory)?.take(MAX_INVENTORY_BYTES));
+            serde_json::from_reader(file).map_err(io::Error::other)
+        }
+        Ok(_) => Err(io::Error::other("Invalid recovery inventory")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
+// Recovery copies occupy one directory per document, or one per document within a GPU loss.
+fn recovery_folder(name: &str) -> bool {
+    let hex = |value: &str, width| value.len() == width && value.bytes().all(|b| b.is_ascii_hexdigit());
+    match name.split('-').collect::<Vec<_>>().as_slice() {
+        ["file", hash] => hex(hash, 64),
+        ["untitled", workspace, document] => hex(workspace, 16) && document.parse::<u64>().is_ok(),
+        ["gpu", "loss", run] => hex(run, 16),
+        _ => false,
+    }
+}
+
+fn gpu_document(name: &str) -> bool {
+    name.strip_prefix("document-").is_some_and(|id| id.parse::<u64>().is_ok())
+}
+
+fn package_owner(path: &Path) -> bool {
+    let mut parts = path.iter();
+    let Some(first) = parts.next().and_then(|part| part.to_str()).filter(|name| recovery_folder(name)) else { return false };
+    if first.starts_with("gpu-loss-") && !parts.next().and_then(|part| part.to_str()).is_some_and(gpu_document) {
+        return false;
+    }
+
+    parts.next().is_none()
+}
+
+/// A reopened copy can have its own document folder. Visit one inventory at a time,
+/// never traversing linked folders or unpacking archives.
+fn visit_sidecars(root: &Path, mut visit: impl FnMut(Inventory)) -> io::Result<()> {
+    let mut inspect = |folder: &Path| -> io::Result<()> {
+        for copy in copies(folder)? {
+            visit(sidecars(&folder.join(copy?.1))?);
+        }
+        Ok(())
+    };
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| recovery_folder(name)) else { continue };
+        if !entry.file_type()?.is_dir() || entry.path().canonicalize()? != entry.path() {
+            continue;
+        }
+
+        if name.starts_with("gpu-loss-") {
+            for document in std::fs::read_dir(entry.path())? {
+                let document = document?;
+                if document.file_name().to_str().is_some_and(gpu_document)
+                    && document.file_type()?.is_dir()
+                    && document.path().canonicalize()? == document.path()
+                {
+                    inspect(&document.path())?;
+                }
+            }
+        } else {
+            inspect(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn package_directory(name: &Path) -> Option<&Path> {
+    let folder = name.parent()?;
+    let directory = if folder.ends_with("resources") { folder.parent()? } else { folder };
+    let hash = directory.file_name()?.to_str()?;
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+
+    directory.parent()?.ends_with("resources/packages").then_some(directory)
+}
+
+fn remove_copy(root: &Path, archive: &Path, remove: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let mut unused = sidecars(archive)?;
+    if unused.is_empty() {
+        return remove();
+    }
+
+    // Another document may be registering a reference to this version's helpers.
+    // Keep the archive and inventory discoverable until we hold the shared lock.
+    let root = root.canonicalize()?;
+    let _lock = lock(&root.join(HELPER_LOCK))?;
+    remove()?;
+    visit_sidecars(&root, |retained| unused.retain(|path, _| !retained.contains_key(path)))?;
+    for (name, expected) in unused {
+        // An edited inventory cannot authorize deletion outside a generated package tree.
+        let Some(directory) = package_directory(&name) else { continue };
+        let Some(owner) = directory.ancestors().nth(3) else { continue };
+        if !package_owner(owner) || name.file_name().is_none_or(|file| file.to_string_lossy().contains(['\\', ':'])) {
+            continue;
+        }
+
+        let path = root.join(&name);
+        if !path.try_exists()? || path.canonicalize()? != path {
+            continue;
+        }
+
+        let mut digest = Sha256::new();
+        std::io::copy(&mut File::open(&path)?, &mut digest)?;
+        if <[u8; 32]>::from(digest.finalize()) != expected {
+            continue;
+        }
+
+        std::fs::remove_file(&path)?;
+        let directory = root.join(directory);
+        let _ = std::fs::remove_dir(directory.join("resources"));
+        let _ = std::fs::remove_dir(directory);
+    }
+    std::fs::remove_file(archive.with_extension("sidecars"))
+}
+
+pub(crate) fn save(root: &Path, folder: &Path, package: &Package, keep: u32) -> io::Result<()> {
+    let files = ProjectFiles::build(package, "autosave.mcraft", true).map_err(io::Error::other)?;
     std::fs::create_dir_all(folder)?;
-
-    // Keep the lock file in place so concurrent processes lock the same file
-    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(LOCK_FILE))?;
-    lock.lock()?;
-
+    let _lock = lock(&folder.join(LOCK_FILE))?;
     let path = next_path(folder)?;
 
-    // Publish by rename so the numbered file is never visible during copying
+    // Only snapshots that use private recovery files need to coordinate across documents.
     let options = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
-    options.atomic_write_with(&path, write)?;
-    prune(folder, keep, |path| std::fs::remove_file(path))
+    let mut helper_lock = None;
+    let dependencies = package.dependencies.keys().filter_map(|path| package_directory(Path::new(path))).collect::<BTreeSet<_>>();
+    if !files.sidecars.is_empty() || !dependencies.is_empty() {
+        let root = root.canonicalize()?;
+        let folder = folder.canonicalize()?;
+        let relative = folder.strip_prefix(&root).map_err(io::Error::other)?;
+        let mut referenced = dependencies.iter().filter_map(|path| path.strip_prefix(&root).ok().map(Path::to_owned)).collect::<BTreeSet<_>>();
+        if !files.sidecars.is_empty() || !referenced.is_empty() {
+            helper_lock = Some(lock(&root.join(HELPER_LOCK))?);
+            let mut names = Inventory::new();
+            for (name, bytes) in &files.sidecars {
+                let key = relative.join(name);
+                if let Some(directory) = package_directory(&key) {
+                    referenced.insert(directory.to_owned());
+                }
+
+                // Files that predate autosave are not ours to delete.
+                if !folder.join(name).try_exists()? {
+                    names.insert(key, Sha256::digest(bytes.as_slice()).into());
+                }
+            }
+
+            // Claim the entire package set, including its resources, for every version using it.
+            visit_sidecars(&root, |owned| {
+                names.extend(owned.into_iter().filter(|(name, _)| package_directory(name).is_some_and(|directory| referenced.contains(directory))));
+            })?;
+            if !names.is_empty() {
+                let bytes = serde_json::to_vec(&names).map_err(io::Error::other)?;
+                if bytes.len() as u64 > MAX_INVENTORY_BYTES {
+                    return Err(io::Error::other("Recovery inventory too large"));
+                }
+
+                options.atomic_write(&path.with_extension("sidecars"), &bytes)?;
+            }
+        }
+    }
+
+    let result = files.write_archive_with_options(&path, options);
+    drop(helper_lock);
+    if let Err(error) = result {
+        remove_copy(root, &path, || Ok(()))?;
+        return Err(io::Error::other(error));
+    }
+
+    prune(folder, keep, |path| remove_copy(root, path, || std::fs::remove_file(path)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use std::process::Command;
-    use std::time::{Duration, Instant};
+
+    #[test]
+    fn recovery_keeps_external_links_and_extracts_legacy_private_packages() {
+        use materialcraft_engine::{
+            Session,
+            core::{Graph, GraphInstance},
+            file_cmds, formats,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder(dir.path(), None, 1, 1);
+        let external = dir.path().join("external.sbs");
+        let mut helper = Package::new("Helper");
+        helper.graphs.push(Graph::new("Source"));
+        std::fs::write(&external, formats::sbs::write_sbs(&helper).unwrap()).unwrap();
+        let private = "mcraft://legacy!/private.sbs";
+        let mut project = Package::new("Project");
+        project.dependencies.insert(private.to_owned(), std::sync::Arc::new(helper));
+        let mut graph = Graph::new("Surface");
+        for package in [private.to_owned(), external.canonicalize().unwrap().to_string_lossy().into_owned()] {
+            let id = graph.add_node("graph_instance", [0.0; 2]);
+            graph.node_mut(id).unwrap().instance = Some(GraphInstance {
+                label: String::new(),
+                package,
+                graph: "Source".into(),
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                defaults: Default::default(),
+            });
+        }
+        project.graphs.push(graph);
+
+        save(dir.path(), &folder, &project, 1).unwrap();
+        let archive = folder.join("1.mcraft");
+        let mut restored = Session::new(Package::new("Initial"));
+        file_cmds::open_file(&mut restored, archive.to_str().unwrap()).unwrap();
+
+        assert!(restored.load_warnings.is_empty(), "{:?}", restored.load_warnings);
+        let links: Vec<_> = restored.graph().unwrap().instances().map(|instance| Path::new(&instance.package)).collect();
+        assert_eq!(links.len(), 2);
+        assert!(links.contains(&external.canonicalize().unwrap().as_path()));
+        assert!(links.iter().any(|link| link.is_file() && link.starts_with(folder.canonicalize().unwrap())));
+        assert_eq!(formats::project::unpack(&std::fs::read(archive).unwrap()).unwrap().files.len(), 1);
+
+        let extracted = links.into_iter().find(|path| path.starts_with(folder.canonicalize().unwrap())).unwrap();
+        save(dir.path(), &folder, &project, 1).unwrap();
+        assert!(extracted.is_file(), "a retained version still references the same package");
+        save(dir.path(), &folder, &restored.pkg, 1).unwrap();
+        assert!(extracted.is_file(), "the reopened recovery still links to its extracted package");
+
+        let other = super::folder(dir.path(), restored.path.as_deref(), 1, 2);
+        assert_ne!(folder, other);
+        save(dir.path(), &other, &restored.pkg, 1).unwrap();
+        save(dir.path(), &folder, &Package::new("Empty"), 1).unwrap();
+        let mut reopened = Session::new(Package::new("Initial"));
+        file_cmds::open_file(&mut reopened, other.join("1.mcraft").to_str().unwrap()).unwrap();
+        assert!(reopened.load_warnings.is_empty(), "{:?}", reopened.load_warnings);
+        assert!(reopened.graph().unwrap().instances().any(|instance| Path::new(&instance.package) == extracted));
+        assert!(!other.join("resources").exists(), "the second recovery should reuse the same package");
+
+        save(dir.path(), &other, &Package::new("Empty"), 1).unwrap();
+        assert!(!extracted.parent().unwrap().exists());
+        assert!(external.is_file());
+    }
 
     #[test]
     fn retention_keeps_distinct_packages_and_ignores_directories() {
@@ -197,12 +434,12 @@ mod tests {
         assert_eq!(first, folder(root.path(), Some("/first/wood.sbs"), 2, 1));
 
         for _ in 0..5 {
-            save(&first, &wood, 2).unwrap();
+            save(root.path(), &first, &wood, 2).unwrap();
         }
-        save(&second, &wood, 1).unwrap();
+        save(root.path(), &second, &wood, 1).unwrap();
         std::fs::create_dir(first.join("99.mcraft")).unwrap();
         std::fs::rename(first.join("4.mcraft"), first.join("04.mcraft")).unwrap();
-        save(&first, &wood, 2).unwrap();
+        save(root.path(), &first, &wood, 2).unwrap();
 
         assert!(!first.join("04.mcraft").exists());
         assert!(first.join("5.mcraft").is_file());
@@ -219,7 +456,7 @@ mod tests {
         let occupied = root.path().join("1.mcraft");
         std::fs::create_dir(&occupied).unwrap();
 
-        save(root.path(), &Package::new("Wood"), 1).unwrap();
+        save(root.path(), root.path(), &Package::new("Wood"), 1).unwrap();
 
         assert!(occupied.is_dir());
         let bytes = std::fs::read(root.path().join("2.mcraft")).unwrap();
@@ -239,7 +476,7 @@ mod tests {
                     barrier.wait();
                     let mut package = Package::new("Same filename");
                     package.graphs.push(materialcraft_engine::core::Graph::new(&format!("Graph {number}")));
-                    save(folder, &package, 4).unwrap();
+                    save(folder, folder, &package, 4).unwrap();
                 });
             }
         });
@@ -259,7 +496,7 @@ mod tests {
     fn a_truncated_legacy_copy_does_not_displace_a_complete_version() {
         let root = tempfile::tempdir().unwrap();
         let package = Package::new("Wood");
-        save(root.path(), &package, 2).unwrap();
+        save(root.path(), root.path(), &package, 2).unwrap();
         let first = root.path().join("1.mcraft");
         let archive = std::fs::read(&first).unwrap();
         let incomplete = root.path().join("2.mcraft");
@@ -267,7 +504,7 @@ mod tests {
         let embedded = root.path().join("3.mcraft");
         std::fs::write(&embedded, [&archive[..archive.len() / 2], &archive].concat()).unwrap();
 
-        save(root.path(), &package, 2).unwrap();
+        save(root.path(), root.path(), &package, 2).unwrap();
 
         assert_eq!(std::fs::read(first).unwrap(), archive);
         assert!(incomplete.is_file());
@@ -290,7 +527,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let package = Package::new("Wood");
         for _ in 0..4 {
-            save(root.path(), &package, 4).unwrap();
+            save(root.path(), root.path(), &package, 4).unwrap();
         }
 
         let error = prune(root.path(), 1, |path| {
@@ -307,56 +544,5 @@ mod tests {
         assert!(!root.path().join("2.mcraft").exists());
         assert!(!root.path().join("3.mcraft").exists());
         assert!(root.path().join("4.mcraft").is_file());
-    }
-
-    #[test]
-    fn overlapping_processes_keep_one_complete_copy_when_a_write_fails() {
-        const CHILD_FOLDER: &str = "MATERIALCRAFT_AUTOSAVE_TEST_CHILD_FOLDER";
-        const LOCK_CHECKED: &str = "lock-checked";
-        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-        if let Some(folder) = std::env::var_os(CHILD_FOLDER) {
-            let folder = PathBuf::from(folder);
-            let lock = OpenOptions::new().read(true).write(true).open(folder.join(LOCK_FILE)).unwrap();
-            assert!(matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-            std::fs::write(folder.join(LOCK_CHECKED), []).unwrap();
-            save(&folder, &Package::new("New"), 1).unwrap();
-            return;
-        }
-
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path();
-        save(folder, &Package::new("Original"), 1).unwrap();
-        let first = folder.join("1.mcraft");
-        let second = folder.join("2.mcraft");
-        let mut child = None;
-
-        let result = save_with(folder, 1, |file| {
-            file.write_all(b"partial archive")?;
-            let process = child.insert(
-                Command::new(std::env::current_exe()?)
-                    .args(["--exact", "autosave_versions::tests::overlapping_processes_keep_one_complete_copy_when_a_write_fails"])
-                    .env(CHILD_FOLDER, folder)
-                    .spawn()?,
-            );
-            let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-            while !folder.join(LOCK_CHECKED).exists() {
-                if process.try_wait()?.is_some() || Instant::now() >= deadline {
-                    return Err(io::Error::other("overlapping writer did not confirm lock contention"));
-                }
-
-                std::thread::sleep(Duration::from_millis(5));
-            }
-
-            assert!(first.is_file());
-            assert!(!second.exists());
-            Err(io::Error::new(ErrorKind::WriteZero, "injected interrupted write"))
-        });
-
-        let child_status = child.unwrap().wait().unwrap();
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::WriteZero);
-        assert!(child_status.success());
-        assert!(!first.exists());
-        let archive = std::fs::read(second).unwrap();
-        assert_eq!(materialcraft_engine::formats::project::read(&archive, "autosave.mcraft").unwrap().pkg.name, "New");
     }
 }

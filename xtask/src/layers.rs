@@ -148,7 +148,8 @@ mod tests {
     #[test]
     fn downward_graph_passes() {
         let g = [
-            c("materialcraft-core", &[("serde", Normal, false)]),
+            c("materialcraft-core", &[("craft-material-document", Normal, false)]),
+            c("materialcraft-geom", &[("glam", Normal, false)]),
             c("materialcraft-nodes", &[("materialcraft-core", Normal, true), ("materialcraft-geom", Normal, true)]),
             c("materialcraft-engine", &[("materialcraft-eval", Normal, true), ("materialcraft-geom", Dev, true)]),
             c("materialcraft-render", &[("materialcraft-nodes", Normal, true), ("wgpu", Normal, false)]),
@@ -162,6 +163,7 @@ mod tests {
     #[test]
     fn same_or_higher_layer_flagged() {
         assert_eq!(check(&[c("materialcraft-core", &[("materialcraft-geom", Normal, true)])]).len(), 1);
+        assert_eq!(check(&[c("materialcraft-geom", &[("materialcraft-nodes", Normal, true)])]).len(), 1);
         assert_eq!(check(&[c("materialcraft-nodes", &[("materialcraft-eval", Dev, true)])]).len(), 1);
         assert_eq!(check(&[c("materialcraft-eval", &[("materialcraft-formats", Build, true)])]).len(), 1);
         assert_eq!(check(&[c("materialcraft-engine", &[("materialcraft", Normal, true)])]).len(), 1);
@@ -186,7 +188,7 @@ mod tests {
     fn unknown_crate_flagged_and_exempt_skipped() {
         assert_eq!(check(&[c("materialcraft-mystery", &[])]).len(), 1);
         assert!(check(&[c("xtask", &[("materialcraft-ui-egui", Normal, true)])]).is_empty());
-        assert!(check(&[c("materialcraft-core", &[("materialcraft-core", Dev, true)])]).is_empty());
+        assert!(check(&[c("materialcraft-geom", &[("materialcraft-geom", Dev, true)])]).is_empty());
     }
 
     #[test]
@@ -194,10 +196,10 @@ mod tests {
         let meta: Value = serde_json::from_str(
             r#"{"packages":[
                 {"name":"materialcraft-nodes","dependencies":[
-                    {"name":"materialcraft-core","kind":null,"path":"/x/crates/core"},
+                    {"name":"materialcraft-geom","kind":null,"path":"/x/crates/geom"},
                     {"name":"rayon","kind":null},
                     {"name":"proptest","kind":"dev"}]},
-                {"name":"materialcraft-core","dependencies":[]}
+                {"name":"materialcraft-geom","dependencies":[]}
             ]}"#,
         )
         .unwrap();

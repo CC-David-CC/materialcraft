@@ -1,4 +1,4 @@
-//! Image-based lighting, computed on the CPU: procedural HDR environments (no image assets),
+//! Image-based lighting, computed on the CPU: HDR panoramas, procedural lighting,
 //! a GGX-prefiltered mip chain for specular, and 9 spherical-harmonics coefficients for
 //! diffuse.
 //!
@@ -16,6 +16,33 @@ pub struct EnvImage {
     pub width: u32,
     pub height: u32,
     pub data: Vec<[f32; 3]>,
+}
+
+/// The browser build embeds no photographs: the four EXRs (~15 MiB) would push its WASM past
+/// the 24 MiB gate in packaging/web/package.sh, so callers fall back to procedural lighting.
+#[cfg(target_arch = "wasm32")]
+pub fn panorama(_name: &str) -> Option<EnvImage> {
+    None
+}
+
+/// Decode the selected equirectangular photograph in linear HDR at its native resolution.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn panorama(name: &str) -> Option<EnvImage> {
+    let (_, filename) = materialcraft_geom::view::environment_asset(name)?;
+    macro_rules! embedded {
+        ($($file:literal),+) => { match filename {
+            $($file => include_bytes!(concat!("../../../assets/hdr/", $file)).as_slice(),)+
+            _ => return None,
+        }};
+    }
+    let bytes = embedded!("brown_photostudio_02_1k.exr", "spiaggia_di_mondello_1k.exr", "monochrome_studio_02_1k.exr", "metro_noord_1k.exr");
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::OpenExr).ok()?.into_rgb32f();
+    let (width, height) = image.dimensions();
+
+    // RGB32F is packed, but a decoder can leave spare capacity between whole pixels
+    let data = bytemuck::allocation::try_cast_vec(image.into_raw()).unwrap_or_else(|(_, raw)| raw.as_chunks::<3>().0.to_vec());
+
+    Some(EnvImage { width, height, data })
 }
 
 /// Built-in environments, in menu order.
@@ -101,12 +128,13 @@ fn radiance(name: &str, d: Vec3) -> Vec3 {
             base + SoftBox { az: 20.0, el: 15.0, hw: 10.0, hh: 10.0, color: Vec3::new(0.4, 1.6, 4.0) }.eval(d)
                 + SoftBox { az: -110.0, el: 10.0, hw: 12.0, hh: 8.0, color: Vec3::new(4.0, 0.8, 1.6) }.eval(d)
         }
-        // "Studio Soft" (default)
+
+        // A low, off-center key separates adjacent faces without washing out the material
         _ => {
-            let base = sky(d, Vec3::new(0.5, 0.52, 0.56), Vec3::new(0.32, 0.32, 0.33), Vec3::new(0.08, 0.075, 0.07));
-            base + SoftBox { az: 40.0, el: 35.0, hw: 28.0, hh: 20.0, color: Vec3::new(5.5, 5.2, 4.8) }.eval(d)
-                + SoftBox { az: -125.0, el: 20.0, hw: 35.0, hh: 22.0, color: Vec3::new(1.1, 1.25, 1.5) }.eval(d)
-                + SoftBox { az: 175.0, el: 55.0, hw: 8.0, hh: 25.0, color: Vec3::new(3.0, 3.0, 3.0) }.eval(d)
+            let base = sky(d, Vec3::new(0.14, 0.145, 0.16), Vec3::new(0.14, 0.14, 0.145), Vec3::new(0.04, 0.0375, 0.035));
+            base + SoftBox { az: -5.0, el: 18.0, hw: 28.0, hh: 20.0, color: Vec3::new(2.75, 2.6, 2.4) }.eval(d)
+                + SoftBox { az: -170.0, el: 15.0, hw: 35.0, hh: 22.0, color: Vec3::new(0.45, 0.5, 0.6) }.eval(d)
+                + SoftBox { az: 130.0, el: 55.0, hw: 8.0, hh: 25.0, color: Vec3::new(0.9, 0.9, 0.9) }.eval(d)
         }
     }
 }
@@ -134,7 +162,11 @@ impl EnvImage {
 
     /// Bilinear lookup by direction.
     pub fn sample(&self, d: Vec3) -> Vec3 {
-        let uv = uv_of(d);
+        self.sample_uv(uv_of(d))
+    }
+
+    /// Bilinear lookup by equirect coordinates ([`uv_of`] a direction once to look it up in several levels).
+    pub fn sample_uv(&self, uv: Vec2) -> Vec3 {
         let (fx, fy) = (uv.x * self.width as f32 - 0.5, uv.y * self.height as f32 - 0.5);
         let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
         let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
@@ -164,44 +196,52 @@ pub(crate) fn hammersley(i: u32, n: u32) -> Vec2 {
 
 /// GGX-prefiltered mip chain: level `l` of `levels` is filtered for roughness `l / (levels-1)`.
 pub fn prefilter(env: &EnvImage, levels: u32) -> Vec<EnvImage> {
+    const MAX_RADIANCE: f32 = 64.0;
+    const MIN_PYRAMID_WIDTH: u32 = 8;
+    const MAX_PYRAMID_LEVELS: usize = 10;
+    const SAMPLES_PER_LEVEL: u32 = 128;
+
     let levels = levels.clamp(1, 8);
-    // Clamp fireflies, then build a box pyramid to sample from (filtered importance sampling).
-    let clamped = EnvImage { data: env.data.iter().map(|c| c.map(|v| v.min(64.0))).collect(), ..env.clone() };
+
+    // Limit fireflies in the pyramid used for importance sampling
+    let clamped = EnvImage { width: env.width, height: env.height, data: env.data.iter().map(|c| c.map(|v| v.min(MAX_RADIANCE))).collect() };
     let mut pyramid = vec![clamped];
-    while pyramid.len() < 10 && pyramid.last().is_some_and(|p| p.width > 8) {
+    while pyramid.len() < MAX_PYRAMID_LEVELS && pyramid.last().is_some_and(|p| p.width > MIN_PYRAMID_WIDTH) {
         if let Some(next) = pyramid.last().map(EnvImage::half) {
             pyramid.push(next);
         }
     }
+
+    let texel_solid_angle = 4.0 * PI / (env.width as f32 * env.height as f32);
     let mut out = vec![env.clone()];
     let mut size = (env.width, env.height);
-    for l in 1..levels {
+    for level in 1..levels {
         size = ((size.0 / 2).max(4), (size.1 / 2).max(2));
-        let rough = l as f32 / (levels - 1) as f32;
-        let a = (rough * rough).max(1e-3);
-        let samples = 128u32;
+        let roughness = level as f32 / (levels - 1) as f32;
+        let a = (roughness * roughness).max(1e-3);
         let (w, h) = size;
-        let sa_texel = 4.0 * PI / (env.width as f32 * env.height as f32);
-        // With n = v, every sample's half vector, n·l and source level depend only on its index:
-        // tabulate them once per level as (tangent-space half vector, n·l, pyramid level).
-        let table: Vec<(Vec3, f32, &EnvImage)> = (0..samples)
+
+        // With the view along the normal, all texels in a level share the same sample table
+        let table: Vec<(Vec3, f32, &EnvImage)> = (0..SAMPLES_PER_LEVEL)
             .filter_map(|i| {
-                let xi = hammersley(i, samples);
+                let xi = hammersley(i, SAMPLES_PER_LEVEL);
                 let phi = TAU * xi.x;
                 let cos_t = ((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y)).max(0.0).sqrt();
                 let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
-                let ndl = 2.0 * cos_t * cos_t - 1.0;
-                if ndl <= 0.0 {
+                let normal_dot_light = 2.0 * cos_t * cos_t - 1.0;
+                if normal_dot_light <= 0.0 {
                     return None;
                 }
-                let dd = a * a / (PI * ((cos_t * cos_t) * (a * a - 1.0) + 1.0).powi(2)).max(1e-8);
-                let sa_sample = 1.0 / (samples as f32 * dd / 4.0 + 1e-6);
-                let lod = (0.5 * (sa_sample / sa_texel).log2() + 1.0).clamp(0.0, (pyramid.len() - 1) as f32);
+
+                let distribution = a * a / (PI * ((cos_t * cos_t) * (a * a - 1.0) + 1.0).powi(2)).max(1e-8);
+                let sample_solid_angle = 1.0 / (SAMPLES_PER_LEVEL as f32 * distribution / 4.0 + 1e-6);
+                let lod = (0.5 * (sample_solid_angle / texel_solid_angle).log2() + 1.0).clamp(0.0, (pyramid.len() - 1) as f32);
                 let src = pyramid.get(lod.round() as usize).unwrap_or(&pyramid[0]);
-                Some((Vec3::new(sin_t * phi.cos(), sin_t * phi.sin(), cos_t), ndl, src))
+                Some((Vec3::new(sin_t * phi.cos(), sin_t * phi.sin(), cos_t), normal_dot_light, src))
             })
             .collect();
-        let wsum: f32 = table.iter().map(|t| t.1).sum();
+
+        let weight_sum: f32 = table.iter().map(|t| t.1).sum();
         let mut data = vec![[0.0f32; 3]; (w * h) as usize];
         data.par_chunks_mut(w as usize).enumerate().for_each(|(y, row)| {
             for (x, px) in row.iter_mut().enumerate() {
@@ -209,12 +249,12 @@ pub fn prefilter(env: &EnvImage, levels: u32) -> Vec<EnvImage> {
                 let up = if n.y.abs() < 0.999 { Vec3::Y } else { Vec3::X };
                 let tx = up.cross(n).normalize();
                 let ty = n.cross(tx);
-                let mut acc = Vec3::ZERO;
-                for (hv, ndl, src) in &table {
-                    let hw = tx * hv.x + ty * hv.y + n * hv.z;
-                    acc += src.sample(hw * (2.0 * hv.z) - n) * *ndl;
+                let mut radiance_sum = Vec3::ZERO;
+                for (half_vector, normal_dot_light, src) in &table {
+                    let world_half = tx * half_vector.x + ty * half_vector.y + n * half_vector.z;
+                    radiance_sum += src.sample(world_half * (2.0 * half_vector.z) - n) * *normal_dot_light;
                 }
-                *px = (acc / wsum.max(1e-6)).to_array();
+                *px = (radiance_sum / weight_sum.max(1e-6)).to_array();
             }
         });
         out.push(EnvImage { width: w, height: h, data });
@@ -225,28 +265,33 @@ pub fn prefilter(env: &EnvImage, levels: u32) -> Vec<EnvImage> {
 /// Diffuse irradiance as 9 SH coefficients (already convolved with the cosine lobe and divided
 /// by π, so `Σ c·Y(n)` times albedo is the diffuse radiance).
 pub fn sh9(env: &EnvImage) -> [[f32; 3]; 9] {
-    let mut src = env.clone();
-    while src.width > 128 {
-        src = src.half();
+    const MAX_PROJECTION_WIDTH: u32 = 128;
+
+    let mut src = std::borrow::Cow::Borrowed(env);
+    while src.width > MAX_PROJECTION_WIDTH {
+        src = std::borrow::Cow::Owned(src.half());
     }
+
     let (w, h) = (src.width, src.height);
     let mut c = [Vec3::ZERO; 9];
     for y in 0..h {
         let theta = PI * (y as f32 + 0.5) / h as f32;
-        let dw = (TAU / w as f32) * (PI / h as f32) * theta.sin();
+        let solid_angle = (TAU / w as f32) * (PI / h as f32) * theta.sin();
         for x in 0..w {
             let d = dir_of((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
-            // No firefly clamp: the projection integrates, so a bright sun lights diffuse fully.
-            let l = src.get(x as i64, y as i64) * dw;
+
+            // Preserve the energy of bright sources in the diffuse integral
+            let weighted_radiance = src.get(x as i64, y as i64) * solid_angle;
             for (k, ylm) in sh_basis(d).iter().enumerate() {
-                c[k] += l * *ylm;
+                c[k] += weighted_radiance * *ylm;
             }
         }
     }
-    let a = [PI, 2.0 * PI / 3.0, 2.0 * PI / 3.0, 2.0 * PI / 3.0, PI / 4.0, PI / 4.0, PI / 4.0, PI / 4.0, PI / 4.0];
+
+    let convolution = [PI, 2.0 * PI / 3.0, 2.0 * PI / 3.0, 2.0 * PI / 3.0, PI / 4.0, PI / 4.0, PI / 4.0, PI / 4.0, PI / 4.0];
     let mut out = [[0.0; 3]; 9];
     for k in 0..9 {
-        out[k] = (c[k] * a[k] / PI).to_array();
+        out[k] = (c[k] * convolution[k] / PI).to_array();
     }
     out
 }

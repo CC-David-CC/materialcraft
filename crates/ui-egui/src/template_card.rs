@@ -1,50 +1,55 @@
-//! The template cards of the New graph dialog and the home screen: a name, the kind of graph, and a description of
-//! what the template holds
+//! Starter materials on Home use the same tile faces and thumbnails as New Graph.
+use std::borrow::Cow;
 
-use materialcraft_engine::core::GraphKind;
+use craft_behavior::keyed;
+use craft_ui::contract::{ActivateOn, CollectionEvent, Props as _, SelectMode, ShowCollection as _, Sizing};
+use craft_ui::list::ThumbAspect;
+use craft_ui::runtime::env::Env;
+use craft_ui::style::UiTokens;
+use craft_ui::tile_grid::{CaptionType, ColumnRule, PictureEdge, TileGrid};
+use egui::Ui;
+pub(crate) use materialcraft_engine::samples::Starter as TemplateCard;
+use materialcraft_engine::samples::starter;
 
-use crate::i18n::tr;
+use crate::{i18n::tr, library, thumbs::Thumbs};
 
-/// A template a new graph can start from
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TemplateCard {
-    /// The `file.new` template id; function graphs have one template
-    pub id: &'static str,
-    pub label: &'static str,
-    pub kind: GraphKind,
-    pub description: &'static str,
+pub(crate) fn cards() -> impl IntoIterator<Item = &'static TemplateCard> {
+    ["layered", "layered_direction", "layered_coat", "layered_scatter"].into_iter().filter_map(starter)
 }
 
-/// The id the function graph card goes by
-pub(crate) const FUNCTION_TEMPLATE: &str = "function";
+pub(crate) fn show(ui: &mut Ui, thumbs: &Thumbs) -> Option<String> {
+    let cards: Vec<_> = cards().into_iter().collect();
+    let source = keyed(&cards, |card| card.id).with_text(|card| Cow::Borrowed(tr(card.label)));
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
+    let painter = ui.painter().clone();
 
-/// Every card: the material templates the engine has, then the function graph
-pub(crate) fn cards() -> Vec<TemplateCard> {
-    let material =
-        materialcraft_engine::samples::TEMPLATES.iter().map(|(id, label)| TemplateCard { id, label, kind: GraphKind::Material, description: description(id) });
-    let function = TemplateCard { id: FUNCTION_TEMPLATE, label: "Function graph", kind: GraphKind::Function, description: description(FUNCTION_TEMPLATE) };
-    material.chain(std::iter::once(function)).collect()
-}
-
-/// What a template holds, in a sentence
-fn description(id: &str) -> &'static str {
-    match id {
-        "empty" => "An empty material graph",
-        "pbr" => "Base color, normal, roughness, metallic, height and ambient occlusion outputs with inputs already connected",
-        "atomics" => "A small graph of atomic nodes working together",
-        FUNCTION_TEMPLATE => "An empty function graph: a value computed from function nodes",
-        _ => "",
-    }
-}
-
-impl TemplateCard {
-    /// The name the kind of graph goes by under the card's title
-    pub fn kind_label(&self) -> &'static str {
-        if self.kind == GraphKind::Function { "Function" } else { "Material" }
-    }
-}
-
-/// The start screen's card of a template: its picture is keyed by the id, its description is the info mark's tip
-pub(crate) fn template(card: &TemplateCard) -> craft_ui::shell::Template {
-    craft_ui::shell::Template::new(card.id, tr(card.label), tr(card.kind_label())).description(tr(card.description))
+    // Keep four starters in one row until their captions would be narrower than Library tiles
+    let columns = if ui.available_width() < cards.len() as f32 * library::large_tile(ui).x { 2 } else { cards.len() };
+    let grid = TileGrid::new(tr("Templates"))
+        .select(SelectMode::Single)
+        .activate(ActivateOn::Click)
+        .column_rule(ColumnRule::Exactly(columns))
+        .picture_edge(PictureEdge::Fill)
+        .caption_type(CaptionType::Body)
+        .detail_line()
+        .sizing(Sizing::FillWidth)
+        .natural_height(true);
+    let result = library::asset_feedback(ui, |ui| {
+        grid.show_items(ui, &source, &mut |_, item| {
+            let Some(&card) = cards.get(item.at) else { return library::asset_tile(String::new()) };
+            painter.rect_filled(item.rect, UiTokens::corner(tokens.shape.radius.control), library::template_fill(&tokens.color));
+            library::asset_tile(tr(card.label).to_owned()).detail(tr(card.section)).description(tr(card.description)).tooltip(tr(card.description)).thumb(
+                ThumbAspect::SQUARE,
+                move |cx, rect| {
+                    thumbs.paint_template(cx, rect, card.id);
+                },
+            )
+        })
+    });
+    crate::toolbar::collection_cursor(&result.response);
+    result.response.events.into_iter().find_map(|event| match event {
+        CollectionEvent::Activate(id) => Some(id.to_owned()),
+        _ => None,
+    })
 }

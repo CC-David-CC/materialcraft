@@ -11,7 +11,8 @@ fn app() -> MaterialCraftApp {
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
     app.run("file.new", json!({"template": "empty", "size": 256})).unwrap();
     let node = app.run("graph.node.add", json!({"def": "uniform", "params": {"color_mode": false}})).unwrap()["id"].as_u64().unwrap();
-    app.run("graph.node.add", json!({"def": "output", "connectFrom": {"node": node}})).unwrap();
+    let usage = materialcraft_engine::core::ComponentUsage::index("baseColor");
+    app.run("graph.node.add", json!({"def": "output", "params": {"usage": usage}, "connectFrom": {"node": node}})).unwrap();
     app.run("view.2d", json!({"node": node})).unwrap();
     app.session.cook();
     app
@@ -45,19 +46,38 @@ fn assert_shown(app: &MaterialCraftApp, size: (u32, u32)) {
 fn selecting_4k_cooks_and_displays_4k_material_maps() {
     let mut h = harness();
     h.input_mut().max_texture_side = Some(4096);
+
+    // The split view folds the parent size controls into a popover
+    h.get(By::new().role(Role::Button).label("Show the parent size")).click();
+    h.run_steps(2);
+
+    // Open the popup and lay out its options before targeting the row
     h.get(By::new().role(Role::ComboBox).label("Parent width")).click();
-    h.run();
+    h.run_steps(2);
+    h.get(By::new().role(Role::ListBox).label("Parent width")).hover();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -4.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
     h.get(By::new().role(Role::ListBoxOption).label("4096")).click();
-    h.run();
+    h.step();
+
+    // The selection commits on release, even while the views are still repainting
+    assert_eq!(h.state().session.graph().unwrap().parent_size_px(), [4096, 4096]);
     h.state_mut().session.cook();
     h.step();
+
     assert_shown(h.state(), (4096, 4096));
     let maps = h.state().session.material_maps();
     assert!(!maps.is_empty());
     assert!(maps.iter().all(|(_, img)| (img.width(), img.height()) == (4096, 4096)));
     assert!(h.query_by_label("Preview resolution").is_none());
 
-    // A smaller graphics device still displays the full cooked source.
+    // A smaller graphics device still displays the full cooked source
     h.input_mut().max_texture_side = Some(2048);
     h.step();
     assert_shown(h.state(), (4096, 4096));

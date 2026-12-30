@@ -1,0 +1,18 @@
+use craft_texture::Image;
+use materialcraft_nodes::atomic::MaterialPlane;
+
+pub(super) struct Unreadable;
+
+impl MaterialPlane for Unreadable {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn download(&self) -> Option<Image> {
+        None
+    }
+
+    fn bytes(&self) -> u64 {
+        4
+    }
+}

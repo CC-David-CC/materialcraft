@@ -6,14 +6,22 @@ pub(super) fn radius_squared([x, y]: [f32; 2]) -> f32 {
     y.mul_add(y, x * x)
 }
 
-/// Prepare the per-stamp constants once, then sample coverage and the signed channel offset.
-pub(super) fn prepare(pattern: i32, variation: f32) -> impl Fn(f32, f32) -> Result<Option<(f32, f32)>, String> {
+pub(super) fn inverse_width(pattern: i32, variation: f32) -> f32 {
     let width = match pattern {
         9 if variation > 0.0 => variation.max(f32::MIN_POSITIVE),
         12 | 14 => 1.0 - variation.max(0.0),
         _ => 0.0,
     };
-    let inverse_width = if width == 0.0 { 0.0 } else { crate::function::pixel_divide(1.0, width) };
+    if width == 0.0 { 0.0 } else { crate::function::pixel_divide(1.0, width) }
+}
+
+pub(super) fn wave_cycles(variation: f32) -> f32 {
+    6.0_f32.mul_add(variation.max(0.0), 1.5).min(f32::MAX)
+}
+
+/// Prepare the per-stamp constants once, then sample coverage and the signed channel offset.
+pub(super) fn prepare(pattern: i32, variation: f32) -> impl Fn(f32, f32) -> Result<Option<(f32, f32)>, String> {
+    let inverse_width = inverse_width(pattern, variation);
     let circular = circular(pattern);
     move |x: f32, y: f32| {
         let radius_squared = radius_squared([x, y]);
@@ -50,7 +58,7 @@ fn profile(pattern: i32, x: f32, y: f32, radius_squared: f32, variation: f32, in
         10 => (x + 1.0) * 0.5 * (1.0 - variation.max(0.0)),
         11 => {
             // A finite frequency keeps the phase at x = 0 defined even for very large variations.
-            let cycles = 6.0_f32.mul_add(variation.max(0.0), 1.5).min(f32::MAX);
+            let cycles = wave_cycles(variation);
             let phase = f64::from(x) * f64::from(cycles);
             let fraction = (phase - phase.round()).abs() as f32;
             let triangle = 1.0 - 4.0 * fraction;

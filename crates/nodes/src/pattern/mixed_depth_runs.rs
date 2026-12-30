@@ -44,7 +44,7 @@ const TWO_CHILDREN: &[(usize, usize)] = &[
 
 // With four children and four grandchildren, the independent subtree boundaries
 // are 64 parents apart. Runs ending between them fill one or more physical batches.
-const FOUR_CHILDREN_AND_GRANDCHILDREN: &[(usize, usize)] = &[
+pub(super) const FOUR_CHILDREN_AND_GRANDCHILDREN: &[(usize, usize)] = &[
     (64, 15),
     (192, 32),
     (1956, 16),

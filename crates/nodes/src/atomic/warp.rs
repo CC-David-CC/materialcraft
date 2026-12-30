@@ -4,6 +4,9 @@ use crate::{CookContext, CookResult, NodeDefinition, node, texture_sampler};
 use craft_texture::Image;
 use materialcraft_core::Value;
 
+// Intensity is measured at this reference resolution
+pub(super) const REFERENCE_SIDE: u32 = 256;
+
 pub(super) fn definition() -> NodeDefinition {
     node("warp", "Warp", ATOMIC)
         .desc("Distorts the input along the slopes of a gradient map.")
@@ -11,7 +14,9 @@ pub(super) fn definition() -> NodeDefinition {
         .any_in("input", "Input")
         .gray_in("gradient", "Gradient input")
         .float("intensity", "Intensity", 1.0, 0.0, 32.0)
-        .boolean("nearest", "Nearest filtering", false)
+        .slider_range(0.0, 1.0)
+        .boolean("nearest", "Filtering", false)
+        .modes(["Nearest", "Bilinear"])
         .any_out()
         .cook(warp)
 }
@@ -24,12 +29,7 @@ fn warp(context: &CookContext) -> CookResult {
     let same_size = (map.width(), map.height()) == (width, height);
     let (w, h) = (width as f32, height as f32);
     let (mw, mh) = (map.width() as f32, map.height() as f32);
-    let stretched = context.vars.get("$pixelratio").and_then(Value::as_i32) == Some(0);
-    let [extent_x, extent_y] = if stretched { [w, h] } else { [w.min(h); 2] };
-    let intensity = context.f("intensity");
-    // A slope spans one stored gradient texel. Stretched pixels measure displacement separately along each output axis.
-    let axis_scale = |extent: f32, output: f32, gradient: f32| (intensity * (extent / 256.0)) * (extent / output) * (gradient / output);
-    let scale = [axis_scale(extent_x, w, mw), axis_scale(extent_y, h, mh)];
+    let scale = scale(context, [w, h], [mw, mh]);
     let tile = context.tiling_axes();
     let nearest = context.b("nearest");
     Ok(vec![Image::generate(width, height, image.kind(), |x, y| {
@@ -44,4 +44,15 @@ fn warp(context: &CookContext) -> CookResult {
         let uv = [scale[0].mul_add(center - left, u), scale[1].mul_add(center - above, v)];
         if nearest { image.sample_nearest_axes(uv[0], uv[1], tile) } else { texture_sampler::sample(&image, uv, tile, format, None) }
     })])
+}
+
+pub(super) fn scale(context: &CookContext<'_>, [w, h]: [f32; 2], [mw, mh]: [f32; 2]) -> [f32; 2] {
+    let stretched = context.vars.get("$pixelratio").and_then(Value::as_i32) == Some(0);
+    let [extent_x, extent_y] = if stretched { [w, h] } else { [w.min(h); 2] };
+    let intensity = context.f("intensity");
+
+    // A slope spans one stored gradient texel
+    // Stretched pixels measure displacement separately along each output axis
+    let axis_scale = |extent: f32, output: f32, gradient: f32| (intensity * (extent / REFERENCE_SIDE as f32)) * (extent / output) * (gradient / output);
+    [axis_scale(extent_x, w, mw), axis_scale(extent_y, h, mh)]
 }

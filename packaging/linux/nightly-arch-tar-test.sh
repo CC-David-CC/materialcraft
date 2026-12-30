@@ -28,7 +28,7 @@ bin="$work/installed/bin"
 mv "$bin/materialcraft" "$bin/materialcraft-nightly"
 mv "$bin/materialcraft-cli" "$bin/materialcraft-nightly-cli"
 
-test ! -e "$stage/bin/.materialcraft-nightly"
+[[ ! -e "$stage/bin/.materialcraft-nightly" ]]
 cmp "$stage/bin/materialcraft" "$bin/.materialcraft-nightly/materialcraft"
 cmp "$stage/bin/materialcraft-cli" "$bin/materialcraft-nightly-cli"
 expect() {

@@ -2,7 +2,7 @@ use crate::{
     Result, Session, cmd,
     commands::{CommandSpec, bad, has_graph, point, strp, u64p},
 };
-use materialcraft_core::{GraphInstance, Package};
+use materialcraft_core::{Graph, GraphInstance, NodeId, Package};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -24,7 +24,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Add graph instance",
             [],
             None,
-            "{document, graph, function?: FunctionGraphTarget, at? [x,y]} instances a compatible graph from an open SBS package; requires an output and rejects cycles",
+            "{document or package, graph, function?: FunctionGraphTarget, at? [x,y], connectFrom? or connectTo?: {node, port, instancePort}} instances a compatible graph; requires an output and rejects cycles",
             has_graph,
             add
         ),
@@ -45,11 +45,17 @@ fn reaches(
         if !visited.insert((file.clone(), name.clone())) {
             continue;
         }
+
         if file == target_file && name == target_graph {
             return true;
         }
+
         let source = if file == source_file { Some(package) } else { sources.get(&file).map(AsRef::as_ref) };
         let Some((_, graph)) = source.and_then(|source| source.graph_by_name(&name)) else { continue };
+        if file == target_file && graph.sbs_path() == target_graph {
+            return true;
+        }
+
         for instance in graph.instances() {
             pending.push((if instance.package.is_empty() { file.clone() } else { instance.package.clone() }, instance.graph.clone()));
         }
@@ -65,10 +71,22 @@ fn reaches(
     false
 }
 
+impl Session {
+    /// Whether adding this source graph to the active graph would create a dependency cycle.
+    /// `path` is absent only for the active, unsaved package.
+    pub fn graph_instance_would_cycle(&self, source: &Package, path: Option<&str>, graph: &Graph) -> Result<bool> {
+        let unsaved = format!("unsaved:{}", self.document_id);
+        let source_file = path.unwrap_or(&unsaved);
+        let target_file = self.path.as_deref().unwrap_or(&unsaved);
+        Ok(reaches(source, source_file, &graph.sbs_path(), target_file, &self.graph()?.sbs_path(), &self.pkg.dependencies))
+    }
+}
+
 pub(crate) fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
     if parameters.get("pattern").is_some() {
         return Err(bad(COMMAND, "FX-Map graphs do not accept graph instances"));
     }
+
     let target: Option<crate::FunctionGraphTarget> = parameters
         .get("function")
         .cloned()
@@ -79,6 +97,17 @@ pub(crate) fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
     if let Some(target) = &target {
         target.current(session)?;
     }
+
+    let connect_from = parameters.get("connectFrom");
+    let connect_to = parameters.get("connectTo");
+    if connect_from.is_some() && connect_to.is_some() {
+        return Err(bad(COMMAND, "specify only one connection direction"));
+    }
+
+    if target.is_some() && (connect_from.is_some() || connect_to.is_some()) {
+        return Err(bad(COMMAND, "wire connections require a material graph"));
+    }
+
     let name = strp(parameters, "graph").ok_or_else(|| bad(COMMAND, "graph is required"))?;
     let packages = session.open_packages();
     let document = u64p(parameters, "document");
@@ -97,6 +126,7 @@ pub(crate) fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
     if graph.function.is_some() != target.is_some() {
         return Err(bad(COMMAND, "Function instances require a Function canvas; main instances require a main graph"));
     }
+
     let (inputs, outputs) = if target.is_some() {
         materialcraft_nodes::function::graph_ports(graph).map_err(|error| bad(COMMAND, error))?
     } else {
@@ -105,32 +135,35 @@ pub(crate) fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
     if outputs.is_empty() {
         return Err(bad(COMMAND, "the source graph needs an output before it can be instanced"));
     }
+
     for ports in [&inputs, &outputs] {
         if ports.iter().map(|port| &port.identifier).collect::<BTreeSet<_>>().len() != ports.len() {
             return Err(bad(COMMAND, "source connector identifiers must be unique"));
         }
     }
+
     let file = if document == Some(session.document_id) && parameters.get("package").is_none() {
         ""
     } else {
         path.ok_or_else(|| bad(COMMAND, "save the source SBS file before instancing its graph in another package"))?
     };
-    let source_file = path.map(str::to_string).unwrap_or_else(|| format!("unsaved:{}", document.unwrap_or(session.document_id)));
-    let target_file = session.path.clone().unwrap_or_else(|| format!("unsaved:{}", session.document_id));
-    if reaches(source, &source_file, &graph.sbs_path(), &target_file, &session.graph()?.sbs_path(), &session.pkg.dependencies) {
+    if session.graph_instance_would_cycle(source, path, graph)? {
         return Err(bad(COMMAND, "the instance would create a graph dependency cycle"));
     }
+
     let instance =
         GraphInstance { label: graph.display_name().into(), defaults: Default::default(), package: file.into(), graph: graph.sbs_path(), inputs, outputs };
     let at = crate::graph_grid::snap_position(
         point(parameters, "at").unwrap_or([0.0; 2]),
         session.snap_grid(parameters.get("snapToGrid").and_then(Value::as_bool).unwrap_or(false)),
     );
+
     session.edit("Add graph instance", |session| {
         if let Some(target) = target {
             let mut function = target.current(session)?.clone();
             let id = function.next_id();
             function.nodes.push(materialcraft_core::FunctionNode {
+                portal: None,
                 id,
                 missing: None,
                 missing_data: String::new(),
@@ -144,13 +177,25 @@ pub(crate) fn add(session: &mut Session, parameters: &Value) -> Result<Value> {
             });
             target.replace(session, function)?;
             if matches!(target, crate::FunctionGraphTarget::Graph) {
-                session.selection = vec![materialcraft_core::NodeId(u64::from(id))];
+                session.selection = vec![NodeId(u64::from(id))];
             }
+
             return Ok(json!({"id": id}));
         }
+
         let graph = session.graph_mut()?;
         let id = graph.add_node("graph_instance", at);
         graph.node_mut(id)?.instance = Some(instance);
+
+        if let Some(connection) = connect_from.or(connect_to) {
+            let node = NodeId(u64p(connection, "node").ok_or_else(|| bad(COMMAND, "connection needs a node"))?);
+            let port = strp(connection, "port").ok_or_else(|| bad(COMMAND, "connection needs a port"))?;
+            let instance_port = strp(connection, "instancePort").ok_or_else(|| bad(COMMAND, "connection needs an instancePort"))?;
+            let (from, from_port, to, to_port) = if connect_from.is_some() { (node, port, id, instance_port) } else { (id, instance_port, node, port) };
+            crate::connection_commands::validate_connection(session, from, from_port, to, to_port)?;
+            session.graph_mut()?.connect(from, from_port, to, to_port)?;
+        }
+
         session.selection = vec![id];
         Ok(json!({"id": id}))
     })

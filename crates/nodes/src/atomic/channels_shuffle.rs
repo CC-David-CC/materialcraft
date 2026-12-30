@@ -21,10 +21,7 @@ fn channels_shuffle(context: &CookContext) -> CookResult {
     // Sampling clamps the unconnected fallback to its single zero pixel
     let first_input = context.sized(0).unwrap_or_else(|| Image::filled(1, 1, Kind::Color, [0.0; 4]));
     let second_input = context.sized(1).unwrap_or_else(|| Image::filled(1, 1, Kind::Color, [0.0; 4]));
-    let channel_sources = ["red", "green", "blue", "alpha"].map(|id| match context.value(id) {
-        Some(Value::Enum(index)) => *index,
-        _ => 0,
-    });
+    let channel_sources = selectors(context);
 
     Ok(vec![Image::generate(context.w, context.h, Kind::Color, |x, y| {
         let first_pixel = first_input.get(x as i64, y as i64, false);
@@ -47,6 +44,13 @@ fn channels_shuffle(context: &CookContext) -> CookResult {
             }
         })
     })])
+}
+
+pub(super) fn selectors(context: &CookContext<'_>) -> [u32; 4] {
+    ["red", "green", "blue", "alpha"].map(|id| match context.value(id) {
+        Some(Value::Enum(index)) => *index,
+        _ => 0,
+    })
 }
 
 const CHANNEL_SOURCES: &[&str] =

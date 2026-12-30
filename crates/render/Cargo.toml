@@ -11,20 +11,31 @@ workspace = true
 [features]
 # Runs adapter-required correctness tests in coverage CI, which installs Mesa Vulkan.
 compute-adapter-tests = []
+# Lets downstream tests construct resident fixtures on software Vulkan or DX12.
+test-support = []
 
 [dependencies]
 materialcraft-core = { workspace = true }
 materialcraft-geom = { workspace = true }
 craft-texture = { workspace = true }
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 rayon = { workspace = true }
 
 materialcraft-nodes.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image.workspace = true
 craft-gpu-device.workspace = true
 wgpu.workspace = true
-bytemuck.workspace = true
+half.workspace = true
 log.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { workspace = true, features = ["dx12"] }
+winsafe = { version = "=0.0.29", default-features = false, features = ["version"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }

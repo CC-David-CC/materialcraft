@@ -294,6 +294,46 @@ mod tests {
     }
 
     #[test]
+    fn layered_psd_command_writes_below_the_workspace_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let (inside, _, headless) = workspace_session(directory.path(), true);
+        call(&headless, "command.run", json!({"id": "graph.size", "params": {"width": 16, "height": 16}})).unwrap();
+        let node = call(&headless, "command.run", json!({"id": "graph.node.add", "params": {"def": "uniform"}})).unwrap();
+
+        let result = call(
+            &headless,
+            "command.run",
+            json!({
+                "id": "file.exportPsd", "params": {"path": "layered.psd", "layers": [{"node": node["id"]}]}
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(result["layers"], 1);
+        let bytes = std::fs::read(inside.join("layered.psd")).unwrap();
+        assert!(bytes.starts_with(b"8BPS"));
+    }
+
+    #[test]
+    fn layered_psd_command_rejects_paths_outside_the_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let (inside, outside, headless) = workspace_session(directory.path(), true);
+        let node = call(&headless, "command.run", json!({"id": "graph.node.add", "params": {"def": "uniform"}})).unwrap();
+        let request = |path: &str| json!({"id": "file.exportPsd", "params": {"path": path, "layers": [{"node": node["id"]}]}});
+
+        let error = call(&headless, "command.run", request("../outside/layered.psd")).unwrap_err();
+        assert!(error.contains("path rejected"), "{error}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, inside.join("link")).unwrap();
+            assert!(call(&headless, "command.run", request("link/layered.psd")).is_err());
+        }
+
+        assert!(!outside.join("layered.psd").exists());
+        assert!(!inside.join("layered.psd").exists());
+    }
+
+    #[test]
     fn material_export_writes_a_portable_material_below_the_write_root() {
         let directory = tempfile::tempdir().unwrap();
         let (inside, _, h) = workspace_session(directory.path(), true);

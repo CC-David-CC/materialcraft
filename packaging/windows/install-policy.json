@@ -1,0 +1,50 @@
+{
+  "id": "materialcraft",
+  "name": "MaterialCraft",
+  "upgradeCode": "89DE105E-B6C8-4261-ADBE-25BCFA3A0C91",
+  "sources": [
+    "materialcraft.wxs"
+  ],
+  "icon": "assets/app-icon/materialcraft.ico",
+  "localization": [],
+  "extensions": [
+    "UI"
+  ],
+  "payloads": [
+    "materialcraft-cli.exe",
+    "materialcraft.exe"
+  ],
+  "registry": [
+    [
+      "-1",
+      "Software\\Classes\\Applications\\materialcraft.exe",
+      "FriendlyAppName",
+      "MaterialCraft"
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\materialcraft.exe\\shell\\open\\command",
+      "",
+      "\"[#MaterialCraftExe]\" \"%1\""
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\materialcraft.exe\\SupportedTypes",
+      ".mcraft",
+      ""
+    ],
+    [
+      "-1",
+      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\materialcraft.exe",
+      "",
+      "[#MaterialCraftExe]"
+    ],
+    [
+      "-1",
+      "Software\\MaterialCraft",
+      "InstallDir",
+      "[INSTALLFOLDER]"
+    ]
+  ],
+  "mode": "dualScope"
+}

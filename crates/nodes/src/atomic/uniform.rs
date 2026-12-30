@@ -8,28 +8,33 @@ pub(super) fn definition() -> NodeDefinition {
         .desc("A single color or gray value.")
         .atomic()
         .generator()
+        .boolean("color_mode", "Color Mode", true)
         .color("color", "Color", [0.0, 0.0, 0.0, 1.0])
-        .boolean("color_mode", "Color output", true)
         .any_out()
         .cook(uniform)
 }
 
 fn uniform(context: &CookContext) -> CookResult {
+    let (kind, color) = resolved_color(context);
+    Ok(vec![Image::filled(context.w, context.h, kind, color)])
+}
+
+pub(super) fn resolved_color(context: &CookContext<'_>) -> (Kind, [f32; 4]) {
     let source = context.value("color");
     // A three-component function needs an explicit alpha to supply this property.
     let color = if matches!(source, Some(Value::Float3(_))) { [0.0, 0.0, 0.0, 1.0] } else { context.v4("color") };
 
-    Ok(vec![if !context.b("color_mode") {
+    if !context.b("color_mode") {
         let gray = match source {
             Some(Value::Float(level)) => *level,
             // Runtime RGBA rounds each channel's contribution before accumulating the three.
             Some(Value::Float4([r, g, b, _])) => r * (1.0 / 3.0) + g * (1.0 / 3.0) + b * (1.0 / 3.0),
             _ => (color[0] + color[1] + color[2]) / 3.0,
         };
-        Image::filled(context.w, context.h, Kind::Gray, [gray; 4])
+        (Kind::Gray, [gray; 4])
     } else {
-        Image::filled(context.w, context.h, Kind::Color, color)
-    }])
+        (Kind::Color, color)
+    }
 }
 
 #[cfg(test)]

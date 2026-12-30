@@ -25,7 +25,7 @@ fn prompt(app: &mut MaterialCraftApp) {
 
 /// A native file dialog asked for and waiting.
 fn file_dialog(app: &mut MaterialCraftApp) {
-    crate::native_dialogs::ask(app, crate::windows::package_dialog(true, false), crate::native_dialogs::Then::OpenPackage);
+    crate::native_dialogs::ask(app, crate::windows::package_dialog(true), crate::native_dialogs::Then::OpenPackage);
 }
 
 /// A modal alert open on the main window's dialog host of `ctx`.
@@ -44,10 +44,12 @@ fn expose_parameter(app: &mut MaterialCraftApp) {
 }
 
 #[test]
-fn home_and_the_shortcuts_list_leave_input_free() {
+fn home_leaves_input_free() {
     let mut app = app();
+
     assert_eq!(capture(&app), Modality::Free);
     app.ui.windows.home = true;
+
     assert_eq!(capture(&app), Modality::Free, "Home is modeless");
 }
 
@@ -61,7 +63,14 @@ fn every_blocking_source_blocks() {
         ("preferences", |app| app.ui.windows.preferences = true, Blocker::Dialog),
         ("about", |app| app.ui.windows.about = true, Blocker::Dialog),
         ("web save", |app| crate::web_files::PackageSave::request(app, false), Blocker::Dialog),
-        ("the shortcuts list", |app| app.ui.windows.shortcuts = true, Blocker::Dialog),
+        (
+            "shortcut preferences",
+            |app| {
+                app.ui.preferences_page = "shortcuts".into();
+                app.ui.windows.preferences = true;
+            },
+            Blocker::Dialog,
+        ),
         ("unsaved prompt", prompt, Blocker::UnsavedPrompt),
         ("queued file dialog", file_dialog, Blocker::FileDialog),
         ("update prompt", |app| crate::updates_ui::open_prompt_for_test(app), Blocker::Update),
@@ -182,6 +191,27 @@ fn a_file_dropped_behind_a_prompt_does_not_reach_the_package() {
     );
     drop(&mut harness);
     assert_eq!(harness.state().session.graph().unwrap().nodes.len(), nodes + 1, "the drop works once the prompt is answered");
+}
+
+/// The shell's own file target covers the window too, and must not hide the card.
+#[test]
+fn files_held_over_the_window_show_the_drop_card() {
+    let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
+        MaterialCraftApp::install_headless_runtime(&cc.egui_ctx, None).expect("runtime");
+        app()
+    });
+    harness.run_steps(2);
+    let shows_card = |harness: &egui_kittest::Harness<'_, MaterialCraftApp>| {
+        let shapes = &harness.output().shapes;
+        shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Drop files to open"))
+    };
+    assert!(!shows_card(&harness));
+    harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(400.0, 300.0)));
+    for _ in 0..3 {
+        harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("dropped.png".into()), mime: String::new() }];
+        harness.step();
+    }
+    assert!(shows_card(&harness));
 }
 
 /// Guards a drop refused when it arrives (review on #347): the web reads a dropped file after the drop, so its files can

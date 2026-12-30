@@ -49,12 +49,16 @@ impl ExplorerTarget {
             Self::Folder { path, .. } => Some(path.rsplit('/').next().unwrap_or(path).into()),
             Self::Graph { index, .. } => package.graphs.get(*index).map(|graph| graph.name.clone()),
             Self::Node { graph, node, .. } => package.graphs.get(*graph).and_then(|graph| graph.node(*node).ok()).map(crate::graph::node_label),
-            Self::Resource { name, .. } => Some(name.clone()),
+            Self::Resource { name, .. } => package.resource(name).map(|resource| resource.name.clone()),
         }
     }
 
     pub fn is_resources(&self) -> bool {
-        matches!(self, Self::Folder { path, .. } if path.split('/').next().is_some_and(|part| part.eq_ignore_ascii_case("Resources")))
+        matches!(self, Self::Folder { path, .. } if Self::is_resource_folder(path))
+    }
+
+    pub(crate) fn is_resource_folder(path: &str) -> bool {
+        path.split('/').next().is_some_and(|part| part.eq_ignore_ascii_case("Resources"))
     }
 
     pub fn is_resources_root(&self) -> bool {

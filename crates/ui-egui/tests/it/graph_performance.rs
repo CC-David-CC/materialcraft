@@ -68,7 +68,7 @@ fn sample(count: usize, wired: bool, overview: bool, access: bool) {
         };
         let start = Instant::now();
         let mut built = 0;
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             let _ = NodeGraph::new(&cards, &kinds, &wires).zoom(CanvasTransform::new(zoom, Vec2::ZERO)).selection(Bind::bound(&mut pick)).show_items(
                 ui,
                 &source,
@@ -87,6 +87,9 @@ fn sample(count: usize, wired: bool, overview: bool, access: bool) {
             shapes += primitives;
             total_passes += passes;
         }
+
+        // This workload times tessellation and has no painter to apply texture updates
+        output.textures_delta.clear();
     }
     times.sort_by(f64::total_cmp);
     let frames = times.len();

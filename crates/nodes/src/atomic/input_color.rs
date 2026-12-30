@@ -10,7 +10,10 @@ pub(super) fn definition() -> NodeDefinition {
         .generator()
         .text("identifier", "Identifier", "input")
         .component_usage(ComponentUsage::ANY_INDEX)
-        .color("default", "Default color", [0.5, 0.5, 0.5, 1.0])
+        .color("default", "Default color", [0.0; 4])
+        .text("description", "Description", "")
+        .text("group", "Group", "")
+        .text("user_data", "User data", "")
         .color_out()
         .cook(input_color_default)
 }

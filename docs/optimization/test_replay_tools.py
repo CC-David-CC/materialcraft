@@ -269,7 +269,7 @@ class ReplayToolsTests(unittest.TestCase):
             def start(argv, *, stdout):
                 self.assertEqual(argv[:2], ["fixture-only", "batch"])
                 recipe = json.loads(Path(argv[-1]).read_text())
-                self.assertTrue(recipe["open"].endswith("bricks_001.sbs"))
+                self.assertTrue(recipe["open"].endswith("bricks_001.mcraft"))
                 steps = recipe["steps"]
                 identifiers = [step["id"] for step in steps]
                 expected = ["graph.size", "edit.finish"]

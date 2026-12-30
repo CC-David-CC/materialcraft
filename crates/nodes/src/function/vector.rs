@@ -8,7 +8,7 @@ pub(super) enum PatternComponent {
 }
 
 /// Evaluate packed pattern components in the order their consumers read them.
-pub(super) fn identify_pattern_components(program: &mut super::Program, end: usize, root: bool) {
+pub(super) fn identify_pattern_components(program: &mut super::ProgramCode, end: usize, root: bool) {
     let instructions = &program.instructions;
     let prefix = &instructions[..end];
     let mut packed_results: std::collections::BTreeSet<_> = prefix
