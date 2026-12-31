@@ -14,9 +14,8 @@ pub(super) struct PageRail {
 }
 
 impl PageRail {
-    /// The tabs scroll with the content, but their rules run all the way
-    /// from the navigation divider to the inner edge of the window.
-    pub(super) fn tab_rules(self, ui: &Ui, env: &Env, page: Rect, edges: [Option<f32>; 2]) {
+    /// The tab and filter rules reach from the navigation divider to the window edge.
+    pub(super) fn shortcut_rules(self, ui: &Ui, env: &Env, page: Rect, edges: [Option<f32>; 3]) {
         let stroke = env.tokens.stroke.thin;
         let span = if env.direction.is_rtl() { page.left()..=self.pane.left() } else { self.pane.right()..=page.right() };
         let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(page);

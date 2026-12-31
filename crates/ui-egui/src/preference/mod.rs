@@ -100,13 +100,14 @@ pub(crate) struct PrefsDraft<'a> {
     ctx: egui::Context,
     // Row text includes preview names and an autosave folder path made at run time
     texts: Texts,
-    // The scrolling page supplies the tab edges and Classic supplies the pane width
-    tab_edges: [Option<f32>; 2],
+    // The shortcuts page positions its rules and Classic supplies the pane width
+    shortcut_rules: [Option<f32>; 3],
+    page_height: f32,
 }
 
 impl<'a> PrefsDraft<'a> {
     fn new(app: &'a mut MaterialCraftApp, ui: &Ui) -> PrefsDraft<'a> {
-        PrefsDraft { app, ctx: ui.ctx().clone(), texts: Texts::new(ui), tab_edges: [None; 2] }
+        PrefsDraft { app, ctx: ui.ctx().clone(), texts: Texts::new(ui), shortcut_rules: [None; 3], page_height: 0.0 }
     }
 
     /// The staged preferences; the committed ones while no draft exists, as nothing has been edited then.
@@ -163,7 +164,7 @@ impl PreferencesModel for PrefsDraft<'_> {
             preferences_page::GRAPH => graph_page::custom_row(&mut self.draft_mut().prefs, ui, key),
             preferences_page::VIEW3D => view3d_page::custom_row(&mut self.draft_mut().prefs, ui, key),
             preferences_page::LIBRARY => library_page::custom_row(self, ui, key),
-            preferences_page::SHORTCUTS => shortcuts_page::rows(self.app, ui, &mut self.tab_edges),
+            preferences_page::SHORTCUTS => shortcuts_page::rows(self.app, ui, self.page_height, &mut self.shortcut_rules),
             #[cfg(not(target_arch = "wasm32"))]
             crate::agents::PAGE => self.app.agents.as_mut().is_some_and(|agents| agents.row(ui, key, &self.texts.agents)),
             _ => false,

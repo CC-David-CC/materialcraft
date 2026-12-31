@@ -119,7 +119,7 @@ fn publishes_the_graph_chosen_in_the_dialog() {
     other.folder = "Materials".into();
     harness.state_mut().session.pkg.graphs.push(other);
     harness.run_steps(5);
-    open_from_the_graph_menu(&mut harness, "Export material...");
+    open_from_the_graph_menu(&mut harness, "Export MCMAT...");
     pick(&mut harness, "Root graph", "Materials/Chosen");
     harness.state_mut().ui.export_draft.as_mut().unwrap().material.archive = archive.to_string_lossy().into_owned();
     harness.get(By::new().role(Role::Button).label("Export")).click();

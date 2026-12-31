@@ -372,7 +372,7 @@ fn export_menu(ui: &mut Ui, has_package: bool) {
 }
 
 /// What the Export menu lists: the commands of the File menu's export rows.
-const EXPORT_COMMANDS: [&str; 3] = ["ui.export", "file.exportMaterial", "file.sendToTextureCraft"];
+const EXPORT_COMMANDS: [&str; 2] = ["ui.export", "file.exportMaterial"];
 
 /// Draw open packages and dispatch selection, resource and context-menu actions.
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {

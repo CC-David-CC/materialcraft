@@ -55,7 +55,9 @@ fn flatten_frames(ui: &Ui, env: &Env, first: egui::layers::ShapeIdx, page: Rect,
     let rtl = env.direction.is_rtl();
     let pad = &env.tokens.space.pad;
     let bleed = pad.dialog + pad.regular - edge;
-    let scrollbar = ui.spacing().scroll.allocated_width() + edge;
+
+    // The settings column reserves Craft's scrollbar lane when its content overflows
+    let scrollbar = style.scroll_bar().thickness + edge;
     let mut rail: Option<PageRail> = None;
     let mut top = page.top();
     ui.ctx().graphics_mut(|layers| {
@@ -175,6 +177,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
         let stack = if graphite { dialog::inset_sides() } else { Stack::new() };
         let mut divider = None;
         let body = stack.fill().show(ui, |ui, _| {
+            // Classic puts its search field inside the page when it has no header slot
+            let search_height = if search.is_some() { 0.0 } else { StyleCx::of_env(ui.ctx(), &env).control().height + env.tokens.space.gap.row };
+            model.page_height = (ui.available_height() - search_height).max(0.0);
             let first = (graphite && !ui.is_sizing_pass() && !craft_ui::runtime::measure::active(ui.ctx())).then(|| ui.painter().add(Shape::Noop));
             let page = PreferencesPage::new(Bind::bound(state)).layout(PreferencesLayout::Classic);
             let align = |values: &mut craft_ui::runtime::env::AppValues| {
@@ -216,7 +221,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
                 rail.margins(ui, &env, first, &result, state);
                 let margin = env.tokens.space.pad.regular + env.tokens.space.pad.dialog - env.tokens.stroke.thin;
                 let page = result.response.rect.expand2(vec2(margin, 0.0)).with_min_y(divider.unwrap_or(rail.pane.top()));
-                rail.tab_rules(ui, &env, page, model.tab_edges);
+                rail.shortcut_rules(ui, &env, page, model.shortcut_rules);
             }
             if result.escaped {
                 cx.request_close();
