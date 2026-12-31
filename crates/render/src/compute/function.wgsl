@@ -21,6 +21,46 @@ fn function_sqrt(value: f32) -> f32 {
     return pixel_sqrt(value, bitcast<vec4i>(parameters[index]));
 }
 
+fn function_ln(value: f32) -> f32 {
+    let bits = bitcast<u32>(value);
+    if (bits & 0x7fffffffu) < 0x00800000u { return bitcast<f32>(0xff800000u); }
+    if bits == 0x3f800000u { return 0.0; }
+    if bits >= 0x7f800000u { return select(bitcast<f32>(0x7fc00000u), value, bits == 0x7f800000u); }
+
+    let index = arrayLength(&parameters) - 384u + ((bits >> 17u) & 63u);
+    let bin = bitcast<vec4i>(parameters[index]);
+    let fraction = bits & 131071u;
+    let exponent = i32(bits >> 23u) - 127;
+
+    // Split the CPU's 38 fractional bits across a signed high word and 15 low bits
+    let coarse = bin.x + bin.y * i32(fraction >> 12u);
+    let high = (exponent << 23u) + (coarse >> 3u);
+    let low = ((coarse & 7) << 12u) + bin.y * i32(fraction & 4095u) + bin.z * i32(square_fraction(fraction >> 1u));
+
+    // Match binary_exponential::log2's rounding bias before discarding two bits
+    let rounded = (low + 837 + select(0, 4, high + (low >> 15u) < 0)) & ~3;
+    let negative = high + (rounded >> 15u) < 0;
+    let tail = select(rounded, -rounded, negative);
+    let magnitude = u32(select(high, -high, negative) + (tail >> 15u));
+
+    // Truncate to 24 significant bits before float conversion, including near one
+    let zeros = i32(countLeadingZeros(magnitude));
+    let upper = magnitude & (0xffffffffu << u32(max(8 - zeros, 0)));
+    let lower = (u32(tail) & 32767u) & (0xffffffffu << u32(max(23 - zeros, 0)));
+    let logarithm = f32(upper) * 0x1p-23f + f32(lower) * 0x1p-38f;
+    const ln2 = 0.6931471805599453f;
+    return logarithm * select(ln2, -ln2, negative);
+}
+
+fn function_exp2(value: f32) -> f32 {
+    if value < -126.0 { return 0.0; }
+    if value >= 128.0 { return bitcast<f32>(0x7f800000u); }
+    if (bitcast<u32>(value) & 0x7fffffffu) > 0x7f800000u { return value; }
+    let fixed = pixel_exp2_argument(value);
+    let index = arrayLength(&parameters) - 320u + ((u32(fixed) >> 17u) & 63u);
+    return pixel_exp2(fixed, bitcast<vec4i>(parameters[index]));
+}
+
 // Invalid coordinates sample the seam, except clamped positive infinity
 fn pixel_axis(value: f32, repeat: bool) -> f32 {
     let bits = bitcast<u32>(value);
@@ -62,6 +102,14 @@ fn cook_function(@builtin(global_invocation_id) id: vec3u) {
     let position = ldexp(vec2f(id.xy) + vec2f(0.5), -vec2i(firstTrailingBit(size)));
     let pixel = evaluate_function(position);
     let index = id.y * size.x + id.x;
+    const gray_f32 = 65536u;
+    if maximum == gray_f32 {
+        // Pixel Processor uses a single NaN payload in float textures
+        let bits = bitcast<u32>(pixel.x);
+        output_plane[index] = select(bits, 0x7fffffffu, (bits & 0x7fffffffu) > 0x7f800000u);
+        return;
+    }
+
     if settings.w == 1.0 {
         output_plane[index] = bitcast<u32>(store_channel(pixel.x, maximum));
     } else {

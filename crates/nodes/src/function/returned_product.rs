@@ -65,6 +65,17 @@ pub(super) struct Term {
     on_right: bool,
 }
 
+impl Term {
+    /// Identify the side of a returned scalar product or quotient before shader lowering.
+    pub(super) fn scalar_call(&self, inputs: &[usize]) -> Option<bool> {
+        let call = *inputs.get(usize::from(self.on_right))?;
+        (self.source.calls.first() == Some(&call)
+            && self.source.components == [0, 0]
+            && matches!(self.source.factors, [Factor::Register(_), Factor::Register(_)]))
+        .then_some(self.on_right)
+    }
+}
+
 pub(super) type Sum = [Option<Term>; 4];
 
 pub(super) fn evaluate_sum(terms: &Sum, arguments: &[Value], subtract: bool, state: &EvaluationState) -> Result<Value, String> {

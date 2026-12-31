@@ -64,6 +64,44 @@ fn fused_pixel_calls_reuse_code_and_recheck_linked_bodies_and_bindings() {
 }
 
 #[test]
+fn pixel_cell_offsets_recheck_the_spacing_and_axes_before_bounding_interpolation() {
+    let frame = EvaluationContext {
+        scope: FunctionScope::PixelProcessor,
+        position: [0.0625, 0.9375],
+        size: [8.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let bound = |step, axes: [i32; 2]| {
+        let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+        let position = graph.output.unwrap();
+        let scale = graph.add_constant(Value::Float(8.0));
+        let scaled = graph.add("mulscalar", &[position, scale], None);
+        let unit = graph.add_constant(Value::Float(step));
+        let corner = axes.map(|axis| {
+            let lane = graph.add("swizzle1", &[scaled], Some(Value::Int(axis)));
+            let floor = graph.add("floor", &[lane], None);
+            let lower = graph.add("mul", &[floor, unit], None);
+            graph.add("add", &[lower, unit], None)
+        });
+        let packed = graph.add("vector2", &corner, None);
+        graph.output = Some(graph.add("sub", &[position, packed], None));
+
+        let program = crate::function::compile(&graph, 0).unwrap();
+        let shader = compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), Some(true)).unwrap();
+        let expected = program.evaluate_pixel(&frame, &mut Default::default()).unwrap();
+        assert!(value_type::floats(&expected).unwrap().iter().all(|v| v.abs() <= shader.magnitude));
+        shader.magnitude
+    };
+
+    let cell = bound(0.125, [0, 1]);
+    assert!(cell < bound(0.125, [1, 0]));
+    assert!(cell < bound(0.25, [0, 1]));
+}
+
+#[test]
 fn gpu_lowering_declines_lossy_comparisons_even_after_caching() {
     let mut graph = FunctionGraph::input("amount", ValueType::Float);
     let amount = graph.output.unwrap();

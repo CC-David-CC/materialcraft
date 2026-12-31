@@ -104,11 +104,13 @@ whose last input is ready. Independent nodes share reservations for in-flight co
 `node_execution` handles a single node. Parameter resolution, graph instances, value execution, output collection and cache
 keys have separate modules. The index lives only for the cook, so it needs no invalidation protocol.
 
-Function execution shares one interpreter. Pixel Processor borrows the caller's variables and keeps
-assignments in its per-pixel state. Pure arithmetic that reads a single position coordinate reuses
-the resulting row or column. Random draws, sampling, calls and stateful functions keep their
-per-pixel evaluation. Ordinary function evaluation retains the full environment for callers such
-as FX-Map that read the resulting variables.
+Function execution shares one interpreter. Nested calls borrow wired arguments, defaults and
+enclosing variables. Each call stores its own assignments. Pixel Processor keeps this state per
+pixel and can reuse a row or column for pure arithmetic that reads one position coordinate.
+On the native GPU, the compiler can inline bounded, pure calls and resolve uniform branches
+before emitting the pixel shader. It checks image formats and arithmetic bounds on each cook.
+Unsupported programs use the interpreter. Ordinary function evaluation retains the full
+environment for callers such as FX-Map that read the resulting variables.
 
 Generators take the graph's parent size and filters take their main input's size. Each node can
 apply a power-of-two offset or specify absolute dimensions. Editing, the 2D view, 3D material maps

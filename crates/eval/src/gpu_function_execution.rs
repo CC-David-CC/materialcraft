@@ -8,6 +8,21 @@ use materialcraft_nodes::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
+// Cooked integer pixel outputs can still have float storage. Copy only exact U16 codes
+fn can_copy_to_u16(samples: StoredSamples<'_>, pixel_format: Option<OutputFormat>) -> bool {
+    match samples {
+        StoredSamples::U8(_) | StoredSamples::U16(_) => true,
+        StoredSamples::Float(samples) if matches!(pixel_format, Some(OutputFormat::Inherit | OutputFormat::U8 | OutputFormat::U16)) => {
+            let maximum = f32::from(u16::MAX);
+            samples.iter().all(|&value| {
+                let code = (value * maximum).round() as u16;
+                (f32::from(code) / maximum).to_bits() == value.to_bits()
+            })
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn cook_gpu_function(
     value_processor: bool,
     parameters: &BTreeMap<String, Value>,
@@ -37,11 +52,7 @@ pub(crate) fn cook_gpu_function(
         .iter()
         .map(|input| match input {
             Some(MaterialInput::Device(image)) => Some((image.size, image.kind)),
-            // A U16 copy preserves packed U8 and U16 samples. Arbitrary floating-point
-            // values may fall between codes and need a different storage layout.
-            Some(MaterialInput::Host(image)) if image.integer_sampling() && matches!(image.stored_samples(), StoredSamples::U8(_) | StoredSamples::U16(_)) => {
-                Some(([image.width(), image.height()], image.kind()))
-            }
+            Some(MaterialInput::Host(image)) if image.integer_sampling() => Some(([image.width(), image.height()], image.kind())),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -57,8 +68,13 @@ pub(crate) fn cook_gpu_function(
         .map(|input| match input {
             GpuFunctionBinding::Image(index) => match inputs.get(*index)? {
                 Some(MaterialInput::Device(image)) => Some(Arc::clone(&image.plane)),
-                Some(source @ MaterialInput::Host(_)) => {
+                Some(source @ MaterialInput::Host(image)) => {
                     let (size, kind) = image_metadata[*index]?;
+                    let pixel_format = if value_processor { None } else { formats.get(*index).copied() };
+                    if !can_copy_to_u16(image.stored_samples(), pixel_format) {
+                        return None;
+                    }
+
                     let (plane, stats) = executor.material_pass(&MaterialPass::Copy, &[Some(*source)], size, kind, OutputFormat::U16, options.cancel)?;
                     uploads.push(stats);
                     Some(plane)
@@ -166,4 +182,15 @@ pub(crate) fn cook_gpu_function(
         });
         Some((NodeOutput::Device(Arc::new(image)), execution, shader.reads_graph_parameter))
     }
+}
+
+#[test]
+fn pixel_upload_preserves_cooked_codes_and_declines_fractional_intermediates() {
+    let source = craft_texture::Image::filled(1, 1, Kind::Color, [0.2, 0.5, 0.75, 1.0]).with_integer_sampling(true);
+    let cooked = materialcraft_nodes::output_precision::apply(source.clone(), OutputFormat::U16);
+
+    assert!(can_copy_to_u16(cooked.stored_samples(), Some(OutputFormat::U16)));
+    assert!(!can_copy_to_u16(cooked.stored_samples(), Some(OutputFormat::F32)));
+    assert!(!can_copy_to_u16(source.stored_samples(), Some(OutputFormat::U16)));
+    assert!(!can_copy_to_u16(StoredSamples::Float(&[1.0, 2.0]), Some(OutputFormat::U16)));
 }

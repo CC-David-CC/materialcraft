@@ -161,7 +161,8 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
                             .and_then(|index| instructions.get(*index))
                             .map(|instruction| instruction.type_code);
                         let kind = super::unconnected_input::value_type(&node.op, name, sibling.unwrap_or(node.type_code), sibling_type_code);
-                        let (definition, value) = unconnected(kind)?;
+                        let definition = constant_definition(kind)?;
+                        let value = kind.default_value();
                         let type_code = super::value_type::type_code(&value);
                         instructions.push(Instruction {
                             id: 0,
@@ -420,8 +421,7 @@ fn loop_members(instructions: &[Instruction], index: usize) -> Vec<usize> {
     member.iter().enumerate().filter(|(_, member)| **member).map(|(index, _)| index).collect()
 }
 
-/// The constant an unconnected input reads: false or zero of the operand type
-fn unconnected(value_type: materialcraft_core::ValueType) -> Result<(&'static super::FunctionDefinition, materialcraft_core::Value), String> {
+pub(super) fn constant_definition(value_type: materialcraft_core::ValueType) -> Result<&'static super::FunctionDefinition, String> {
     use materialcraft_core::ValueType;
 
     let operation = match value_type {
@@ -436,7 +436,5 @@ fn unconnected(value_type: materialcraft_core::ValueType) -> Result<(&'static su
         ValueType::Float4 => "const_float4",
         ValueType::String => "const_string",
     };
-    let definition = catalog::definition(operation).ok_or("missing constant operation")?;
-
-    Ok((definition, value_type.default_value()))
+    catalog::definition(operation).ok_or_else(|| "missing constant operation".into())
 }

@@ -1,5 +1,6 @@
-use super::{blur_device::WORKGROUP_SIDE, buffer_plane::function_plane, maximum_level};
+use super::{blur_device::WORKGROUP_SIDE, buffer_plane::function_plane, fx_map_float_plane::FxMapFloatPlane, maximum_level};
 use craft_texture::Kind;
+use materialcraft_core::OutputFormat;
 use materialcraft_nodes::{
     atomic::{BlurExecution, MaterialPlane},
     function::{GpuFunction, GpuFunctionOutput},
@@ -171,8 +172,11 @@ impl super::blur_device::BlurDevice {
             return None;
         }
 
+        // A float grayscale plane uses the same stride, without normalized storage
+        const FLOAT_GRAY: u32 = 65536;
         let (size, kind, maximum) = match output {
             GpuFunctionOutput::Value => ([1; 2], None, 0),
+            GpuFunctionOutput::Image { size, kind: Kind::Gray, format: OutputFormat::F32 } => (size, Some(Kind::Gray), FLOAT_GRAY),
             GpuFunctionOutput::Image { size, kind, format } => (size, Some(kind), maximum_level(format)?),
         };
         let [width, height] = size;
@@ -275,8 +279,13 @@ impl super::blur_device::BlurDevice {
             submit_to_host_ms: 0.0,
             device_pass_ms: None,
         };
-        let result = self.buffer_plane(output, size, kind.unwrap_or(Kind::Color)).into_function_output(kind);
-        Some((result, stats))
+        let stored = self.buffer_plane(output, size, kind.unwrap_or(Kind::Color)).into_function_output(kind);
+        if maximum == FLOAT_GRAY {
+            // Keep float values out of filters that expect normalized inputs
+            let plane = FxMapFloatPlane { stored, size, kind: Kind::Gray, magnitude_bound: f64::INFINITY };
+            return Some((Arc::new(plane), stats));
+        }
+        Some((stored, stats))
     }
 }
 

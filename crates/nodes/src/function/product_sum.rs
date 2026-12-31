@@ -1,4 +1,11 @@
-use super::{EvaluationState, arithmetic::flush_subnormal, instruction::Instruction, reciprocal::Factor, returned_product::Source, value_type};
+use super::{
+    EvaluationState,
+    arithmetic::flush_subnormal,
+    instruction::Instruction,
+    reciprocal::Factor,
+    returned_product::{Source, float_width},
+    value_type,
+};
 use materialcraft_core::Value;
 use std::collections::BTreeMap;
 
@@ -37,6 +44,56 @@ impl ProductSum {
         let &[x, y, z] = self.inputs.as_slice() else { return None };
         let [a, b, c] = if self.product_on_right { [y, z, x] } else { [x, y, z] };
         Some([(a, self.negated ^ (subtract && self.product_on_right)), (b, false), (c, subtract && !self.product_on_right)])
+    }
+
+    // A straight-line shader can only carry factors in the current frame
+    pub(super) fn remap(&self, registers: &[usize]) -> Option<Self> {
+        self.shader_factors(false)?;
+        Some(Self {
+            inputs: self.inputs.iter().map(|&index| registers.get(index).copied()).collect::<Option<_>>()?,
+            product_on_right: self.product_on_right,
+            negated: self.negated,
+            operation: self.operation,
+            literal_divisor: self.literal_divisor,
+            rounded_components: 0,
+            retained: None,
+        })
+    }
+
+    /// Inlining a call exposes the factors retained by its caller.
+    pub(super) fn remap_pixel(&self, registers: &[usize], output: &mut Vec<Instruction>, kind: u32) -> Option<Self> {
+        let Some(Retained::Lanes(terms)) = self.retained.as_deref() else { return self.remap(registers) };
+        let &[left, right] = self.inputs.as_slice() else { return None };
+        let width = float_width(kind);
+        let product_on_right = terms.first()?.as_ref()?.scalar_call(&self.inputs)?;
+        for term in terms.get(1..width)? {
+            if term.as_ref()?.scalar_call(&self.inputs)? != product_on_right {
+                return None;
+            }
+        }
+
+        let (product, other) = if product_on_right { (right, left) } else { (left, right) };
+        let product = *registers.get(product)?;
+        let c = *registers.get(other)?;
+        if output.get(product)?.type_code != kind || output.get(c)?.type_code != kind {
+            return None;
+        }
+
+        let before = output.len();
+        let Some([a, b]) = packed_factors(output, product) else {
+            output.truncate(before);
+            return None;
+        };
+
+        Some(Self {
+            inputs: if product_on_right { vec![c, a, b] } else { vec![a, b, c] },
+            product_on_right,
+            negated: false,
+            operation: "mul",
+            literal_divisor: false,
+            rounded_components: 0,
+            retained: None,
+        })
     }
 
     /// Evaluate the original call and vector arguments before reading the factors they used.
@@ -120,6 +177,31 @@ impl ProductSum {
         .map(flush_subnormal);
         value_type::intermediate_float_value(result.get(..width).ok_or("invalid product-sum dimensions")?)
     }
+}
+
+// Repack each side of the products so a vector FMA sees the unrounded operands
+// A uniform division has already become a multiply by its CPU-rounded reciprocal
+fn packed_factors(output: &mut Vec<Instruction>, index: usize) -> Option<[usize; 2]> {
+    let op = output.get(index)?;
+    let &[left, right] = op.inputs.as_slice() else { return None };
+    let a = float_width(output.get(left)?.type_code);
+    let b = float_width(output.get(right)?.type_code);
+    let width = float_width(op.type_code);
+    if width == 1 {
+        return (op.definition.id == "mul" && a == 1 && b == 1).then_some([left, right]);
+    }
+
+    if !matches!(op.definition.id, "vector2" | "vector3" | "vector4") || a == 0 || b == 0 || a + b != width {
+        return None;
+    }
+
+    let (id, definition, kind) = (op.id, op.definition, op.type_code);
+    let [x, y] = packed_factors(output, left)?;
+    let [z, w] = packed_factors(output, right)?;
+    let first = output.len();
+    output.push(Instruction::new(id, definition, vec![x, z], None, kind));
+    output.push(Instruction::new(id, definition, vec![y, w], None, kind));
+    Some([first, first + 1])
 }
 
 #[derive(Clone, Copy)]
