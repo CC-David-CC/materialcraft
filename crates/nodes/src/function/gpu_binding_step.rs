@@ -3,6 +3,9 @@
 pub(super) enum GpuBindingStep {
     Position,
     PixelDivision,
+    PixelSquareRoot,
+    PixelLogarithm,
+    PixelExponential,
     Normalize,
     Resident(usize),
     Uniform { slot: usize, first: u8, end: u8 },
@@ -11,6 +14,7 @@ pub(super) enum GpuBindingStep {
     Logarithm,
     Dot(usize),
     Interpolation,
+    Remainder,
     Sample { image: usize, dimensions: bool },
     Forward,
     RoundOutward,

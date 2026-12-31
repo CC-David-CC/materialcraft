@@ -309,23 +309,33 @@ impl ProgramCode {
                         }
                         let storage = state.calls.entry(index).or_default();
                         storage.argument_factors = factors;
-                        storage.variables.clone_from(&state.variables);
-                        storage.variables.extend(call.defaults.clone());
+                        storage.variables.clear();
                         let packed = pattern.map(|plan| plan.target.packed_argument(arguments)).transpose()?.flatten();
                         let arguments = packed.as_ref().map_or(arguments, std::slice::from_ref);
-                        for (i, value) in arguments.iter().enumerate() {
-                            let slot = match pattern.map(|plan| &plan.target) {
-                                Some(super::function_call::PatternTarget::Arguments(slots)) => *slots.get(i).ok_or("missing function argument slot")?,
-                                _ => i,
-                            };
-                            let name = call.inputs.get(slot).ok_or("missing function argument name")?;
-                            storage.variables.insert(name.clone(), value.clone());
+                        let slots = match pattern.map(|plan| &plan.target) {
+                            Some(super::function_call::PatternTarget::Arguments(slots)) => Some(slots.as_slice()),
+                            _ => None,
+                        };
+                        if let Some(slots) = slots {
+                            if slots.len() < arguments.len() || slots.iter().take(arguments.len()).any(|&slot| slot >= call.inputs.len()) {
+                                return Err("missing function argument slot".into());
+                            }
+                        } else if arguments.len() > call.inputs.len() {
+                            return Err("missing function argument name".into());
                         }
 
-                        // A function call consumes its caller's stream instead of restarting it
+                        // Borrow inputs for the duration of the call. Only explicit writes need storage
                         storage.random = state.random;
                         let depth = bindings.map_or(1, |scope| scope.depth + 1);
-                        let child = CallBindings { call, caller_assignments: &state.assignments, parent: bindings, depth };
+                        let child = CallBindings {
+                            call,
+                            arguments,
+                            slots,
+                            caller_variables: &state.variables,
+                            caller_assignments: &state.assignments,
+                            parent: bindings,
+                            depth,
+                        };
                         let mut run = || call.program.run(context, storage, remaining_steps, Some(&child), sample, &[]);
 
                         // Keep shallow calls in the per-pixel path allocation-free on WebAssembly

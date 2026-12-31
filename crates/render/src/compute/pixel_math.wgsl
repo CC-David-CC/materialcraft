@@ -9,7 +9,25 @@ fn square_fraction(fraction: u32) -> u32 {
     return square;
 }
 
-// Split a signed product into base-32768 words so no intermediate needs 64-bit WGSL integers.
+// Negative fractional arguments use the one's complement of the fractional magnitude
+fn pixel_exp2_argument(value: f32) -> i32 {
+    var fixed = i32(value * 8388608.0);
+    if value < 0.0 && (fixed & 0x7fffff) != 0 { fixed -= 1; }
+    return fixed;
+}
+
+fn pixel_exp2(fixed: i32, bin: vec4i) -> f32 {
+    let exponent = (fixed >> 23u) + 126;
+    let fraction = u32(fixed) & 131071u;
+
+    // Split the 17-bit fraction at the constant's scale to keep both products in i32
+    let low = bin.y * i32(fraction & 8191u) + bin.z * i32(square_fraction(fraction >> 1u));
+    let high = bin.x + bin.y * i32(fraction >> 13u);
+    let significand = (high + ((low + 16384 - 2078) >> 13u)) >> 2u;
+    return bitcast<f32>((u32(exponent) << 23u) + u32(significand));
+}
+
+// Split a signed product into base-32768 words so no intermediate needs 64-bit WGSL integers
 fn reciprocal_product(coefficient: i32, fraction: u32) -> vec2<i32> {
     let low = (coefficient & 32767) * i32(fraction);
     return vec2<i32>((coefficient >> 15u) * i32(fraction) + (low >> 15u), low & 32767);
@@ -27,8 +45,7 @@ fn pixel_reciprocal(value: f32, bin: vec4i) -> f32 {
     return bitcast<f32>((bits & 0x80000000u) | (((252u - exponent) << 23u) + u32(significand)));
 }
 
-// Evaluate the same integer polynomial as pixel_sqrt. Split the slope term so its
-// high product fits in i32 and keep all low bits through the final rounding step.
+// Split the slope term to fit i32 while preserving the low bits for rounding
 fn pixel_sqrt(value: f32, bin: vec4i) -> f32 {
     if value == 0.0 { return 0.0; }
     let bits = bitcast<u32>(value);

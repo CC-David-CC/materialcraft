@@ -6,7 +6,7 @@ use std::{f64::consts::LN_2, sync::LazyLock};
 const WIDTH: f64 = 1.0 / 64.0;
 const MANTISSA: u32 = 0x7f_ffff;
 
-// Scale each fitted coefficient to integer units of 2^-38 for evaluation.
+// Scale each fitted coefficient to integer units of 2^-38 for evaluation
 static LOGARITHMS: LazyLock<[Quadratic; 64]> = LazyLock::new(|| {
     std::array::from_fn(|index| {
         let start = 1.0 + index as f64 * WIDTH;
@@ -31,6 +31,11 @@ static EXPONENTIALS: LazyLock<[Quadratic; 64]> = LazyLock::new(|| {
     })
 });
 
+/// The logarithm's fitted constant has 12 trailing zero bits.
+pub(super) fn gpu_log_coefficients() -> [[i32; 3]; 64] {
+    LOGARITHMS.each_ref().map(|bin| [(bin.constant >> 12) as i32, bin.slope as i32, bin.curvature as i32])
+}
+
 /// The shader restores the constant's 13 trailing zero bits during interpolation.
 pub fn gpu_coefficients() -> [[i32; 3]; 64] {
     EXPONENTIALS.each_ref().map(|bin| [(bin.constant >> 13) as i32, bin.slope as i32, bin.curvature as i32])
@@ -46,13 +51,16 @@ pub(super) fn log2(value: f32) -> f32 {
     if value.abs() < f32::MIN_POSITIVE {
         return f32::NEG_INFINITY;
     }
+
     if value <= 0.0 || !value.is_finite() || value == 1.0 {
         return value.log2();
     }
+
     let bits = value.to_bits();
     let exponent = i64::from(bits >> 23) - 127;
     let fixed = (exponent << 38) + interpolate(&LOGARITHMS, bits);
-    // A two-bit truncation precedes float normalization. Negative results round one such unit higher.
+
+    // Negative results receive one extra two-bit rounding unit before normalization
     let rounded = (fixed + 837 + if fixed < 0 { 4 } else { 0 }) & !3;
     truncate_float(rounded as f64 / 274_877_906_944.0)
 }
@@ -143,11 +151,14 @@ pub(crate) fn exp2(value: f32) -> f32 {
     if value < -126.0 {
         return 0.0;
     }
+
     if value >= 128.0 || value.is_nan() {
         return value.exp2();
     }
+
     let mut fixed = (value * 8_388_608.0) as i32;
-    // Negative fractional arguments use the one's complement of the fractional magnitude.
+
+    // Negative fractional arguments use the one's complement of the fractional magnitude
     if value < 0.0 && fixed as u32 & MANTISSA != 0 {
         fixed -= 1;
     }

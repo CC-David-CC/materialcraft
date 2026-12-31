@@ -351,9 +351,13 @@ A `cache` result can mean that an unchanged card was reused without needing its 
 The editor status bar shows that route for the selected node. While an updated result is pending,
 the selection reads “Awaiting result”. The graph progress shows completed GPU operations,
 including work in nested graphs. The last compute readout shows the graph total after completion.
-Pure scalar Pixel Processor programs that generate normalized grayscale images without input
-image sampling can use native GPU compute. The shared WGSL compiler binds the already resolved
-position-independent values as parameters. Unsupported programs continue through the CPU evaluator.
+Native GPU compute supports pure Pixel Processor programs that produce normalized color or
+grayscale images and full-precision (F32) grayscale images. They can sample normalized images
+and call other functions with wired inputs. Examples include 3D Perlin Noise, 3D Perlin Noise
+Fractal, 3D Ridged Noise Fractal, 3D Simplex Noise, 3D Worley Noise and 3D Linear Gradient.
+Check `gpuOperations.pixel_processor` in `graph.cook` for work inside graph instances.
+Programs with state changes, unsupported arithmetic or calls that exceed the shader limits
+continue through the CPU evaluator.
 Eligible FX-Maps rasterize grayscale and color procedural or image stamps on the native GPU,
 including additive and alpha blending, nearest/bilinear/automatic image filtering and normalized
 or floating point outputs. Connected same-device backgrounds and image stamps stay resident;

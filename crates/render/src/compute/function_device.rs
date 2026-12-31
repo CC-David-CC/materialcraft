@@ -1,5 +1,6 @@
-use super::{blur_device::WORKGROUP_SIDE, buffer_plane::function_plane, maximum_level};
+use super::{blur_device::WORKGROUP_SIDE, buffer_plane::function_plane, fx_map_float_plane::FxMapFloatPlane, maximum_level};
 use craft_texture::Kind;
+use materialcraft_core::OutputFormat;
 use materialcraft_nodes::{
     atomic::{BlurExecution, MaterialPlane},
     function::{GpuFunction, GpuFunctionOutput},
@@ -17,6 +18,7 @@ use wgpu::{BufferUsages as Usage, ErrorFilter};
 pub(super) struct FunctionDevice {
     device: Option<wgpu::Device>,
     pipelines: VecDeque<(String, usize, &'static str, wgpu::ComputePipeline)>,
+    fused_multiply_add: Option<bool>,
 }
 
 impl FunctionDevice {
@@ -151,6 +153,66 @@ impl FunctionDevice {
 }
 
 impl super::blur_device::BlurDevice {
+    // WGSL permits separate rounding and flushing subnormals
+    fn supports_fusion(&mut self, cancelled: &dyn Fn() -> bool) -> Option<bool> {
+        const PROBE: &str = "
+            @group(0) @binding(0) var<storage, read> operands: array<vec4f, 2>;
+            @group(0) @binding(1) var<storage, read_write> result: vec4u;
+            @compute @workgroup_size(1)
+            fn probe_fusion() {
+                let product = operands[0];
+                let blend = operands[1];
+                let residual = fma(product.x, product.y, product.z);
+                let inner = fma(blend.y - blend.x, blend.z, blend.x);
+                let outer = fma(blend.w, inner, 0.0);
+                let scaled = fma(product.w, blend.w, 0.0);
+                result = bitcast<vec4u>(vec4f(residual, inner, outer, scaled));
+            }";
+        let device = &self.opened.device;
+        let factor = 1.0 + f32::EPSILON;
+        let scale = 1.0 - f32::EPSILON;
+
+        // A quarter step from the smallest normal to its negative leaves a subnormal factor
+        let start = f32::MIN_POSITIVE;
+        let end = -start;
+        let weight = 0.25;
+        let gain = start.recip();
+        let inner = (end - start).mul_add(weight, start);
+        let inputs = [[factor, scale, -1.0, inner], [start, end, weight, gain]];
+        let expected = [factor.mul_add(scale, -1.0), inner, gain * inner, inner * gain];
+
+        let pipeline = self.pixel_pipelines.pipeline(device, PROBE, 2, "probe_fusion", || PROBE.to_owned())?;
+        let (encoder, readback) = scoped(device, || {
+            use super::material_device::buffer;
+            let operands = super::initialized_buffer(device, "Fusion operands", Usage::STORAGE, bytemuck::bytes_of(&inputs))?;
+            let bytes = size_of_val(&expected) as u64;
+            let result = buffer(device, "Fusion result", bytes, Usage::STORAGE | Usage::COPY_SRC);
+            let readback = buffer(device, "Fusion readback", bytes, Usage::COPY_DST | Usage::MAP_READ);
+            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Fusion probe"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: operands.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: result.as_entire_binding() },
+                ],
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bindings, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, bytes);
+            Some((encoder, readback))
+        })?;
+
+        self.read_checked(encoder, &readback, cancelled, |data| {
+            // Compare bits so a flushed inner result cannot compare equal to the reference
+            (!cancelled()).then_some(data == bytemuck::bytes_of(&expected))
+        })
+    }
+
     pub(super) fn gpu_function(
         &mut self,
         shader: &GpuFunction,
@@ -160,19 +222,21 @@ impl super::blur_device::BlurDevice {
     ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let start = Instant::now();
         let device = &self.opened.device;
-        let health = &self.opened.health;
         let limits = device.limits();
         let binding_count = 3 + inputs.len();
         if cancelled()
-            || health.fault().is_some()
+            || self.opened.health.fault().is_some()
             || binding_count > limits.max_storage_buffers_per_shader_stage.min(limits.max_bindings_per_bind_group) as usize
             || inputs.len() != shader.bindings.len()
         {
             return None;
         }
 
+        // A float grayscale plane uses the same stride, without normalized storage
+        const FLOAT_GRAY: u32 = 65536;
         let (size, kind, maximum) = match output {
             GpuFunctionOutput::Value => ([1; 2], None, 0),
+            GpuFunctionOutput::Image { size, kind: Kind::Gray, format: OutputFormat::F32 } => (size, Some(Kind::Gray), FLOAT_GRAY),
             GpuFunctionOutput::Image { size, kind, format } => (size, Some(kind), maximum_level(format)?),
         };
         let [width, height] = size;
@@ -201,9 +265,20 @@ impl super::blur_device::BlurDevice {
                 (&input.device == device && input.health.fault().is_none() && input.buffer.size() <= limit).then_some(&input.buffer)
             })
             .collect::<Option<Vec<_>>>()?;
+
+        if self.pixel_pipelines.fused_multiply_add.is_none() && shader.source.contains("pixel_fma") {
+            self.pixel_pipelines.fused_multiply_add = Some(self.supports_fusion(cancelled)?);
+        }
+
+        let device = &self.opened.device;
+        let health = &self.opened.health;
+        let use_software_fma = self.pixel_pipelines.fused_multiply_add == Some(false);
         let pipeline = self.pixel_pipelines.pipeline(device, &shader.source, binding_count, "cook_function", || {
+            const NATIVE_FMA: &str = "fn pixel_fma1(a: f32, b: f32, c: f32) -> f32 { return fma(a, b, c); }";
+            let multiply_add = if use_software_fma { include_str!("pixel_fma.wgsl") } else { NATIVE_FMA };
             [
                 include_str!("function.wgsl"),
+                multiply_add,
                 include_str!("normalized.wgsl"),
                 include_str!("normalized_address.wgsl"),
                 include_str!("pixel_math.wgsl"),
@@ -275,8 +350,14 @@ impl super::blur_device::BlurDevice {
             submit_to_host_ms: 0.0,
             device_pass_ms: None,
         };
-        let result = self.buffer_plane(output, size, kind.unwrap_or(Kind::Color)).into_function_output(kind);
-        Some((result, stats))
+        let stored = self.buffer_plane(output, size, kind.unwrap_or(Kind::Color)).into_function_output(kind);
+        if maximum == FLOAT_GRAY {
+            // Keep float values out of filters that expect normalized inputs
+            let plane = FxMapFloatPlane { stored, size, kind: Kind::Gray, magnitude_bound: f64::INFINITY };
+            return Some((Arc::new(plane), stats));
+        }
+
+        Some((stored, stats))
     }
 }
 

@@ -242,23 +242,48 @@ impl PatternTarget {
 pub(super) struct CallBindings<'a> {
     pub depth: usize,
     pub call: &'a FunctionCall,
+    pub arguments: &'a [Value],
+    pub slots: Option<&'a [usize]>,
+    pub caller_variables: &'a BTreeMap<String, Value>,
     pub caller_assignments: &'a BTreeMap<String, Value>,
     pub parent: Option<&'a CallBindings<'a>>,
 }
 
 impl CallBindings<'_> {
+    pub(super) fn lookup(&self, name: &str) -> Option<&Value> {
+        let mut frame = Some(self);
+        while let Some(current) = frame {
+            // A pattern may evaluate only some arguments, in order of first use
+            let slot = match current.slots {
+                Some(slots) => slots.iter().rposition(|&slot| current.call.inputs.get(slot).is_some_and(|input| input == name)),
+                None => current.call.inputs.iter().rposition(|input| input == name),
+            };
+            if let Some(value) =
+                slot.and_then(|slot| current.arguments.get(slot)).or_else(|| current.call.defaults.get(name)).or_else(|| current.caller_variables.get(name))
+            {
+                return Some(value);
+            }
+
+            frame = current.parent;
+        }
+        None
+    }
+
     pub(super) fn is_defined(&self, name: &str, assignments: &BTreeMap<String, Value>) -> bool {
         if self.call.defaults.contains_key(name) {
             return self.call.inputs.iter().any(|input| input == name);
         }
+
         if assignments.contains_key(name) {
             return true;
         }
+
         let mut frame = Some(self);
         while let Some(current) = frame {
             if current.caller_assignments.contains_key(name) {
                 return true;
             }
+
             frame = current.parent;
         }
         false
