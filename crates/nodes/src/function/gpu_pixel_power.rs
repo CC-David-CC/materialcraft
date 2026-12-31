@@ -2,8 +2,7 @@
 use super::{Program, Value, gpu_pixel::constant};
 use crate::function::instruction::Instruction;
 
-// A non-positive input can produce a non-finite logarithm. Require the entire
-// chain to be private to the positive branch, including after inlining
+// Keep potentially non-finite logarithms private to the positive branch
 pub(super) fn check(program: &Program) -> Option<()> {
     let ops = &program.instructions;
     let mut users = vec![None; ops.len()];
@@ -35,8 +34,7 @@ pub(super) fn check(program: &Program) -> Option<()> {
     Some(())
 }
 
-// For positive multipliers the upper bound comes from the largest input,
-// even when an arbitrarily small positive input has a very negative logarithm
+// Positive multipliers make the largest input the worst case for overflow
 pub(super) fn bound(ops: &[Instruction], op: &Instruction, bounds: &[f32]) -> Option<f32> {
     let multiplier = |index: usize| {
         let op = ops.get(index).filter(|op| op.definition.id == "mul")?;
@@ -48,8 +46,8 @@ pub(super) fn bound(ops: &[Instruction], op: &Instruction, bounds: &[f32]) -> Op
     let (logarithm, scale) = multiplier(scaled)?;
     let log = ops.get(logarithm).filter(|op| op.definition.id == "log")?;
     let maximum = bounds.get(*log.inputs.first()?)?.max(1.0);
-    // Round the logarithm and exponent up to whole units and allow one
-    // additional binary exponent for the fixed-point approximations
+
+    // Allow one extra binary exponent for fixed-point approximation
     let upper = (maximum.ln().ceil() + 1.0) * scale * exponent;
     (upper < 126.0).then(|| (upper.ceil() + 1.0).exp2())
 }

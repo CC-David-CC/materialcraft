@@ -34,9 +34,10 @@ pub(super) fn arithmetic(ops: &[Instruction], op: &Instruction, bounds: &[f32]) 
         return None;
     }
 
-    // Floor costs at most one period. Allow two epsilons per rounded reciprocal,
-    // quotient, product and subtraction, including a product fused into the sum
-    Some((period + 8.0 * f32::EPSILON * (magnitude + period)).next_up())
+    // Floor costs at most one period
+    // Allow two epsilons each for the reciprocal, quotient, product and subtraction
+    const ROUNDING_MARGIN: f32 = 8.0 * f32::EPSILON;
+    Some((period + ROUNDING_MARGIN * (magnitude + period)).next_up())
 }
 
 pub(super) fn integer(ops: &[Instruction], index: usize, depth: usize) -> bool {
@@ -55,10 +56,10 @@ pub(super) fn integer(ops: &[Instruction], index: usize, depth: usize) -> bool {
     }
 }
 
-// A lattice component is formed as floor(v) * step - bias, then shifted by an integer
-// Its distance to the nearest integer bounds its distance to zero after any such shift
+// An integer shift cannot bring a component closer to zero than its nearest integer
 fn minimum_component(ops: &[Instruction], index: usize, bounds: &[f32]) -> Option<f32> {
     let [shift, component] = operands(ops, index, "add")?;
+
     // A selected integer times an affine function of a floor needs four levels
     if !integer(ops, shift, 4) {
         return None;

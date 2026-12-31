@@ -34,7 +34,9 @@ pub(super) fn expression(op: &Instruction, kind: ValueType, inputs: &[ValueType]
             let count = lanes(*a)?;
             Some((dot(&x, &y, count), GpuBindingStep::Dot(count)))
         }
-        ("lerp", [a, b, t]) if *a == kind && *b == kind && *t == kind => Some((format!("fma({y} - {x}, {}, {x})", read(2)?), GpuBindingStep::Interpolation)),
+        ("lerp", [a, b, t]) if *a == kind && *b == kind && *t == kind => {
+            Some((format!("pixel_fma{width}({y} - {x}, {}, {x})", read(2)?), GpuBindingStep::Interpolation))
+        }
         _ => None,
     }
 }
@@ -43,7 +45,7 @@ pub(super) fn expression(op: &Instruction, kind: ValueType, inputs: &[ValueType]
 pub(super) fn dot(x: &str, y: &str, width: usize) -> String {
     let mut sum = format!("value_flush1(value_flush1({x}.y) * value_flush1({y}.y))");
     for lane in ["x", "z", "w"].iter().take(width - 1) {
-        sum = format!("value_flush1(fma(value_flush1({x}.{lane}), value_flush1({y}.{lane}), {sum}))");
+        sum = format!("value_flush1(pixel_fma1(value_flush1({x}.{lane}), value_flush1({y}.{lane}), {sum}))");
     }
     sum
 }
@@ -59,16 +61,17 @@ pub(super) fn remainder_bound(ops: &[Instruction], op: &Instruction, magnitude: 
         if exponent > 0 && !super::gpu_pixel_bounds::integer(ops, input, 8) {
             return None;
         }
+
         if magnitude >= f32::MAX * lane || !lane.recip().is_normal() {
             return None;
         }
+
         maximum = maximum.max(lane);
     }
     Some(maximum)
 }
 
-// A cell offset x - floor(x * scale) / scale is at most one cell wide
-// Independent bounds on x and the corner lose this cancellation before interpolation
+// Preserve cancellation between a position and its cell corner
 pub(super) fn cell_width(ops: &[Instruction], difference: &Instruction) -> Option<f32> {
     let &[position, corner] = difference.inputs.as_slice() else { return None };
     let width = lanes(ValueType::from_code(difference.type_code)?)?;
@@ -126,8 +129,7 @@ pub(super) fn cell_width(ops: &[Instruction], difference: &Instruction) -> Optio
     Some(spacing)
 }
 
-// A filtered pixel sample always returns a normalized 16-bit channel. If the
-// two points differ, at least one component is a full code apart before rounding
+// Distinct filtered samples differ by at least one 16-bit channel code
 fn sampled_axis(ops: &[Instruction], length: usize) -> Option<usize> {
     let root = ops.get(length).filter(|op| op.definition.id == "sqrt")?;
     let &[square] = root.inputs.as_slice() else { return None };
@@ -155,6 +157,7 @@ pub(super) fn direction(ops: &[Instruction], op: &Instruction) -> Option<usize> 
     if op.definition.id != "mulscalar" || constant(ops.get(one)?) != Some(&Value::Float(1.0)) || sampled_axis(ops, length)? != v {
         return None;
     }
+
     Some(v)
 }
 
@@ -165,6 +168,7 @@ pub(super) fn projection(ops: &[Instruction], op: &Instruction, magnitude: f32) 
     if direction(ops, ops.get(unit)?)? != sampled_axis(ops, length)? {
         return None;
     }
+
     // Allow a factor of two for rounding the channels, length and reciprocal
     Some((magnitude * (2.0 * f32::from(u16::MAX))).next_up())
 }

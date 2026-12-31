@@ -86,6 +86,7 @@ fn append(
             if SystemVariable::named(name).is_some() {
                 return None;
             }
+
             *arguments.get(name.as_str())?
         } else {
             let mut instruction = Instruction::new(op.id, op.definition, inputs, op.value.clone(), op.type_code);
@@ -106,6 +107,7 @@ fn append(
                 } else {
                     expansion.append(instruction, output, frame)?
                 };
+
                 // Count any extra instructions for specialized divisors or packed factors
                 *remaining = remaining.checked_sub(output.len().saturating_sub(before + 1))?;
                 result
@@ -117,6 +119,7 @@ fn append(
         if output.get(register)?.type_code != op.type_code {
             return None;
         }
+
         registers.push(register);
     }
     registers.get(code.output).copied()

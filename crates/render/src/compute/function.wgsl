@@ -2,12 +2,25 @@
 @group(0) @binding(1) var<storage, read_write> output_plane: array<u32>;
 @group(0) @binding(2) var<storage, read> unorm16: array<f32>;
 
+fn pixel_fma2(a: vec2f, b: vec2f, c: vec2f) -> vec2f {
+    return vec2f(pixel_fma1(a.x, b.x, c.x), pixel_fma1(a.y, b.y, c.y));
+}
+
+fn pixel_fma3(a: vec3f, b: vec3f, c: vec3f) -> vec3f {
+    return vec3f(pixel_fma2(a.xy, b.xy, c.xy), pixel_fma1(a.z, b.z, c.z));
+}
+
+fn pixel_fma4(a: vec4f, b: vec4f, c: vec4f) -> vec4f {
+    return vec4f(pixel_fma2(a.xy, b.xy, c.xy), pixel_fma2(a.zw, b.zw, c.zw));
+}
+
 fn function_divide(numerator: f32, denominator: f32) -> f32 {
     let bits = bitcast<u32>(denominator);
     let exponent = (bits >> 23u) & 255u;
     if exponent == 0u || exponent > 252u {
         return value_flush1(value_flush1(numerator) / value_flush1(denominator));
     }
+
     let index = arrayLength(&parameters) - 256u + ((bits >> 16u) & 127u);
     let inverse = pixel_reciprocal(denominator, bitcast<vec4i>(parameters[index]));
     return value_flush1(value_flush1(numerator) * inverse);
@@ -98,7 +111,7 @@ fn cook_function(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
 
-    // Power-of-two dimensions give the same half-texel coordinates as the CPU.
+    // Power-of-two dimensions give the same half-texel coordinates as the CPU
     let position = ldexp(vec2f(id.xy) + vec2f(0.5), -vec2i(firstTrailingBit(size)));
     let pixel = evaluate_function(position);
     let index = id.y * size.x + id.x;

@@ -219,6 +219,7 @@ impl GpuProgram {
             if !magnitude.is_finite() {
                 return None;
             }
+
             bounds.push(magnitude);
         }
 
@@ -241,8 +242,7 @@ impl GpuProgram {
 }
 
 impl GpuProgram {
-    // Keep the partially filled row across arithmetic and samples. Image metadata and
-    // math tables have their own rows and never supply space for a later argument.
+    // Keep partially filled rows across samples because image metadata has its own row
     pub(super) fn parameter(&mut self, kind: ValueType, row: &mut Option<(usize, u8)>) -> Option<(String, GpuBindingStep)> {
         let width = match kind {
             ValueType::Boolean | ValueType::Integer => 1,

@@ -59,8 +59,8 @@ pub(crate) fn cook_gpu_function(
     let resident_metadata = resident.iter().map(|(&name, value)| (name, (value.kind, value.magnitude))).collect();
     let shader =
         compile_gpu_function(graph, base.seed, variables.literal_inputs(), &frame, &image_metadata, &resident_metadata, (!value_processor).then_some(color))?;
-    // Only upload referenced host ports. Bind all resident siblings directly, even
-    // when the first sampler in the program happens to reference a host bitmap.
+
+    // Upload only referenced host ports and bind resident siblings directly
     let mut uploads = Vec::new();
     let bindings = shader
         .bindings
@@ -92,17 +92,24 @@ pub(crate) fn cook_gpu_function(
     }
 
     // Explicit device mode reports readback failure without evaluating the CPU program
-    if value_processor && !executor.retain_host_fallback() {
-        let value = DeviceValue::new(shader.kind, shader.magnitude, plane, None);
-        return Some((NodeOutput::DeviceValue(Arc::new(value)), execution, false));
+    if !executor.retain_host_fallback() {
+        if value_processor {
+            let value = DeviceValue::new(shader.kind, shader.magnitude, plane, None);
+            return Some((NodeOutput::DeviceValue(Arc::new(value)), execution, false));
+        }
+
+        let image = MaterialImage::from_compute(options.blur_executor, size, kind, base.format, plane, || None);
+        return Some((NodeOutput::Device(Arc::new(image)), execution, shader.reads_graph_parameter));
     }
+
     let sources = inputs
         .iter()
         .enumerate()
         .map(|(index, output)| {
-            if !executor.retain_host_fallback() || !shader.bindings.contains(&GpuFunctionBinding::Image(index)) {
+            if !shader.bindings.contains(&GpuFunctionBinding::Image(index)) {
                 return None;
             }
+
             match output {
                 Some(MaterialInput::Device(image)) => Some(NodeOutput::Device(image.retry_input())),
                 Some(MaterialInput::Host(image)) => Some(NodeOutput::Image((*image).clone())),

@@ -4,6 +4,7 @@
 
 mod ico;
 mod layers;
+mod shards;
 mod version;
 
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ commands:
   layers          enforce the crate dependency layering (xtask/src/layers.rs)
   wasm            cargo check --target wasm32-unknown-unknown for the wasm crates and the web app
   ci              fmt --check, layers, clippy -D warnings, test, wasm (stops at the first failure)
+  ci --lint       fmt --check, layers, clippy -D warnings, wasm (the CI lint leg)
+  ci --shard      run the test shard named by GATE_SHARD of GATE_SHARDS (xtask/src/shards.rs)
   version [set X.Y.Z[-pre]]
                   print the workspace version, or set it (Cargo.toml + Cargo.lock)
   ico <out.ico> <in.png>...
@@ -30,7 +33,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("layers") => cmd_layers(),
         Some("wasm") => cmd_wasm(),
-        Some("ci") => cmd_ci(),
+        Some("ci") => cmd_ci(&rest),
         Some("version") => version::run(&root(), &rest),
         Some("ico") => ico::run_ico(&rest),
         Some("icns") => ico::run_icns(&rest),
@@ -149,24 +152,71 @@ fn cmd_wasm() -> Result<(), String> {
     if failed == 0 { Ok(()) } else { Err(format!("{failed} package(s) failed the wasm check")) }
 }
 
-fn cmd_ci() -> Result<(), String> {
-    let cargo_step = |args: &'static [&'static str]| {
-        move || {
-            let mut c = cargo();
-            c.args(args);
-            run(c, &format!("cargo {}", args.join(" ")))
-        }
-    };
-    type Step = (&'static str, Box<dyn Fn() -> Result<(), String>>);
+/// One named step of a `ci` mode; the steps run in order and stop at the first failure.
+type Step = (String, Box<dyn Fn() -> Result<(), String>>);
 
+fn cargo_step(args: &[&str]) -> Box<dyn Fn() -> Result<(), String>> {
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    Box::new(move || {
+        let mut c = cargo();
+        c.args(&args);
+        run(c, &format!("cargo {}", args.join(" ")))
+    })
+}
+
+fn named(name: &str, step: Box<dyn Fn() -> Result<(), String>>) -> Step {
+    (name.to_string(), step)
+}
+
+fn cmd_ci(options: &[&str]) -> Result<(), String> {
+    match options {
+        [] => cmd_ci_full(),
+        ["--lint"] => cmd_ci_lint(),
+        ["--shard"] => cmd_ci_shard(),
+        _ => Err(format!("unknown ci option(s) {options:?}; usage: cargo xtask ci [--lint | --shard]")),
+    }
+}
+
+/// The full serial gate: every check, with the whole workspace's tests in one `cargo test`.
+fn cmd_ci_full() -> Result<(), String> {
     // Reject invalid dependency layering before spending time compiling and running the workspace
     let steps: Vec<Step> = vec![
-        ("fmt", Box::new(cargo_step(&["fmt", "--all", "--", "--check"]))),
-        ("layers", Box::new(cmd_layers)),
-        ("clippy", Box::new(cargo_step(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))),
-        ("test", Box::new(cargo_step(&["test", "--workspace"]))),
-        ("wasm", Box::new(cmd_wasm)),
+        named("fmt", cargo_step(&["fmt", "--all", "--", "--check"])),
+        named("layers", Box::new(cmd_layers)),
+        named("clippy", cargo_step(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])),
+        named("test", cargo_step(&["test", "--workspace"])),
+        named("wasm", Box::new(cmd_wasm)),
     ];
+    run_steps(&steps)
+}
+
+/// The CI lint leg: everything in the full gate except the tests.
+fn cmd_ci_lint() -> Result<(), String> {
+    let steps: Vec<Step> = vec![
+        named("fmt", cargo_step(&["fmt", "--all", "--", "--check"])),
+        named("layers", Box::new(cmd_layers)),
+        named("clippy", cargo_step(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])),
+        named("wasm", Box::new(cmd_wasm)),
+    ];
+    run_steps(&steps)
+}
+
+/// One test shard of the CI gate, chosen by the gate's `GATE_SHARD` and `GATE_SHARDS`.
+fn cmd_ci_shard() -> Result<(), String> {
+    let index = shards::parse_shard(std::env::var("GATE_SHARD").ok().as_deref(), std::env::var("GATE_SHARDS").ok().as_deref())?;
+    shards::check_metadata(&metadata()?)?;
+    eprintln!("ci --shard: shard {index}/{}, full suite", shards::SHARD_COUNT);
+    let steps: Vec<Step> = shards::shard_commands(index)?
+        .iter()
+        .map(|args| {
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            named(&format!("shard {index}/{}: cargo {}", shards::SHARD_COUNT, words.join(" ")), cargo_step(&words))
+        })
+        .collect();
+    run_steps(&steps)
+}
+
+fn run_steps(steps: &[Step]) -> Result<(), String> {
     for (i, (name, step)) in steps.iter().enumerate() {
         eprintln!("\n=== ci: {name} ===");
         if let Err(e) = step() {

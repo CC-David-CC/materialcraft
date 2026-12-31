@@ -189,7 +189,7 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
             if matches!(node.op.as_str(), "vector2" | "vector3" | "vector4" | "ivector2" | "ivector3" | "ivector4")
                 && ports.first().is_some_and(|(_, input)| input.is_none())
             {
-                // Connected components occupy the leading lanes. The inferred zero operand pads the end.
+                // Pad the trailing lanes with the inferred zero operand
                 inputs.reverse();
             }
             inputs
@@ -213,7 +213,7 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
             let names: Vec<_> = ports.iter().filter(|(_, input)| input.is_some()).map(|(name, _)| (*name).to_string()).collect();
             let mut defaults = instance.defaults.clone();
             if !names.is_empty() {
-                // Once a call supplies arguments, an omitted numeric argument reads its typed zero.
+                // Once a call supplies arguments, an omitted numeric argument reads its typed zero
                 for (name, input) in &ports {
                     if input.is_none()
                         && let Some(value) = defaults.get_mut(*name)
@@ -242,7 +242,8 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
         };
 
         let mut value = node.value.clone().or_else(|| catalog::default_value(&node.op));
-        // Getters consume one reference marker. Set and Is Defined address the literal name.
+
+        // Only getters consume a reference marker
         if definition.id.starts_with("get_")
             && let Some(materialcraft_core::Value::Text(name)) = &mut value
             && let Some(identifier) = name.strip_prefix('%')
@@ -259,8 +260,7 @@ fn compile_nested(graph: &FunctionGraph, seen: &mut BTreeSet<*const FunctionGrap
             && let [range] = inputs.as_slice()
             && instructions.get(*range).is_some_and(|r| r.type_code == 256 && r.value != Some(materialcraft_core::Value::Float(1.0)))
         {
-            // Keep the unit sample in a register. A packed or shared range can then reuse its
-            // unrounded factors without drawing again, including on each loop iteration.
+            // Preserve unrounded factors without drawing twice per loop iteration
             inputs.push(instructions.len());
             instructions.push(operation(Vec::new(), None, None));
         }
@@ -299,10 +299,11 @@ pub(super) fn remove_written_arguments<T>(program: &ProgramCode, arguments: &mut
         if arguments.is_empty() {
             break;
         }
+
         if let Some(call) = &op.call
             && call.exports
         {
-            // A callee's unrelated assignments leave the caller's known operands available.
+            // A callee's unrelated assignments leave the caller's known operands available
             super::with_call_stack(|| remove_written_arguments(&call.program, arguments));
         }
         if op.definition.id == "set"
@@ -313,7 +314,7 @@ pub(super) fn remove_written_arguments<T>(program: &ProgramCode, arguments: &mut
     }
 }
 
-// A pure expression is fixed only as far as its least constant operand.
+// A pure expression is fixed only as far as its least constant operand
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Constant {
     Varying,

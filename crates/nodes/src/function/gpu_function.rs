@@ -95,7 +95,17 @@ pub fn compile_gpu_function(
         program
     };
 
-    let shader = bind_program(&program, frame, images, resident, pixel_color, || ProgramKey::function(graph, literal_inputs, Some(frame)));
+    // Only vector normalization can lower a call without expanding its body
+    let needs_expansion = !value_scope
+        && program
+            .instructions
+            .iter()
+            .any(|op| op.call.as_ref().is_some_and(|call| op.literal || !ValueType::from_code(op.type_code).is_some_and(|kind| normalizes_vector(call, kind))));
+    let shader = if needs_expansion {
+        None
+    } else {
+        bind_program(&program, frame, images, resident, pixel_color, || ProgramKey::function(graph, literal_inputs, Some(frame)))
+    };
     if shader.is_some() || value_scope || !resident.is_empty() {
         return shader;
     }
@@ -229,10 +239,14 @@ fn build(
             else {
                 return None;
             };
+
             if width > 1 && registers.get(factors[1].0) == Some(&ValueType::Float) {
                 b = format!("vec{width}f({b})");
             }
-            (format!("value_flush{width}(fma({a}, {b}, {c}))"), GpuBindingStep::Arithmetic { multiply: false })
+
+            // Interpolation can leave a subnormal operand for the next product
+            let flush = format!("value_flush{width}");
+            (format!("{flush}(pixel_fma{width}({flush}({a}), {flush}({b}), {flush}({c})))"), GpuBindingStep::Arithmetic { multiply: false })
         } else if !value_scope && id == "div" && !op.literal_divisor && inputs.as_slice() == [ValueType::Float; 2] && kind == ValueType::Float {
             (format!("function_divide({}, {})", read(0)?, read(1)?), GpuBindingStep::PixelDivision)
         } else if id.starts_with("get_")
@@ -288,6 +302,7 @@ fn build(
         };
         registers.push(kind);
         shader.steps.push(step);
+
         // Keep one binding and range check per original instruction even for a shared result
         names.push(code.emit(kind, expression)?);
     }
@@ -301,10 +316,11 @@ fn build(
         (Some(true), 3) => format!("vec4f({result}, 1.0)"),
         (Some(false), 1) => format!("vec4f({result}, 0.0, 0.0, 0.0)"),
         (Some(false), 2 | 3) => format!("vec4f({result}.x, 0.0, 0.0, 0.0)"),
-        (Some(false), 4) => format!("vec4f(fma({result}.z, 0.33333334, fma({result}.x, 0.33333334, {result}.y * 0.33333334)), 0.0, 0.0, 0.0)"),
+        (Some(false), 4) => format!("vec4f(pixel_fma1({result}.z, 0.33333334, pixel_fma1({result}.x, 0.33333334, {result}.y * 0.33333334)), 0.0, 0.0, 0.0)"),
         (_, 4) => result,
         _ => return None,
     };
+
     source.push_str(include_str!("value_sampler.wgsl"));
     if value_math {
         source.push_str(include_str!("uniform_math.wgsl"));

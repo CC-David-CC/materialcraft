@@ -63,6 +63,7 @@ impl GpuPixelExpansion {
             if *seen {
                 continue;
             }
+
             if self.unsupported.contains(&index) {
                 return None;
             }
@@ -94,6 +95,7 @@ impl GpuPixelExpansion {
                     registers.push(existing);
                     continue;
                 }
+
                 uniforms.insert(key, instructions.len());
             }
             for input in &mut op.inputs {

@@ -18,6 +18,7 @@ use wgpu::{BufferUsages as Usage, ErrorFilter};
 pub(super) struct FunctionDevice {
     device: Option<wgpu::Device>,
     pipelines: VecDeque<(String, usize, &'static str, wgpu::ComputePipeline)>,
+    fused_multiply_add: Option<bool>,
 }
 
 impl FunctionDevice {
@@ -152,6 +153,50 @@ impl FunctionDevice {
 }
 
 impl super::blur_device::BlurDevice {
+    // WGSL permits separate rounding, so check the device once with runtime operands
+    fn supports_fusion(&mut self, cancelled: &dyn Fn() -> bool) -> Option<bool> {
+        const PROBE: &str = "
+            @group(0) @binding(0) var<storage, read> operands: vec4f;
+            @group(0) @binding(1) var<storage, read_write> result: f32;
+            @compute @workgroup_size(1)
+            fn probe_fusion() {
+                result = fma(operands.x, operands.y, operands.z);
+            }";
+        let device = &self.opened.device;
+        let factor = 1.0 + f32::EPSILON;
+        let scale = 1.0 - f32::EPSILON;
+        let pipeline = self.pixel_pipelines.pipeline(device, PROBE, 2, "probe_fusion", || PROBE.to_owned())?;
+        let (encoder, readback) = scoped(device, || {
+            use super::material_device::buffer;
+            let operands = super::initialized_buffer(device, "Fusion operands", Usage::STORAGE, bytemuck::cast_slice(&[factor, scale, -1.0, 0.0]))?;
+            let bytes = size_of::<f32>() as u64;
+            let result = buffer(device, "Fusion result", bytes, Usage::STORAGE | Usage::COPY_SRC);
+            let readback = buffer(device, "Fusion readback", bytes, Usage::COPY_DST | Usage::MAP_READ);
+            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Fusion probe"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: operands.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: result.as_entire_binding() },
+                ],
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bindings, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, bytes);
+            Some((encoder, readback))
+        })?;
+
+        self.read_checked(encoder, &readback, cancelled, |data| {
+            let value = f32::from_ne_bytes(data.try_into().ok()?);
+            (!cancelled()).then_some(value == factor.mul_add(scale, -1.0))
+        })
+    }
+
     pub(super) fn gpu_function(
         &mut self,
         shader: &GpuFunction,
@@ -161,11 +206,10 @@ impl super::blur_device::BlurDevice {
     ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let start = Instant::now();
         let device = &self.opened.device;
-        let health = &self.opened.health;
         let limits = device.limits();
         let binding_count = 3 + inputs.len();
         if cancelled()
-            || health.fault().is_some()
+            || self.opened.health.fault().is_some()
             || binding_count > limits.max_storage_buffers_per_shader_stage.min(limits.max_bindings_per_bind_group) as usize
             || inputs.len() != shader.bindings.len()
         {
@@ -205,9 +249,20 @@ impl super::blur_device::BlurDevice {
                 (&input.device == device && input.health.fault().is_none() && input.buffer.size() <= limit).then_some(&input.buffer)
             })
             .collect::<Option<Vec<_>>>()?;
+
+        if self.pixel_pipelines.fused_multiply_add.is_none() && shader.source.contains("pixel_fma") {
+            self.pixel_pipelines.fused_multiply_add = Some(self.supports_fusion(cancelled)?);
+        }
+
+        let device = &self.opened.device;
+        let health = &self.opened.health;
+        let use_software_fma = self.pixel_pipelines.fused_multiply_add == Some(false);
         let pipeline = self.pixel_pipelines.pipeline(device, &shader.source, binding_count, "cook_function", || {
+            const NATIVE_FMA: &str = "fn pixel_fma1(a: f32, b: f32, c: f32) -> f32 { return fma(a, b, c); }";
+            let multiply_add = if use_software_fma { include_str!("pixel_fma.wgsl") } else { NATIVE_FMA };
             [
                 include_str!("function.wgsl"),
+                multiply_add,
                 include_str!("normalized.wgsl"),
                 include_str!("normalized_address.wgsl"),
                 include_str!("pixel_math.wgsl"),
@@ -285,6 +340,7 @@ impl super::blur_device::BlurDevice {
             let plane = FxMapFloatPlane { stored, size, kind: Kind::Gray, magnitude_bound: f64::INFINITY };
             return Some((Arc::new(plane), stats));
         }
+
         Some((stored, stats))
     }
 }

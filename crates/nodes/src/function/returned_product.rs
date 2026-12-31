@@ -81,14 +81,16 @@ pub(super) type Sum = [Option<Term>; 4];
 pub(super) fn evaluate_sum(terms: &Sum, arguments: &[Value], subtract: bool, state: &EvaluationState) -> Result<Value, String> {
     let (left, right, subtract, weight) = match arguments {
         [left, right] => (left, right, subtract, None),
-        // Interpolation first forms the difference between its second and first endpoints.
+        // Interpolation first forms the difference between its second and first endpoints
         [first, second, Value::Float(weight)] => (second, first, true, Some(*weight)),
         _ => return Err("invalid product sum operands".into()),
     };
+
     let width = value_type::dimensions(left);
     if width != value_type::dimensions(right) {
         return Err("float operands must have the same dimensions".into());
     }
+
     let left = value_type::floats(left)?;
     let right = value_type::floats(right)?;
     let mut result = [0.0; 4];
@@ -99,6 +101,7 @@ pub(super) fn evaluate_sum(terms: &Sum, arguments: &[Value], subtract: bool, sta
             *output = (left - right).mul_add(weight, right);
             continue;
         }
+
         let (left, right) = (flush_subnormal(left), flush_subnormal(right));
         let sum = if let Some(term) = term {
             let [a, b] = term.source.factors(state)?.map(flush_subnormal);

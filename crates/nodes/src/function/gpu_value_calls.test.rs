@@ -125,17 +125,22 @@ fn unused_pixel_arguments_still_report_failed_casts() {
     };
     let check = |graph: &FunctionGraph| {
         let error = compile(graph, 0).unwrap().evaluate_pixel(&frame, &mut EvaluationState::default()).unwrap_err();
+
         assert!(error.contains("integer range"), "{error}");
         assert!(compile_gpu_function(graph, 0, &[], &frame, &[], &BTreeMap::new(), Some(false)).is_none());
     };
+
     check(&graph);
 
     let fixed = call(&mut graph, [x, unused], FunctionGraph::constant(Value::Float(0.5)));
     let bias = graph.add_constant(Value::Float(0.25));
     let sum = graph.add("add", &[fixed, bias], None);
     graph.output = Some(sum);
+
     check(&graph);
+
     let condition = graph.add("gt", &[sum, bias], None);
     graph.output = Some(graph.add("ifelse", &[condition, x, bias], None));
+
     check(&graph);
 }

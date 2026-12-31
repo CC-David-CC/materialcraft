@@ -263,6 +263,7 @@ impl CallBindings<'_> {
             {
                 return Some(value);
             }
+
             frame = current.parent;
         }
         None
@@ -272,14 +273,17 @@ impl CallBindings<'_> {
         if self.call.defaults.contains_key(name) {
             return self.call.inputs.iter().any(|input| input == name);
         }
+
         if assignments.contains_key(name) {
             return true;
         }
+
         let mut frame = Some(self);
         while let Some(current) = frame {
             if current.caller_assignments.contains_key(name) {
                 return true;
             }
+
             frame = current.parent;
         }
         false

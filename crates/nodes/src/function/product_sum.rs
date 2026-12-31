@@ -125,6 +125,7 @@ impl ProductSum {
         if let Some(Retained::Lanes(terms)) = self.retained.as_deref() {
             return super::returned_product::evaluate_sum(terms, arguments, subtract, state);
         }
+
         let passed;
         let (a, b, c, blend, subtract) = if let Some(Retained::Argument { source, addend, subtract }) = self.retained.as_deref() {
             passed = source.factors(state)?.map(Value::Float);
@@ -136,7 +137,8 @@ impl ProductSum {
         } else if let Some(Retained::Assigned(source)) = self.retained.as_deref() {
             let [left, right] = arguments else { return Err("missing product sum operands".into()) };
             let (product, addend) = if self.product_on_right { (right, left) } else { (left, right) };
-            // An untaken assignment leaves the getter's ordinary value in effect.
+
+            // An untaken assignment leaves the getter's ordinary value in effect
             passed = source.read(state).unwrap_or_else(|| [product.clone(), Value::Float(1.0)]);
             (&passed[0], &passed[1], addend, None, subtract)
         } else if matches!(self.retained.as_deref(), Some(Retained::PassedArgument)) {
@@ -152,9 +154,11 @@ impl ProductSum {
         if width != value_type::dimensions(c) || (width != value_type::dimensions(b) && !(self.operation == "mulscalar" && value_type::dimensions(b) == 1)) {
             return Err("float operands must have the same dimensions".into());
         }
+
         if blend.is_some_and(|v| value_type::dimensions(v) != width && value_type::dimensions(v) != 1) {
             return Err("interpolation factor must be a scalar or match its operands".into());
         }
+
         let blend = blend.map(value_type::floats).transpose()?;
         let a = value_type::floats(a)?.map(flush_subnormal);
         let b = value_type::floats(b)?.map(flush_subnormal);

@@ -1292,6 +1292,42 @@ fn gradient_clamps_each_tap_before_interpolation() {
 
 #[test]
 #[cfg_attr(not(feature = "compute-adapter-tests"), ignore = "requires an admitted compute adapter")]
+fn pixel_products_preserve_the_residual_of_a_rounded_multiply() {
+    use materialcraft_core::{FunctionGraph, Value, ValueType};
+    use materialcraft_nodes::function::{EvaluationContext, FunctionScope, compile_gpu_function};
+
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let x = graph.add("swizzle1", &[graph.output.unwrap()], Some(Value::Int(0)));
+    let gain = graph.add_constant(Value::Float(1.0 + f32::EPSILON));
+    let factor = graph.add("mul", &[x, gain], None);
+    let scale = graph.add_constant(Value::Float(2.0 - 2.0 * f32::EPSILON));
+    let product = graph.add("mul", &[factor, scale], None);
+    let bias = graph.add_constant(Value::Float(-0.5));
+    graph.output = Some(graph.add("add", &[product, bias], None));
+    let frame = EvaluationContext {
+        scope: FunctionScope::PixelProcessor,
+        position: [0.25; 2],
+        size: [2.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let shader = compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), Some(false)).unwrap();
+    let output = GpuFunctionOutput::Image { size: [2; 2], kind: Kind::Gray, format: OutputFormat::F32 };
+    let executor = NativeFilters::new(true, None);
+
+    let (plane, _) = executor.gpu_function(&shader, &[], output, None).unwrap();
+    let pixels = plane.download().unwrap();
+
+    let factor = 0.25 * (1.0 + f32::EPSILON);
+    let scale = 2.0 - 2.0 * f32::EPSILON;
+    assert_eq!(factor * scale - 0.5, 0.0);
+    assert_eq!(pixels.data()[0].to_bits(), factor.mul_add(scale, -0.5).to_bits());
+}
+
+#[test]
+#[cfg_attr(not(feature = "compute-adapter-tests"), ignore = "requires an admitted compute adapter")]
 fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
     use materialcraft_core::{FunctionGraph, GraphInstance, GraphPort, Value, ValueType};
     use materialcraft_nodes::function::{EvaluationContext, FunctionScope, compile_gpu_function, pixel_processor_with_dependencies};
@@ -1327,7 +1363,9 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
             let kind = if color { Kind::Color } else { Kind::Gray };
             let destination = destination.unwrap_or(format);
             let output = GpuFunctionOutput::Image { size, kind, format: destination };
+
             let (plane, stats) = executor.gpu_function(&shader, &[source.as_ref()], output, None).unwrap();
+
             assert_eq!(stats.reused_input_bytes, source.bytes());
             assert_eq!(stats.readback_bytes, 0);
 
@@ -1347,6 +1385,7 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
             let (expected, _) = pixel_processor_with_dependencies(&context).unwrap();
             let expected = output_precision::apply(expected, destination);
             let actual = plane.download().unwrap();
+
             assert_eq!(actual.integer_sampling(), expected.integer_sampling());
             assert_eq!(actual.data().len(), expected.data().len());
             for (index, (got, want)) in actual.data().iter().zip(expected.data()).enumerate() {
@@ -1426,8 +1465,10 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
     graph.output = Some(graph.add("div", &[distance, length], None));
     check(graph.clone(), false, Some(OutputFormat::F32));
 
-    // Coincident endpoints produce the CPU's canonical NaN in every pixel
+    // Coincident endpoints store a canonical NaN in float and zero in normalized channels
     graph.nodes.iter_mut().find(|node| node.id == end).unwrap().value = Some(Value::Float2([0.375, 0.5]));
+    compare(graph.clone(), false);
+    compare(graph.clone(), true);
     check(graph, false, Some(OutputFormat::F32));
 
     // A guarded fractional power exercises both sides of one and the zero branch

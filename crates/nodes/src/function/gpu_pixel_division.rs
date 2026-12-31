@@ -45,11 +45,13 @@ mod tests {
     fn lower(graph: &FunctionGraph, position: [f32; 2], fixed: &[String], variables: &BTreeMap<String, Value>) -> Option<Value> {
         let frame =
             EvaluationContext { scope: FunctionScope::PixelProcessor, position, size: [8.0; 2], images: &[], image_formats: &[], tile: true, variables };
+
         compile_gpu_function(graph, 0, fixed, &frame, &[], &BTreeMap::new(), Some(true))?;
         let program = compile_with_literal_inputs(graph, 0, fixed).unwrap();
         let flat = expand_pixel(&program, &frame).unwrap();
         let evaluate = |p: &Program| p.evaluate_pixel(&frame, &mut Default::default()).unwrap();
         let result = evaluate(&flat);
+
         assert_eq!(result, evaluate(&program));
         Some(result)
     }
@@ -65,6 +67,7 @@ mod tests {
         let check = |fixed: &[String], extent| lower(&graph, [0.5, 0.375], fixed, &BTreeMap::from([("extent".into(), Value::Float2(extent))]));
         let extent = [255.0, -8.0];
         let fixed = ["extent".into()];
+
         assert_ne!(check(&[], extent).unwrap(), check(&fixed, extent).unwrap());
         assert!(check(&[], [1.0, 0.0]).is_none());
         assert!(check(&fixed, [f32::MAX, 1.0]).is_none());
