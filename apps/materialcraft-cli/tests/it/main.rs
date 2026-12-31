@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod cli;
+mod fx_map_budget;
 mod man_and_completions;
 mod protocol;
 

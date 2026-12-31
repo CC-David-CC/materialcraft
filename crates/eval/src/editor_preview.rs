@@ -51,6 +51,7 @@ impl Options<'_> {
     pub fn disable_editor_preview(&mut self) {
         self.editor = None;
     }
+
     /// Enable selective retention for a native editor with an owned, replayable document.
     pub fn enable_editor_preview(
         &mut self,
@@ -89,6 +90,7 @@ impl Options<'_> {
             && !old.cancelled
             && let Some(source) = &old.preview_source
             && source.graph == graph
+            && source.pattern_budget == self.pattern_budget
             && source.generation == generation
             && source.cache.ptr_eq(&Arc::downgrade(cache))
             && source.same_executor(&executor)
@@ -114,6 +116,7 @@ impl Options<'_> {
             });
             clean = crate::preview_delta::unchanged_with_inputs(&source.package, package, graph, changed, images);
         }
+
         let index = materialcraft_core::GraphIndex::new(document);
         let mut readers = BTreeMap::<NodeId, BTreeSet<NodeId>>::new();
         let measured_before = previous.as_ref().is_some_and(|old| {
@@ -128,6 +131,7 @@ impl Options<'_> {
         for edge in &document.connections {
             readers.entry(edge.from).or_default().insert(edge.to);
         }
+
         let mut active = BTreeSet::new();
         for node in &document.nodes {
             let id = node.id;
@@ -185,12 +189,14 @@ impl Options<'_> {
                 need.extend(index.incoming(id).iter().map(|edge| edge.from));
             }
         }
+
         let source = Arc::new(PreviewSource {
             package: package.clone(),
             inputs: self.inputs.clone(),
             overrides: self.overrides.clone(),
             graph,
             environment: self.environment,
+            pattern_budget: self.pattern_budget,
             decoder,
             executor,
             cache: Arc::downgrade(cache),
@@ -210,15 +216,20 @@ impl Options<'_> {
     pub(crate) fn bind_preview_sampling(&mut self) {
         let Some(editor) = &mut self.editor else { return };
         let history = self.previous_sampling;
-        let matches = match (editor.source.sampling.as_deref(), history) {
+        let same_sampling = match (editor.source.sampling.as_deref(), history) {
             (None, None) => true,
             (Some(old), Some(current)) => std::ptr::eq(old, current) || (old.is_empty() && current.is_empty()),
             _ => false,
         };
-        if !matches {
+
+        if !same_sampling || editor.source.pattern_budget != self.pattern_budget {
             let editor = Arc::make_mut(editor);
             editor.reuse.clear();
-            Arc::make_mut(&mut editor.source).sampling = history.map(|state| Arc::new(state.clone()));
+            let source = Arc::make_mut(&mut editor.source);
+            source.pattern_budget = self.pattern_budget;
+            if !same_sampling {
+                source.sampling = history.map(|state| Arc::new(state.clone()));
+            }
         }
     }
 }
@@ -240,11 +251,13 @@ impl EditorPreview {
         if !self.reuse.contains(&id) {
             return None;
         }
+
         let previous = self.previous.as_ref()?;
         let mut result = previous.nodes.get(&id)?.clone();
         if let Some(state) = &previous.preview_sampling {
             sampling.copy_node(id, state);
         }
+
         if result.outputs.iter().any(NodeOutput::is_thumbnail) {
             for port in Arc::make_mut(&mut result.outputs) {
                 if let NodeOutput::Device(image) = port
@@ -254,6 +267,7 @@ impl EditorPreview {
                 }
             }
         }
+
         result.cached = true;
         result.gpu = None;
         result.ms = 0.0;

@@ -3,6 +3,7 @@ use materialcraft_engine::{
     core::{FunctionGraph, Graph, Package, PatternGraph, PatternNodeKind, Value},
     execute,
     formats::sbs::{read_sbs, write_sbs},
+    nodes::pattern::PatternBudget,
 };
 use serde_json::json;
 
@@ -88,4 +89,60 @@ fn dynamic_roughness_survives_native_saving_and_invalidates_the_cook_cache() {
             assert_eq!(cached.image(owner, 0).unwrap().data(), result.image(owner, 0).unwrap().data());
         }
     }
+}
+
+#[test]
+fn a_raised_budget_recooks_what_an_exhausted_pattern_left_downstream() {
+    // Two nested iterations just over the ordinary visit limit
+    let mut pattern = PatternGraph::with_root(PatternNodeKind::Iterate);
+    let inner = pattern.add(PatternNodeKind::Iterate).unwrap();
+    let square = pattern.add(PatternNodeKind::Quadrant).unwrap();
+    pattern.nodes[0].children = vec![None, Some(inner)];
+    pattern.nodes[0].parameters.insert("numberadded".into(), Value::Int(150));
+    pattern.nodes[1].children = vec![None, Some(square)];
+    pattern.nodes[1].parameters.insert("numberadded".into(), Value::Int(9000));
+    pattern.nodes[2].parameters.insert("patterntype".into(), Value::Int(2));
+
+    let mut graph = Graph::new("heavy");
+    graph.size = [2, 2];
+    let fx_map = graph.add_node("fx_map", [0.0; 2]);
+    let parameters = &mut graph.node_mut(fx_map).unwrap().params;
+    parameters.insert("pattern".into(), Value::PatternGraph(Box::new(pattern)));
+    parameters.insert("color_mode".into(), Value::Bool(false));
+    let output = graph.add_node("output", [100.0, 0.0]);
+    graph.connect(fx_map, "output", output, "input").unwrap();
+    let mut package = Package::new("budget");
+    package.graphs.push(graph);
+
+    let raised = PatternBudget::new(2).unwrap();
+    let mut session = Session::new(package.clone());
+
+    assert!(session.cook().nodes[&fx_map].error.is_some());
+    session.pattern_budget = raised;
+    session.cook_if_dirty();
+
+    assert!(session.cooked.nodes[&fx_map].error.is_none());
+    let recooked = session.cooked.image(output, 0).unwrap().data().to_vec();
+
+    let mut fresh = Session::new(package);
+    fresh.pattern_budget = raised;
+    let export = fresh.export_snapshot();
+    let cooked = fresh.cook();
+
+    assert!(cooked.nodes[&fx_map].error.is_none());
+    assert_eq!(recooked, cooked.image(output, 0).unwrap().data());
+
+    // A successful preview is reusable only while the budget still allows the pattern
+    session.pattern_budget = PatternBudget::default();
+    assert!(session.cook().nodes[&fx_map].error.is_some());
+
+    fresh.pattern_budget = PatternBudget::default();
+    fresh.cook_if_dirty();
+
+    assert!(fresh.cooked.nodes[&fx_map].error.is_some());
+
+    let exported = export().cook_full(0);
+
+    assert!(exported.nodes[&fx_map].error.is_none());
+    assert_eq!(recooked, exported.image(output, 0).unwrap().data());
 }

@@ -127,6 +127,14 @@ fn open(input: &Path, batch: bool) -> Result<Headless, CliError> {
     Ok(h)
 }
 
+/// [`open`], cooking within the FX-Map budget the command was given.
+fn open_within(input: &Path, batch: bool, budget: &args::BudgetArgs) -> Result<Headless, CliError> {
+    let budget = budget.resolve()?;
+    let mut h = open(input, batch)?;
+    h.session.pattern_budget = budget;
+    Ok(h)
+}
+
 /// Writes a result line. A closed pipe drops the rest of the output without failing; any other
 /// write error fails the command, since its result never reached the reader.
 fn result_line(out: &mut dyn Write, text: &str) -> Result<(), CliError> {
@@ -177,7 +185,7 @@ fn save_warnings(reply: &Value, err: &mut dyn Write) {
 }
 
 fn run_command(args: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), CliError> {
-    let mut headless = open(&args.input, false)?;
+    let mut headless = open_within(&args.input, false, &args.budget)?;
 
     print(out, &headless.command_run(&args.id, args.params.clone().unwrap_or(Value::Null))?)?;
 
@@ -200,7 +208,7 @@ fn batch(args: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(
         ),
     };
 
-    let mut headless = open(Path::new(input), true)?;
+    let mut headless = open_within(Path::new(input), true, &args.budget)?;
     let report = headless.batch(steps);
     print(out, &report)?;
     if !report["failed"].is_null() {
@@ -239,7 +247,7 @@ fn cook_parameters(graph: &GraphArgs, set: &[Assignment], inputs: &[Assignment],
 }
 
 fn cook(a: &CookArgs, out: &mut dyn Write) -> Result<(), CliError> {
-    let mut h = open(&a.input, false)?;
+    let mut h = open_within(&a.input, false, &a.budget)?;
 
     // A material cooks at its own size because the parser rejects `--full`
     if published(&a.input) || a.size.is_some() || !a.inputs.is_empty() || a.preset.is_some() {
@@ -248,11 +256,12 @@ fn cook(a: &CookArgs, out: &mut dyn Write) -> Result<(), CliError> {
         select_graph(&mut h, &a.graph, &a.set)?;
         print(out, &h.command_run("graph.cook", json!({"full": a.full}))?)?;
     }
+
     Ok(())
 }
 
 fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<(), CliError> {
-    let mut headless = open(&args.input, false)?;
+    let mut headless = open_within(&args.input, false, &args.budget)?;
     let mut params = cook_parameters(&args.graph, &args.set, &args.inputs, args.size, args.preset.as_deref());
 
     // Clap requires exactly one of the output directory and `--out`
@@ -271,6 +280,7 @@ fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<(), CliError> {
     if !args.output_id.is_empty() {
         params["outputs"] = json!(args.output_id);
     }
+
     if !args.color_space.is_empty() {
         params["colorSpaces"] = Value::Object(args.color_space.iter().map(|entry| (entry.id.clone(), json!(entry.value))).collect());
     }
@@ -285,7 +295,7 @@ fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<(), CliError> {
 }
 
 fn render(a: &RenderArgs, out: &mut dyn Write) -> Result<(), CliError> {
-    let mut h = open(&a.input, false)?;
+    let mut h = open_within(&a.input, false, &a.budget)?;
     select_graph(&mut h, &a.graph, &a.set)?;
     let options = RenderOptions {
         view: a.view.map(|view| view.name().to_string()),

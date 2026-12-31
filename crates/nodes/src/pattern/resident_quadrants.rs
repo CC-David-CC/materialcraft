@@ -157,6 +157,7 @@ pub(super) fn parameters(context: &CookContext<'_>, graph: &PatternGraph, depth:
         if depth == 7 && level == 6 {
             full_leaves &= node.children.iter().flatten().count() == 4;
         }
+
         let literal = |name| node.parameters.get(name).map_or(Some(0), Value::as_i32);
         let pattern = literal("patterntype")?;
         if pattern == 0 {
@@ -166,6 +167,7 @@ pub(super) fn parameters(context: &CookContext<'_>, graph: &PatternGraph, depth:
         let mode = literal("blendingmode")?;
         let scalar = |name| node.parameters.get(name).map_or(Some(0.0), Value::as_f32);
         let variation = if pattern == 11 { 0.0 } else { scalar("patternsuppl")? };
+
         // Larger extents can exceed the bounded pool of periodic copies
         let widths = raster::MIN_STAMP_SIZE..=10.0;
         match node.parameters.get("patternsize") {
@@ -184,21 +186,23 @@ pub(super) fn parameters(context: &CookContext<'_>, graph: &PatternGraph, depth:
         if draws & (1 << level) != 0 && (levels[i] != geometry || axes[i] != rotation) {
             return None;
         }
+
         draws |= 1 << level;
         levels[i] = geometry;
         axes[i] = rotation;
     }
 
-    // A four-way root rules out a fork and maximum blends never reorder.
-    // For additive trees the first depth-nine visit rules out both mixed and underfilled runs at depth ten.
+    // A four-way root excludes a fork and maximum blends preserve order
+    // At depth ten the first depth-nine visit excludes mixed and underfilled runs
     let (pattern, mode, bits) = drawing?;
     let routed = graph.nodes.iter().find(|node| Some(node.id) == graph.root)?.kind != PatternNodeKind::Quadrant;
+
     // A repeated additive tree may need a different submission order
     if routed && (mode == 0 || depth >= 6) {
         return None;
     }
 
-    // A power-of-two window keeps pixel projection and period shifts exact.
+    // A power-of-two window keeps pixel projection and period shifts exact
     // Other layouts use unit-window permutations for their copy ranks
     let window = context.v4("render_region");
     if window != UNIT_WINDOW {
@@ -209,39 +213,44 @@ pub(super) fn parameters(context: &CookContext<'_>, graph: &PatternGraph, depth:
         }
     }
 
-    // A nonuniform child layout cannot use the complete tree's permutations.
+    // A nonuniform child layout cannot use the complete tree's permutations
     if !parallel && depth >= 6 && mode == 0 {
         return None;
     }
+
     let copy_order = if parallel { copy_order(graph, depth) } else { CopyOrder::Traversal };
     let [x, y] = context.tiling_axes();
     if copy_order == CopyOrder::Deep && (!x || draws != 0b11_1000_0000) {
         return None;
     }
+
     if copy_order == CopyOrder::Sparse && x != y {
         return None;
     }
+
     let variation = f32::from_bits(bits);
     let extra = if pattern == 11 { shape::wave_cycles(variation) } else { shape::inverse_width(pattern, variation) };
-    // Early draws rule out the terminal and mixed-depth permutations. A full
-    // depth-eight tree starting at level two can still use sparse copy ordering.
+
+    // Early draws exclude terminal and mixed-depth permutations
+    // A full depth-eight tree can still use sparse ordering from level two
     let first = draws.trailing_zeros();
     let sequential = match depth {
         8 => false,
         9 => first < 7,
         _ => true,
     };
-    // A hard half-bell needs exact positive-u spans from the general rasterizer.
+
+    // A hard half-bell needs exact positive-u spans from the general rasterizer
     if mode == 0 && !sequential && copy_order == CopyOrder::Traversal || !extra.is_finite() || pattern == 12 && extra == 0.0 {
         return None;
     }
 
     let mut shallow_order = [0; 4];
     if parallel && depth == 6 {
-        // The root's four children are submitted in reverse order.
+        // The root's four children are submitted in reverse order
         shallow_order[0] = u32::from_le_bytes([3, 2, 1, 0]);
     } else if depth == 7 && mode == 0 && (draws == 0b1000_0000 || (full_leaves && draws == 0b1100_0000)) {
-        // SevenLevelRuns reorders a partial last level only when the parents do not draw.
+        // SevenLevelRuns reorders a partial last level only when the parents do not draw
         for (rank, child) in super::evaluation::SEVEN_LEVEL_RUN_ORDER.into_iter().enumerate() {
             shallow_order[child / 4] |= (rank as u32) << (8 * (child % 4));
         }
@@ -253,10 +262,12 @@ pub(super) fn parameters(context: &CookContext<'_>, graph: &PatternGraph, depth:
         if !weight.is_finite() {
             return None;
         }
+
         level[2] = flush_subnormal(weight);
     }
 
-    let (sample_limit, copy_limit) = raster::limits(size[0], size[1]);
+    let (sample_limit, copy_limit) = raster::limits(size[0], size[1], super::PatternBudget::default());
+
     Some(ResidentQuadrants {
         switched_iterations: routed,
         bitmap: None,

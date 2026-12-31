@@ -317,11 +317,16 @@ pub(crate) fn accent_swatches(ui: &egui::Ui, prefs: &Prefs) -> [egui::Color32; A
 pub(crate) fn root_env(prefs: &Prefs) -> RootEnv {
     let (id, mode, density) = selection(prefs);
     let level = Brightness::matching(&id, mode);
-    let mut root = RootEnv::new().theme(id).mode(mode).density(density).scale(Scale::new(prefs.ui_scale));
+
+    // Enter leaves a number field focused, but scrolling over a preview should zoom it
+    let mut root = RootEnv::new().theme(id).mode(mode).density(density).scale(Scale::new(prefs.ui_scale)).pointer_scoped_field_wheel(true);
+
     // The rounded surface and its title share one backdrop on desktop, web and captured frames
     root.values.set(craft_ui::dialog::DialogPlacement::Layer);
+
     // Graphs draw the same socket and label above the wire as on direct hover
     root.values.set(craft_ui::runtime::drag::CustomDropMark::for_payload::<craft_ui::graph::WireDrag>());
+
     if let Some(level) = level {
         root.control_motion = Some(&motion::CONTROLS);
         root.motion = craft_theme::MotionChoice::System;
@@ -336,11 +341,14 @@ pub(crate) fn root_env(prefs: &Prefs) -> RootEnv {
         root = root.accents(prefs.accent.seeds());
         root.sizes = app_sizes().clone();
     }
-    // App shortcuts repeat while held, as a held zoom key keeps zooming.
+
+    // A held zoom key repeats the shortcut
     root.shortcuts_repeat = true;
-    // Enter in a number field commits it and leaves the window open, as production's windows never closed on Enter.
+
+    // Enter commits the number without closing the window
     root.values.set(craft_ui::text::NumberEnter::Commits);
     root.values.set(craft_ui::style::ScrollBarRest::Solid);
+
     root
 }
 

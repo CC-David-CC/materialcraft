@@ -39,7 +39,8 @@ impl MaterialOptions {
         if let Some(value) = p.get("values").filter(|v| !v.is_null()) {
             for (id, v) in value.as_object().ok_or_else(|| invalid("values must map parameter identifiers to values".into()))? {
                 let param = graph.exposed.iter().find(|e| e.id == *id).ok_or_else(|| invalid(format!("unknown exposed parameter `{id}`")))?;
-                let value = param.default.coerce_json(v).ok_or_else(|| invalid(format!("`{id}` takes a {}", param.default.type_name())))?;
+                let mut value = param.default.coerce_json(v).ok_or_else(|| invalid(format!("`{id}` takes a {}", param.default.type_name())))?;
+                param.clamp_value(&mut value);
                 options.values.insert(id.clone(), value);
             }
         }
