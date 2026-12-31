@@ -22,7 +22,7 @@
 //! - `ui.drag.release {drop?}`: release it there (`drop`, default true) or cancel it with Escape.
 //! - `ui.set` keys: `preferencesPage`, `cookHold`, `view3d {sceneBrowser, tool, navigationTool, selectionTool, displayToolsHidden, selected,
 //!   inspected}`.
-//! - `ui.inspect` adds `widgets` (the library's access listing, rects `[x0, y0, x1, y1]`), `wires`, `nodeSearch`,
+//! - `ui.inspect` adds `wires`, `nodeSearch`,
 //!   `view3d`, `view2dImage`, `view3dPicture`, `preferencesPage`, `cookHold`, `librarySelected`, `drag` and
 //!   `hookErrors`.
 
@@ -300,9 +300,6 @@ fn wait_for(app: &mut MaterialCraftApp, pending: Pending) {
 
 /// The fields the hooks add to `ui.inspect`; it drains the errors they collected.
 pub(crate) fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, into: &mut Map<String, Value>) {
-    let host = WindowHost::of(ctx);
-    let widgets = access::inspect(&host, ViewportId::ROOT, &json!({})).ok().and_then(|mut listing| listing.get_mut("widgets").map(Value::take));
-    into.insert("widgets".into(), json!(widgets));
     into.insert(
         "wires".into(),
         json!(app.graph.wires.iter().map(|((to, port), points)| json!({"to": to.0, "toPort": port, "points": points.map(|p| [p.x, p.y])})).collect::<Vec<_>>()),
@@ -669,9 +666,8 @@ mod tests {
 
     fn inspected(harness: &mut Harness<'static, MaterialCraftApp>) -> Map<String, Value> {
         let ctx = harness.ctx.clone();
-        let mut into = Map::new();
-        inspect(harness.state_mut(), &ctx, &mut into);
-        into
+        let reply = crate::control::handle(harness.state_mut(), &ctx, "ui.inspect", &json!({}));
+        reply["result"].as_object().expect("inspection fields").clone()
     }
 
     /// Hostile or missing params are refused with a reason and change nothing.
