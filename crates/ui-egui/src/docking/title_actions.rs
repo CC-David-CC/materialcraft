@@ -17,7 +17,6 @@ pub(crate) fn glyph(target: PanelTitleTarget) -> &'static str {
         Panel::View3d => "mc-cube",
         Panel::View2d => "mc-checker",
         Panel::Console => "code",
-        Panel::History => "clock",
         Panel::Histogram => "mc-histogram",
         Panel::Information => "mc-info",
     }
@@ -83,13 +82,14 @@ impl Dock {
     fn redock_location(&self, panel: Panel) -> Location<Panel> {
         let docked = self.workspace.layout().root.iter().flat_map(tree_panels).copied().collect::<Vec<_>>();
         let saved = |id| self.workspace.floated().iter().chain(self.workspace.hidden()).find(|(p, _)| *p == id).map(|(_, place)| place.clone());
-        let mut next = saved(panel).or_else(|| super::default_workspace().layout().location(&panel).ok());
+        let mut next = saved(panel)
+            .or_else(|| if panel == Panel::Console { Some(super::console_location()) } else { super::default_workspace().layout().location(&panel).ok() });
 
-        // Keep the split around its remaining members if the neighbour closed or floated too
-        // Follow missing neighbours' saved places at most once per panel in case of cycles
+        // Bound the search for a surviving neighbour even if saved anchors form a cycle
         for _ in Panel::ALL {
             let Some(mut place) = next.filter(|place| place.floating.is_none()) else { break };
             let Some(anchor) = place.anchor else { break };
+
             place.sibling.retain(|p| docked.contains(p));
             if docked.contains(&anchor) {
                 return place;
@@ -101,7 +101,7 @@ impl Dock {
             next = saved(anchor);
         }
 
-        // Console and History initially have no dock location
+        // The saved neighbours may all be unavailable
         Location::new(docked.first().copied(), DockPlacement::Split(DockSide::Bottom))
     }
 
@@ -235,7 +235,6 @@ pub(crate) fn request(app: &mut MaterialCraftApp, params: &Value) -> Result<Valu
         Some("library") => PanelTitleTarget::Panel(Panel::Library),
         Some("view2d") => PanelTitleTarget::Panel(Panel::View2d),
         Some("view3d") => PanelTitleTarget::Panel(Panel::View3d),
-        Some("history") => PanelTitleTarget::Panel(Panel::History),
         Some("histogram") => PanelTitleTarget::Panel(Panel::Histogram),
         Some("information") => PanelTitleTarget::Panel(Panel::Information),
         Some("console") => PanelTitleTarget::Panel(Panel::Console),

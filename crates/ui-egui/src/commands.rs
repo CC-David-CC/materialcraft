@@ -101,7 +101,7 @@ const EXPLORER_ONLY: &[(&str, &str)] = &[
     (menus::EXPLORER_OPEN_DEPENDENCIES, "Open dependencies"),
     (menus::EXPLORER_VIEW_OUTPUTS, "View Outputs In 3D View"),
     (menus::EXPLORER_EXPORT_OUTPUTS, "Export outputs..."),
-    (menus::EXPLORER_EXPORT_MATERIAL, "Export material..."),
+    (menus::EXPLORER_EXPORT_MATERIAL, "Export MCMAT..."),
     (menus::EXPLORER_EXPORT_MATERIALX, "Export as MaterialX..."),
 ];
 
