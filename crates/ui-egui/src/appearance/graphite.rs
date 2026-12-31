@@ -127,6 +127,14 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
     let palette::Palette { window, canvas, panel, raised, pressed, muted, text, accent, .. } = level.palette_for(accent);
     let fill = accent.fill;
     let on_accent = level.on_accent();
+    // A white track and a pale outline disappear on the Light panel. Keep the same
+    // neutral edge on raised rows, the slider groove and unchecked boxes.
+    let (control_edge, track) = if level.mode() == Mode::Light {
+        let edge = craft_theme::identifiable_outline(raised, window, &[panel, raised], false);
+        (edge, edge)
+    } else {
+        (raised, window)
+    };
     if level.mode() == Mode::Light {
         // A single ink must also read on the darkest neutral row while it is pressed
         for (role, ink) in [
@@ -154,9 +162,9 @@ fn build(level: Brightness, accent: Accent) -> Arc<ThemeDef> {
         // Full-width chrome replaces the inset header rule
         (LineDivider, Rgba::TRANSPARENT),
         (LineBorder, raised),
-        (LineControlEdge, raised),
+        (LineControlEdge, control_edge),
         // The accent slider uses the button edge for its unfilled rail
-        (LineButtonEdge, window),
+        (LineButtonEdge, track),
         (LineKnobEdge, window),
         (LineFrame, window),
         (LineGrip, muted),

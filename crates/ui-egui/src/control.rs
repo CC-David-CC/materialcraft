@@ -22,8 +22,8 @@
 //! - `ui.set {...}`: merge fields into the UI state (e.g. `{"prefs": {"snapToGrid": false}}`).
 //! - `ui.input {events}`: event descriptions run as the framework's input methods (see
 //!   [`parse_events`]); replies once the input is processed.
-//! - `view.screenshot {view?: "3d"|"2d"}`: PNG of a view, `{base64, png, mime, width, height}` (`png`
-//!   is the original key, the same base64 as `base64`).
+//! - `view.screenshot {view?: "3d"|"2d"}`: PNG of a view, `{base64, mime, width, height}`.
+//!   The legacy `png` alias is included when both copies fit the transport.
 //! - `ui.resize {width, height}`: the window's inner size in points.
 //!
 //! Requests from agents (the ArtCraft Launcher's switch, [`crate::agents`]) also have
@@ -193,7 +193,6 @@ fn dispatch_agent(
     match reply {
         Reply::AfterInput => app.agent_input = true,
         Reply::Screenshot { .. } => request.reply = fitted_replies(request.reply.clone()),
-        Reply::Done(answer) if method == "view.screenshot" => return Reply::Done(fit_capture(answer)),
         _ => {}
     }
     reply
@@ -230,10 +229,6 @@ fn fit_capture(mut answer: Value) -> Value {
                 result["height"] = json!(h);
             }
             let encoded = base64::engine::general_purpose::STANDARD.encode(png);
-            // `view.screenshot` also carries the same picture under its original `png` key
-            if result.get("png").is_some() {
-                result["png"] = json!(encoded);
-            }
             result["base64"] = json!(encoded);
             answer
         }
@@ -282,11 +277,8 @@ pub fn handle_agent(app: &mut MaterialCraftApp, ctx: &egui::Context, method: &st
         return reply;
     }
     app.agent_request = true;
-    let mut reply = handle(app, ctx, method, params);
+    let reply = handle(app, ctx, method, params);
     app.agent_request = false;
-    if method == "view.screenshot" {
-        reply = fit_capture(reply);
-    }
     reply
 }
 
@@ -858,24 +850,81 @@ fn handle_inner(app: &mut MaterialCraftApp, ctx: &egui::Context, method: &str, p
             };
 
             let Some((width, height, pixels)) = shown else { return Some(err("that view has not drawn anything yet")) };
-            match screenshot::encode_png(width as usize, height as usize, pixels.as_slice()) {
-                Ok(png) => {
-                    let encoded = base64::engine::general_purpose::STANDARD.encode(png);
-
-                    // Existing control clients still read png alongside base64
-                    ok(json!({
-                        "png": encoded,
-                        "base64": encoded,
-                        "mime": "image/png",
-                        "width": width,
-                        "height": height,
-                    }))
-                }
+            match view_capture(width, height, &pixels, app.agent_request) {
+                Ok(image) => ok(image),
                 Err(e) => err(format!("could not encode the view: {e}")),
             }
         }
         _ => return None,
     })
+}
+
+/// Prefer the displayed resolution over a second copy of the PNG. Leave room for
+/// the request id, dimensions and JSON envelope in the desktop server's reply.
+fn view_capture(width: u32, height: u32, pixels: &[u8], agent: bool) -> Result<Value, String> {
+    const PAYLOAD: usize = craft_automation::protocol::MAX_RESPONSE_BYTES - 1024;
+    if width == 0 || height == 0 {
+        return Err("empty view".into());
+    }
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels).ok_or("invalid view dimensions")?;
+    let longest = width.max(height);
+    let (mut side, byte_limit) = match agent {
+        #[cfg(not(target_arch = "wasm32"))]
+        true => {
+            use materialcraft_automation::budgets::{MAX_PNG_BYTES, MAX_PNG_SIDE};
+            (longest.min(MAX_PNG_SIDE), MAX_PNG_BYTES)
+        }
+        _ => (longest, PAYLOAD / 4 * 3),
+    };
+    loop {
+        let scaled = |n: u32| (u64::from(n) * u64::from(side) / u64::from(longest)).max(1) as u32;
+        let (w, h) = (scaled(width), scaled(height));
+        let small = (side < longest).then(|| image::imageops::thumbnail(&source, w, h));
+        let rgba = small.as_ref().map_or(pixels, |image| image.as_raw().as_slice());
+        let png = screenshot::encode_png(w as usize, h as usize, rgba)?;
+        if png.len() <= byte_limit {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+            let mut result = json!({"mime": "image/png", "width": w, "height": h});
+            if side < longest {
+                result["sourceWidth"] = json!(width);
+                result["sourceHeight"] = json!(height);
+            }
+            if encoded.len() <= PAYLOAD / 2 {
+                result["png"] = Value::String(encoded.clone());
+            }
+            result["base64"] = Value::String(encoded);
+            return Ok(result);
+        }
+        if side == 1 {
+            return Err("view exceeds the reply limit".into());
+        }
+        // Estimate the new area from the compressed size and always make progress.
+        let scale = (byte_limit as f64 / png.len() as f64).sqrt().min(0.9);
+        side = (f64::from(side) * scale).max(1.0) as u32;
+    }
+}
+
+/// Popups come after the dock contents in tree order. With a large Library even the
+/// first menu item can fall outside the default page. Keep explicit limits unchanged.
+fn inspected_widgets(host: &WindowHost, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
+    use craft_ui::runtime::overlay;
+    let mut filters: Map<String, Value> =
+        params.as_object().into_iter().flatten().filter(|(key, _)| WIDGET_FILTERS.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let menu = !filters.contains_key("limit")
+        && overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).is_some_and(|entry| entry.keys == craft_behavior::OwnerClass::Menu);
+    if menu {
+        filters.insert("limit".into(), json!(u64::MAX));
+    }
+    let mut result = access::inspect(host, ViewportId::ROOT, &Value::Object(filters))?;
+    if menu
+        && let Some(widgets) = result["widgets"].as_array_mut()
+        && widgets.len() > access::DEFAULT_LIMIT as usize
+    {
+        widgets.sort_by_key(|widget| !widget["role"].as_str().is_some_and(|role| role.starts_with("Menu")));
+        widgets.truncate(access::DEFAULT_LIMIT as usize);
+        result["truncated"] = Value::Bool(true);
+    }
+    Ok(result)
 }
 
 /// `ui.inspect`: the framework's widget listing (when the window has an access tree), the app's state, then the
@@ -886,9 +935,7 @@ fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, p: &Value) -> Value 
 
     // The accessibility tree exists only after the first frame
     if host.access_tree_view(ViewportId::ROOT).is_some() {
-        let filters: Map<String, Value> =
-            p.as_object().into_iter().flatten().filter(|(key, _)| WIDGET_FILTERS.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-        match access::inspect(&host, ViewportId::ROOT, &Value::Object(filters)) {
+        match inspected_widgets(&host, ctx, p) {
             Ok(Value::Object(widgets)) => reply.extend(widgets),
             Ok(_) => {}
             Err(e) => return err(e),

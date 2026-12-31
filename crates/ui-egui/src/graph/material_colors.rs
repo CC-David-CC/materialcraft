@@ -41,6 +41,14 @@ macro_rules! node_palette {
                     $($($field: rgb($graphite),)+)+
                     ..Self::derive(cx.tokens)
                 };
+                if cx.mode() == craft_theme::Mode::Light {
+                    // Give the input and output bands a distinct violet against the light canvas.
+                    let violet = rgb(0x7847ad);
+                    palette.input_color = violet;
+                    palette.input_grayscale = violet;
+                    palette.input_value = violet;
+                    palette.output = violet;
+                }
                 if cx.tokens.groups().entries().next().is_some() {
                     craft_theme::TokenGroup::overlay(&mut palette, cx.tokens.groups());
                 }
