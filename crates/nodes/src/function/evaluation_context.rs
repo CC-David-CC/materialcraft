@@ -15,12 +15,17 @@ pub struct EvaluationContext<'a> {
 }
 
 impl EvaluationContext<'_> {
-    pub(super) fn variable(&self, name: &str, local: &BTreeMap<String, Value>) -> Result<Option<Value>, String> {
+    pub(super) fn variable(
+        &self,
+        name: &str,
+        local: &BTreeMap<String, Value>,
+        bindings: Option<&super::function_call::CallBindings<'_>>,
+    ) -> Result<Option<Value>, String> {
         if let Some(variable) = super::SystemVariable::named(name) {
             // A local name must never make a system variable available outside its caller's scope
             return variable.resolve(self);
         }
 
-        Ok(local.get(name).or_else(|| self.variables.get(name)).cloned())
+        Ok(local.get(name).or_else(|| bindings?.lookup(name)).or_else(|| self.variables.get(name)).cloned())
     }
 }

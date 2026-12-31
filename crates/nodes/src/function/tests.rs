@@ -2230,6 +2230,39 @@ fn deep_graphs_shared_inputs_and_cycles_do_not_recurse() {
 }
 
 #[test]
+fn reused_pixel_calls_read_the_current_argument_and_enclosing_assignment() {
+    let mut leaf = FunctionGraph::input("offset", materialcraft_core::ValueType::Float);
+    let input = leaf.add("get_float1", &[], Some(Value::Text("x".into())));
+    leaf.output = Some(leaf.add("add", &[leaf.output.unwrap(), input], None));
+    let mut wrapper = FunctionGraph::default();
+    wrapper.output = Some(scalar_call(&mut wrapper, leaf, &[]));
+
+    let mut graph = FunctionGraph::input("$pos", materialcraft_core::ValueType::Float2);
+    let pos = graph.output.unwrap();
+    let x = graph.add("swizzle1", &[pos], Some(Value::Int(0)));
+    let y = graph.add("swizzle1", &[pos], Some(Value::Int(1)));
+    let write = graph.add("set", &[y], Some(Value::Text("offset".into())));
+    let call = scalar_call(&mut graph, wrapper, &[("x", x)]);
+    graph.output = Some(graph.add("sequence", &[write, call], None));
+    let program = compile(&graph, 0).unwrap();
+    let mut state = EvaluationState::default();
+    let variables = BTreeMap::from([("x".into(), Value::Float(9.0)), ("offset".into(), Value::Float(5.0))]);
+    for position in [[0.125, 0.25], [0.75, 0.125]] {
+        let frame = EvaluationContext {
+            scope: super::FunctionScope::PixelProcessor,
+            position,
+            size: [4.0; 2],
+            images: &[],
+            image_formats: &[],
+            tile: true,
+            variables: &variables,
+        };
+
+        assert_eq!(program.evaluate_pixel(&frame, &mut state).unwrap(), Value::Float(position[0] + position[1]));
+    }
+}
+
+#[test]
 fn pattern_expressions_read_inherited_values_and_keep_only_local_writes() {
     let mut expression = FunctionGraph::default();
     let counter = expression.add("get_float1", &[], Some(Value::Text("counter".into())));

@@ -36,7 +36,7 @@ pub(super) fn evaluate(
     if op.starts_with("get_") {
         let name = name()?;
         let missing = || format!("undefined variable `{name}` in this context");
-        let value = match context.variable(name, variables)? {
+        let value = match context.variable(name, variables, bindings.map(|(call, _)| call))? {
             Some(value) => value,
             // A pattern's traversal seed selects its stream. The integer getter has no binding for it.
             None if context.scope.is_pattern() && name == "$randomseed" && op == "get_integer1" => Value::Int(0),
@@ -119,7 +119,7 @@ pub(super) fn evaluate(
             let name = name()?;
             let defined = match bindings {
                 Some((call, assignments)) if super::SystemVariable::named(name).is_none() => call.is_defined(name, assignments),
-                _ => context.variable(name, variables)?.is_some(),
+                _ => context.variable(name, variables, None)?.is_some(),
             };
             Value::Bool(defined)
         }
