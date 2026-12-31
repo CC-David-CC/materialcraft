@@ -39,20 +39,18 @@ pub enum Panel {
     View2d,
     Properties,
     Console,
-    History,
     Histogram,
     Information,
 }
 
 /// Windows menu items and the panels they show or hide.
-pub const VIEWS: [(&str, Panel); 7] = [
+pub const VIEWS: [(&str, Panel); 6] = [
     ("ui.view.explorer", Panel::Explorer),
     ("ui.view.properties", Panel::Properties),
     ("ui.view.console", Panel::Console),
     ("ui.view.3d", Panel::View3d),
     ("ui.view.2d", Panel::View2d),
     ("ui.view.library", Panel::Library),
-    ("ui.view.history", Panel::History),
 ];
 
 /// The panel a Windows menu item toggles.
@@ -61,18 +59,8 @@ pub fn view_panel(id: &str) -> Option<Panel> {
 }
 
 impl Panel {
-    pub const ALL: [Panel; 10] = [
-        Panel::Graph,
-        Panel::Explorer,
-        Panel::Library,
-        Panel::View3d,
-        Panel::View2d,
-        Panel::Properties,
-        Panel::Console,
-        Panel::History,
-        Panel::Histogram,
-        Panel::Information,
-    ];
+    pub const ALL: [Panel; 9] =
+        [Panel::Graph, Panel::Explorer, Panel::Library, Panel::View3d, Panel::View2d, Panel::Properties, Panel::Console, Panel::Histogram, Panel::Information];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -83,20 +71,9 @@ impl Panel {
             Panel::View2d => "2D View",
             Panel::Properties => "Properties",
             Panel::Console => "Console",
-            Panel::History => "History",
             Panel::Histogram => "Histogram",
             Panel::Information => "Image Information",
         }
-    }
-
-    /// Where the panel floats when it has never been laid out: `[x, y, width, height]`, cascaded.
-    fn float_rect(self) -> Option<[f32; 4]> {
-        let slot = match self {
-            Panel::Console => 0.0,
-            Panel::History => 1.0,
-            _ => return None,
-        };
-        Some([900.0, 120.0 + 50.0 * slot, 420.0, 320.0])
     }
 }
 
@@ -116,29 +93,45 @@ fn split(axis: SplitAxis, ratio: f32, first: Node<Panel>, second: Node<Panel>) -
     Node::split(axis, SplitSize::Ratio(ratio), first, second)
 }
 
-/// The default: explorer over library on the left; the graph over the 3D and 2D views in the
-/// middle; properties on the right. Console and history are closed and open floating.
+fn floating_location(origin: egui::Pos2) -> Location<Panel> {
+    let mut location = Location::new(None, DockPlacement::tab(None));
+    location.floating = Some(egui::Rect::from_min_size(origin, FLOAT_SIZE));
+    location
+}
+
+fn console_location() -> Location<Panel> {
+    // Keep two thirds of the lower workspace for the previews
+    const PREVIEW_SHARE: f32 = 2.0 / 3.0;
+    let mut location = Location::new(Some(Panel::View3d), DockPlacement::Split(DockSide::Bottom));
+    location.sibling = vec![Panel::View3d, Panel::View2d];
+    location.size = Some(SplitSize::Ratio(PREVIEW_SHARE));
+    location
+}
+
+/// Explorer over Library on the left, Graph over the views in the middle, Properties on the right.
+/// Console opens below both views.
 pub fn default_workspace() -> Workspace {
     use Panel::*;
-    // Room for the Library's folder names and a column of previews, even in a compact workspace.
+
+    // Leave space for folder names and previews in compact windows
     const LEFT_DOCK_SHARE: f32 = 0.20;
-    let left = split(SplitAxis::Y, 0.36, tabs(&[Explorer]), tabs(&[Library]));
+    const EXPLORER_SHARE: f32 = 0.36;
+    const GRAPH_SHARE: f32 = 0.52;
+    const CENTER_SHARE: f32 = 0.8;
+    let left = split(SplitAxis::Y, EXPLORER_SHARE, tabs(&[Explorer]), tabs(&[Library]));
     let views = split(SplitAxis::X, 0.5, tabs(&[View3d]), tabs(&[View2d]));
-    let center = split(SplitAxis::Y, 0.52, tabs(&[Graph]), views);
-    let root = split(SplitAxis::X, LEFT_DOCK_SHARE, left, split(SplitAxis::X, 0.8, center, tabs(&[Properties])));
-    // The image tools start below the 2D view. Hidden anchors let either one open first.
+    let center = split(SplitAxis::Y, GRAPH_SHARE, tabs(&[Graph]), views);
+    let root = split(SplitAxis::X, LEFT_DOCK_SHARE, left, split(SplitAxis::X, CENTER_SHARE, center, tabs(&[Properties])));
+
+    // Hidden anchors let either image tool open first
+    const IMAGE_SHARE: f32 = 0.6;
+    const INFORMATION_SHARE: f32 = 0.55;
     let mut image_row = Location::new(Some(View2d), DockPlacement::Split(DockSide::Bottom));
-    image_row.size = Some(SplitSize::Ratio(0.6));
+    image_row.size = Some(SplitSize::Ratio(IMAGE_SHARE));
     let mut next_to_info = Location::new(Some(Information), DockPlacement::Split(DockSide::End));
-    next_to_info.size = Some(SplitSize::Ratio(0.55));
-    let mut hidden = vec![(Information, image_row), (Histogram, next_to_info)];
-    for panel in Panel::ALL {
-        if let Some([x, y, w, h]) = panel.float_rect() {
-            let mut location = Location::new(None, DockPlacement::tab(None));
-            location.floating = Some(egui::Rect::from_min_size(egui::pos2(x, y), vec2(w, h)));
-            hidden.push((panel, location));
-        }
-    }
+    next_to_info.size = Some(SplitSize::Ratio(INFORMATION_SHARE));
+
+    let hidden = vec![(Information, image_row), (Histogram, next_to_info), (Console, console_location())];
     Workspace::from_parts(Layout::new(Some(root), Vec::new()), hidden, Vec::new())
 }
 
@@ -184,7 +177,7 @@ pub fn validate(workspace: &Workspace) -> Result<(), String> {
 /// neighbours (including floating groups) and where a hidden or undocked panel returns.
 fn has_panel_tabs(workspace: &Workspace) -> bool {
     let shared = |location: &Location<Panel>| {
-        // A lone floating window uses an unanchored tab. Accordion entries have their own state.
+        // Exclude accordion entries and the unanchored tab of a lone floating window
         location.stack.is_none()
             && (location.closed_with.len() > 1
                 || location.anchor.is_some() && matches!(location.placement, DockPlacement::Tab { .. } | DockPlacement::Split(DockSide::Center)))
@@ -244,7 +237,6 @@ impl PanelSpecs<Panel> for Specs {
         let spec = PanelSpec::new(label).swatch(None).limits(SizeLimits::at_least(minimum)).float_size(FLOAT_SIZE).host_body();
         match panel {
             Panel::Graph | Panel::View2d | Panel::View3d => spec.window_kind(WindowKind::Document),
-            Panel::History => spec.footer(),
             _ => spec,
         }
     }
@@ -298,12 +290,57 @@ impl<'de> Deserialize<'de> for Dock {
     }
 }
 
+fn saved_workspace(value: Value) -> Option<Workspace> {
+    if let Ok(workspace) = Workspace::deserialize(&value) {
+        return Some(workspace);
+    }
+
+    // Closing History through the dock collapses its empty split or window
+    const HISTORY: &str = "History";
+    let mut old = serde_json::from_value::<craft_behavior::dock::Workspace<String>>(value).ok()?;
+    old.set_visible(HISTORY.into(), false, None, false, |_| Permissions::default()).ok()?;
+    let (_, history) = old.hidden().iter().find(|(id, _)| id == HISTORY)?;
+
+    // Reuse History's location for hidden panels that lost their only anchor
+    let locations = |entries: &[(String, Location<String>)]| {
+        let mut kept = Vec::new();
+        for (id, location) in entries {
+            if id == HISTORY {
+                continue;
+            }
+
+            let mut location = location.clone();
+            location.sibling.retain(|panel| panel != HISTORY);
+            if location.anchor.as_deref() == Some(HISTORY) {
+                location.anchor = location.sibling.first().cloned();
+                if location.anchor.is_none() {
+                    location = history.clone();
+                }
+            }
+            location.closed_with.retain(|panel| panel != HISTORY);
+            location.grown.retain(|(panel, _)| panel != HISTORY);
+            kept.push((id, location));
+        }
+
+        serde_json::from_value(serde_json::to_value(kept).ok()?).ok()
+    };
+
+    let layout = serde_json::from_value(serde_json::to_value(old.layout()).ok()?).ok()?;
+    Some(Workspace::from_parts(layout, locations(old.hidden())?, locations(old.floated())?))
+}
+
 impl Dock {
     /// The dock for a saved layout; the default when it is not a valid workspace.
     pub fn from_value(value: Value) -> Dock {
         let default = default_workspace();
-        let loaded = serde_json::from_value::<Workspace>(value).ok();
+        let loaded = saved_workspace(value);
         let Some(mut workspace) = loaded.filter(|w| validate(w).is_ok()) else { return Dock::default() };
+
+        // Reconcile the old unopened Console with today's default, keeping user placements
+        const OLD_CONSOLE_ORIGIN: egui::Pos2 = egui::pos2(900.0, 120.0);
+        if workspace.hidden().contains(&(Panel::Console, floating_location(OLD_CONSOLE_ORIGIN))) {
+            workspace.forget_hidden(|panel| *panel == Panel::Console);
+        }
 
         // The title can reopen the graph even though dock gestures protect its slot
         workspace.reconcile(|_| true, |panel| permissions(panel).closable(true), &default);
@@ -662,27 +699,24 @@ impl DockPanels<Panel> for Panels<'_> {
                 let h = sizes.strip;
                 let dock = &self.app.ui.dock;
                 let shown = dock.maximized.as_ref().map_or(&dock.workspace, |(_, layout)| layout);
-                // A lone floating panel shares its caption with the window's drag grip.
-                // Stacked windows retain their separate group tabs.
+
+                // Only a lone floating panel shares its caption with the drag grip
                 if shown.layout().floating.iter().any(|window| {
                     !window.column.iconic && matches!(window.column.groups.as_slice(), [group] if !group.minimized && group.panels.as_slice() == [*panel])
                 }) {
                     let top = rect.top() - sizes.title_row;
                     let title = egui::Rect::from_min_size(egui::pos2(rect.left(), top), vec2(rect.width(), h));
                     self.caption = Some((*panel, title));
-                    let mut body = rect.with_min_y(title.bottom().max(rect.top()));
-                    if *panel == Panel::History {
-                        body.max.y = (body.bottom() - h).max(body.top());
-                        let mut footer = ui.new_child(egui::UiBuilder::new().id_salt("history footer").max_rect(rect.with_min_y(body.bottom())));
-                        self.footer(panel, &mut footer, cx);
-                    }
+                    let body = rect.with_min_y(title.bottom().max(rect.top()));
                     let mut view = ui.new_child(egui::UiBuilder::new().id_salt("floating body").max_rect(body));
                     view.shrink_clip_rect(body);
                     self.body(panel, &mut view, cx);
                     return Some(rect.height());
                 }
+
                 self.caption = Some((*panel, egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), (rect.top() + h).min(rect.bottom())))));
             }
+
             return None;
         }
 
@@ -776,14 +810,7 @@ impl DockPanels<Panel> for Panels<'_> {
             Panel::Library => crate::library::show(app, ui),
             Panel::Properties => crate::properties::show(app, ui),
             Panel::Console => crate::windows::console(app, ui),
-            Panel::History => crate::windows::history(app, ui),
         });
-    }
-
-    fn footer(&mut self, panel: &Panel, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
-        if *panel == Panel::History {
-            crate::windows::history_footer(self.app, ui);
-        }
     }
 }
 

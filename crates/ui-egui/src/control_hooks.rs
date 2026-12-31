@@ -22,7 +22,7 @@
 //! - `ui.drag.release {drop?}`: release it there (`drop`, default true) or cancel it with Escape.
 //! - `ui.set` keys: `preferencesPage`, `cookHold`, `view3d {sceneBrowser, tool, navigationTool, selectionTool, displayToolsHidden, selected,
 //!   inspected}`.
-//! - `ui.inspect` adds `widgets` (the library's access listing, rects `[x0, y0, x1, y1]`), `wires`, `nodeSearch`,
+//! - `ui.inspect` adds `wires`, `nodeSearch`,
 //!   `view3d`, `view2dImage`, `view3dPicture`, `preferencesPage`, `cookHold`, `librarySelected`, `drag` and
 //!   `hookErrors`.
 
@@ -277,8 +277,9 @@ fn explorer_row(app: &MaterialCraftApp, target: &ExplorerTarget) -> Result<Value
     if !crate::explorer::exists(app, target) {
         return Err(NO_ITEM.into());
     }
+
     let name = match target {
-        // The package row shows the file name and the unsaved mark, not the package name.
+        // Match the displayed file name including its unsaved mark
         ExplorerTarget::Package { document } => app
             .session
             .open_packages()
@@ -300,14 +301,10 @@ fn wait_for(app: &mut MaterialCraftApp, pending: Pending) {
 
 /// The fields the hooks add to `ui.inspect`; it drains the errors they collected.
 pub(crate) fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, into: &mut Map<String, Value>) {
-    let host = WindowHost::of(ctx);
-    let widgets = access::inspect(&host, ViewportId::ROOT, &json!({})).ok().and_then(|mut listing| listing.get_mut("widgets").map(Value::take));
-    into.insert("widgets".into(), json!(widgets));
-    into.insert(
-        "wires".into(),
-        json!(app.graph.wires.iter().map(|((to, port), points)| json!({"to": to.0, "toPort": port, "points": points.map(|p| [p.x, p.y])})).collect::<Vec<_>>()),
-    );
+    let wires = app.graph.wires.iter().map(|((to, port), points)| json!({"to": to.0, "toPort": port, "points": points.map(|p| [p.x, p.y])})).collect();
+    into.insert("wires".into(), Value::Array(wires));
     into.insert("nodeSearch".into(), json!(crate::graph::search::inspect(app, ctx)));
+
     let view = &app.view3d;
     let inspected = crate::view3d::inspected(app).and_then(|subject| match subject {
         Subject::MaterialInput(id) => Some(format!("material.{id}")),
@@ -339,6 +336,7 @@ pub(crate) fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, into: &mu
     into.insert("cookHold".into(), json!(app.cooker.hold));
     into.insert("librarySelected".into(), json!(app.ui.library_selected));
     into.insert("drag".into(), json!(app.hooks.drag.as_ref().map(|drag| json!({"document": drag.document, "graph": drag.graph}))));
+
     let mut errors = std::mem::take(&mut app.hooks.errors);
     if let Some(pending) = &app.hooks.pending {
         errors.push(format!("`{}` has not drawn yet", pending.label()));
@@ -634,7 +632,7 @@ mod tests {
     use crate::UiState;
 
     fn harness() -> Harness<'static, MaterialCraftApp> {
-        // A blank graph and no material previews while exercising unrelated hooks.
+        // A blank graph avoids material preview work during hook tests
         let mut ui = UiState::default();
         ui.library_category = "Graph items".into();
         window(materialcraft_engine::new_session(), ui)
@@ -669,9 +667,9 @@ mod tests {
 
     fn inspected(harness: &mut Harness<'static, MaterialCraftApp>) -> Map<String, Value> {
         let ctx = harness.ctx.clone();
-        let mut into = Map::new();
-        inspect(harness.state_mut(), &ctx, &mut into);
-        into
+        let mut reply = crate::control::handle(harness.state_mut(), &ctx, "ui.inspect", &json!({}));
+        let Value::Object(fields) = reply["result"].take() else { panic!("expected inspection fields") };
+        fields
     }
 
     /// Hostile or missing params are refused with a reason and change nothing.
@@ -854,16 +852,20 @@ mod tests {
     #[test]
     fn explorer_menu_waits_for_its_submenu() {
         let mut h = harness();
-        // The hook must find the edited package even with the unsaved mark on its row.
+
+        // The unsaved mark must still allow a row match
         h.state_mut().run("folder.create", json!({"name": "Folder"})).unwrap();
         h.run_steps(4);
         assert!(h.state().session.modified);
+
         let target = json!({"kind": "package"});
         assert_eq!(call(&mut h, "ui.explorer.menu", json!({"target": target, "open": "No such submenu"})), json!("afterInput"));
         assert_eq!(call(&mut h, "ui.explorer.menu", json!({"target": target, "open": "Still no such submenu"})), json!("afterInput"));
+
         let errors = inspected(&mut h)["hookErrors"].clone();
         assert!(errors.to_string().contains("never drew before the next request"), "{errors}");
         assert!(errors.to_string().contains("has not drawn yet"), "{errors}");
+
         h.run_steps(4);
         assert!(h.state().hooks.pending.is_some(), "a row that never draws stays pending");
         refused(&call(&mut h, "ui.explorer.menu", json!({"target": target, "pick": "no.such.command"})), "");

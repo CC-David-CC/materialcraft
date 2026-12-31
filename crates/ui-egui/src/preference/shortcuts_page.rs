@@ -9,9 +9,9 @@ use super::shortcut_slots::ShortcutSlots as Slots;
 use super::shortcut_tab::ShortcutTab;
 use craft_behavior::{ColumnWidth, IconId};
 use craft_keymap::{AssignError, Binding, Chord, CommandDef, CommandRef, Key, Overrides, Platform, Policy, Trigger};
-use craft_ui::contract::{Bind, Gap, Lazy, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Gap, Lazy, Pad, PadEdges, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Elide, Icon, Picture, Shade, Text};
-use craft_ui::layout_components::{Grid, Row};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::preferences::{PageSpec, RowKind, RowSpec};
 use craft_ui::primitives::{IconSpec, Priority, ThumbPaint, ThumbRequest, Thumbnails};
@@ -97,12 +97,13 @@ pub(super) fn reset(state: &mut super::preferences_state::State, platform: Platf
     }
 }
 
-fn tabs(ui: &mut Ui, state: &mut super::preferences_state::State, edges: &mut [Option<f32>; 2]) {
+fn tabs(ui: &mut Ui, state: &mut super::preferences_state::State, rules: &mut [Option<f32>; 3]) {
     let before = (state.shortcut_tab, state.shortcut_graph);
     let categories = crate::toolbar::dialog_tabs::show(ui, "Shortcut categories", &ShortcutTab::ALL, ShortcutTab::label, &mut state.shortcut_tab);
     let graphs = (state.shortcut_tab == ShortcutTab::Nodes)
         .then(|| crate::toolbar::dialog_tabs::show(ui, "Graph type", &EditorTarget::ALL, EditorTarget::graph_name, &mut state.shortcut_graph));
-    *edges = [Some(categories), graphs].map(|tab| tab.filter(|rect| ui.clip_rect().y_range().contains(rect.bottom())).map(|rect| rect.bottom()));
+
+    *rules = [Some(categories.bottom()), graphs.map(|rect| rect.bottom()), None];
     if before != (state.shortcut_tab, state.shortcut_graph) {
         state.capturing = None;
         state.shortcut_search.clear();
@@ -224,21 +225,53 @@ fn filters(ui: &mut Ui, state: &mut super::preferences_state::State) -> bool {
     clear
 }
 
-/// Return whether the user changed the draft. Only node creation needs the library and thumbnails.
-pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Option<f32>; 2]) -> bool {
-    let ctx = ui.ctx().clone();
-    let platform = craft_ui::runtime::windows::os_of(&ctx);
+/// Keep the active tab's filters above the scrolling list.
+pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, page_height: f32, rules: &mut [Option<f32>; 3]) -> bool {
+    let env = Env::of(ui);
+    let graphite = crate::appearance::is_graphite(&env);
     let mut clear = false;
-    dialog::body().show(ui, |ui, _| {
-        dialog::fields().fill_width().show(ui, |ui, _| tabs(ui, &mut app.ui.preferences, tab_edges));
-        if !crate::appearance::is_graphite(&Env::of(ui)) {
+
+    let header = dialog::body().show(ui, |ui, _| {
+        dialog::fields().fill_width().show(ui, |ui, _| tabs(ui, &mut app.ui.preferences, rules));
+        if !graphite {
             dialog::separator(ui);
         }
+
         dialog::fields().fill_width().show(ui, |ui, _| {
             clear = filters(ui, &mut app.ui.preferences);
         });
-        dialog::separator(ui);
+        if !graphite {
+            dialog::separator(ui);
+        }
     });
+
+    let header = header.output.rect;
+    rules[2] = Some(header.bottom());
+
+    // If the filters leave less than one row, keep all controls reachable in the outer scroll area
+    if page_height < header.height() + StyleCx::of_env(ui.ctx(), &env).control().height {
+        return bindings(app, ui, clear);
+    }
+
+    // Reserve the pane once because the outer scroll area measures rows without a height limit
+    if page_height.is_finite() {
+        ui.expand_to_include_y(header.top() + page_height);
+    }
+
+    if ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx()) {
+        return false;
+    }
+
+    let room = ui.available_rect_before_wrap().with_min_y(header.bottom()).intersect(ui.clip_rect());
+    let state = &app.ui.preferences;
+    let list = Stack::new().fill().id_salt((state.shortcut_tab, state.shortcut_graph)).scroll(Scroll::vertical()).pad(Pad::Regular).pad_edges(PadEdges::Block);
+    list.show_at(ui, room, |ui, _| bindings(app, ui, clear)).inner.unwrap_or_default()
+}
+
+/// Only node creation needs the library and thumbnails.
+fn bindings(app: &mut MaterialCraftApp, ui: &mut Ui, clear: bool) -> bool {
+    let ctx = ui.ctx().clone();
+    let platform = craft_ui::runtime::windows::os_of(&ctx);
     let tab = app.ui.preferences.shortcut_tab;
     let catalog = (tab == ShortcutTab::Nodes).then(|| crate::library::entries(app));
     let state = &mut app.ui.preferences;
@@ -304,6 +337,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Opt
                 });
             });
         }
+
         if let Some(slot) = response.start {
             started = Some((key.to_string(), slot));
         }
@@ -348,6 +382,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Opt
             }
         }
     }
+
     if !found {
         empty_row(ui);
     }
@@ -365,6 +400,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, tab_edges: &mut [Opt
         draft.prefs.pointer_shortcuts.retain(|key, _| !key.starts_with(graph.node_prefix()));
         changed |= clear_nodes(&mut draft.overrides, graph) || before != draft.prefs.pointer_shortcuts.len();
     }
+
     changed
 }
 
