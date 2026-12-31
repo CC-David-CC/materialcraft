@@ -60,7 +60,7 @@ pub(crate) async fn cook_graph<'a>(
         PreparedGraph::changed(package, graph, options, &variables, order)
     } else {
         let prepared = PreparedGraph::new(package, graph, options, &variables);
-        cooked.preview_plan = session.and_then(|preview| preview.record(package, graph, &prepared, options.environment, generation));
+        cooked.preview_plan = session.and_then(|preview| preview.record(package, graph, &prepared, options, generation));
         prepared
     };
 

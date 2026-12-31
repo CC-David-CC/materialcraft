@@ -125,4 +125,8 @@ fn a_raised_budget_recooks_what_an_exhausted_pattern_left_downstream() {
     let cooked = fresh.cook();
     assert!(cooked.nodes[&fx_map].error.is_none());
     assert_eq!(recooked, cooked.image(output, 0).unwrap().data());
+
+    // A successful preview is reusable only while the budget still allows the pattern
+    session.pattern_budget = PatternBudget::default();
+    assert!(session.cook().nodes[&fx_map].error.is_some());
 }

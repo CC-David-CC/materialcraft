@@ -57,7 +57,7 @@ impl SessionPreview<'_> {
         package: &Package,
         graph: &Graph,
         prepared: &PreparedGraph<'_>,
-        environment: EvaluationEnvironment,
+        options: &Options<'_>,
         generation: u64,
     ) -> Option<Arc<PreviewPlan>> {
         if graph.nodes.len() != prepared.order.len() {
@@ -79,14 +79,15 @@ impl SessionPreview<'_> {
             .iter()
             .map(|&id| Some(Step { position: *positions.get(&id)?, parents: prepared.dependencies(id).map(|edge| edge.from).collect() }))
             .collect::<Option<Vec<_>>>()?;
-        Some(self.snapshot(package, environment, generation, steps.into()))
+        Some(self.snapshot(package, options, generation, steps.into()))
     }
 
-    fn snapshot(&self, package: &Package, environment: EvaluationEnvironment, generation: u64, steps: Arc<[Step]>) -> Arc<PreviewPlan> {
+    fn snapshot(&self, package: &Package, options: &Options<'_>, generation: u64, steps: Arc<[Step]>) -> Arc<PreviewPlan> {
         Arc::new(PreviewPlan {
             package: package.clone(),
             graph: self.graph,
-            environment,
+            environment: options.environment,
+            pattern_budget: options.pattern_budget,
             generation,
             cache: self.cache.clone(),
             executor: self.executor.clone(),
@@ -116,6 +117,7 @@ impl SessionPreview<'_> {
                 (Some(a), Some(b)) => a.ptr_eq(b),
                 _ => false,
             }
+            || options.pattern_budget != plan.pattern_budget
             || options.environment != plan.environment
             || options.environment.time_seconds.to_bits() != plan.environment.time_seconds.to_bits()
             || !old.preview_sampling.as_deref().map_or_else(
@@ -186,7 +188,7 @@ impl SessionPreview<'_> {
         if dirty.is_empty() {
             cooked.preview_sampling.clone_from(&old.preview_sampling);
         }
-        cooked.preview_plan = Some(self.snapshot(package, options.environment, generation, plan.steps.clone()));
+        cooked.preview_plan = Some(self.snapshot(package, options, generation, plan.steps.clone()));
         Some(dirty)
     }
 }
