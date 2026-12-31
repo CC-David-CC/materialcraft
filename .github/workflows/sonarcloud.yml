@@ -16,4 +16,8 @@ concurrency:
 jobs:
   sonarcloud:
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
+    # Test shards: a recent run's archive build took about 10 min and its 4 test shards about 11 min
+    # each; more shards shorten the test phase.
+    with:
+      shards: 8
     secrets: inherit

@@ -1,23 +1,36 @@
 name: CI
 
 # Quality gates for every push to main and every pull request (`cargo xtask ci`), through the
-# suite's shared gate workflow in craft-common-actions.
+# suite's shared gate workflow in craft-common-actions. Test builds are stripped, and main runs save
+# a rolling cache of the compiled workspace crates that pull requests restore; the nightly schedule
+# builds cold from source instead, as a check on the restored state.
 on:
   push:
     branches: [main]
   pull_request:
+    # `labeled` so adding `full-ci` reruns the gate in full; the job skips other labels.
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    # Daily at 03:41 UTC.
+    - cron: "41 3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+# A newer push to a PR branch cancels its older run; every push to main runs to the end. A label other
+# than `full-ci` gets a group of its own, so it cancels nothing.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
+    # Read-only: cache mutation stays in the cache-prune workflow, which runs only after a push to
+    # main in this repository and holds the only actions: write grant.
+    permissions:
+      contents: read
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -37,8 +50,69 @@ jobs:
         .github/nightly-linux-signing-key.asc
       # xtask ci runs cargo test (including doctests), not cargo nextest.
       tools: ""
+      # The dependency cache also keeps the compiled workspace crates as one rolling entry, saved on
+      # main pushes and restored by every leg, so a PR rebuilds only the crates its diff touches. The
+      # gate's cache entries were 4.6 GB on Windows and 2.1 GB on Linux, and the repository's cache
+      # total reached 14.7 GB against the 10 GB budget, where GitHub evicts entries a run still needs.
+      cache-workspace-crates: true
+      # GB cap on the saved entry before compression (the gate's default is 15); over it, the largest
+      # test executables are dropped first.
+      cache-max-size: "4"
+      # The app binaries depend on nearly the whole workspace, so a cached copy is stale on any change.
+      # Not materialcraft-ui-egui: dropping it made every PR leg in EffectCraft relink it.
+      cache-drop-executables: materialcraft materialcraft-cli materialcraft-web
+      # No cache-replace: it would need actions: write on this validation call. The cache-prune
+      # workflow deletes replaced rolling entries after each main run instead.
+      # Stripped test builds: binaries about a third the size, which keeps each entry smaller. Panics
+      # keep file:line; backtraces lose function names.
+      dev-strip: true
+      # CI only: drops Cargo.toml's line tables for the dev profile's workspace crates.
+      dev-debug: "0"
+      # The scheduled run restores no cache and builds from source: a safety net for restored source
+      # mtimes, which the rolling entry relies on.
+      cold-build: ${{ github.event_name == 'schedule' }}
       packages: >-
         libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
         libgtk-3-dev
-      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      # Sharding (issue #571): the lint leg runs fmt, layers, clippy and wasm; the tests run as
+      # five shard legs (`cargo xtask ci --shard`, map in xtask/src/shards.rs). The lint leg has no
+      # dependency cache, to free cache budget for the shard legs.
+      lint-command: cargo xtask ci --lint
+      lint-cache: false
+      test-shards: 5
+      # Every shard runs the full suite on both Linux and Windows; no test is skipped on either platform.
+      shard-command: cargo xtask ci --shard
+      # A Markdown-only pull request runs no test shards; the gate reports them as passed.
+      markdown-only-skips-tests: true
+      timeout-minutes: 100
+      gate-timeout-minutes: 90
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611).
       egress-policy: block
+
+  # One aggregate result for the whole gate call: the shared workflow's `gate (<os>)` checks cover
+  # the test shards, but the lint legs report separately, so a lint failure would not turn any
+  # aggregate check red. Fail-closed: `ci result` reports success only when every job in the gate
+  # call succeeded. When the gate is skipped for a label event other than full-ci, this job is
+  # skipped too: a label event reports no check at all, and a skipped `ci result` never counts as
+  # a success.
+  result:
+    name: ci result
+    needs: gate
+    # Runs for every event except a non-full-ci label event, so an unexpected gate skip during
+    # real validation (any other event) fails here, and a label event never reports success.
+    if: ${{ always() && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gate job passed
+        shell: bash
+        env:
+          RESULT: ${{ needs.gate.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::the gate call did not pass (result: $RESULT); a lint leg or a test shard failed"
+            exit 1
+          fi
+          echo "Every lint leg and test shard passed."

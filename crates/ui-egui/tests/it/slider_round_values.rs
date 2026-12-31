@@ -15,6 +15,10 @@ const FINE_STEP: f32 = 0.001;
 /// How far off the exact value the drag aims, as a share of the step: positive, so the unsnapped value differs from
 /// the round one, and small enough that, with the calibration's error, it stays inside the step the drag snaps to.
 const AIM_OFFSET_STEPS: f32 = 0.1;
+/// Frames the UI runs after the Enter that commits a typed value, before the slider is checked. The flake that
+/// motivated it ran `Harness::run`, which allows 4 frames and reported that the UI would settle after 7, so 8 is the
+/// smallest bound that holds that behaviour. A UI still repainting past it fails the postconditions below.
+const TYPED_COMMIT_STEPS: usize = 8;
 
 fn harness(ppp: f32, definition: &str) -> (Harness<'static, MaterialCraftApp>, NodeId) {
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), super::input_test_ui());
@@ -209,6 +213,28 @@ fn the_dial_reports_and_sets_absolute_document_degrees() {
     assert_eq!(Some(f64::from(angle(&h, id))), before);
 }
 
+/// The first postcondition a typed value's slider misses, or `None` when all of them hold. The expected track is centred
+/// on the typed value: its range runs from `expected_min` to twice `expected` less `expected_min`.
+fn recentring_mismatch(
+    stored: Option<f32>,
+    slider_value: Option<f64>,
+    slider_range: (Option<f64>, Option<f64>),
+    expected: f32,
+    expected_min: f32,
+) -> Option<String> {
+    let expected_max = f64::from(expected) * 2.0 - f64::from(expected_min);
+    if stored != Some(expected) {
+        return Some(format!("stored value is {stored:?}, expected {expected}"));
+    }
+    if slider_value != Some(f64::from(expected)) {
+        return Some(format!("slider value is {slider_value:?}, expected {expected}"));
+    }
+    if slider_range != (Some(f64::from(expected_min)), Some(expected_max)) {
+        return Some(format!("slider range is {slider_range:?}, expected {expected_min}..={expected_max}"));
+    }
+    None
+}
+
 #[test]
 fn typing_past_a_material_slider_track_recenters_it_on_the_precise_stored_value() {
     use egui::accesskit::Role;
@@ -225,15 +251,36 @@ fn typing_past_a_material_slider_track_recenters_it_on_the_precise_stored_value(
     harness.event(egui::Event::Text(typed.to_string()));
     harness.step();
     harness.key_press(egui::Key::Enter);
-    harness.step();
-    harness.step();
+
+    // The bound is fixed, so an open-ended settle cannot hide a UI that keeps repainting.
+    harness.run_steps(TYPED_COMMIT_STEPS);
     let node = harness.state().session.graph().unwrap().node(id).unwrap();
-
-    assert_eq!(node.params.get("intensity").and_then(materialcraft_engine::core::Value::as_f32), Some(typed));
+    let stored = node.params.get("intensity").and_then(materialcraft_engine::core::Value::as_f32);
     let track = harness.get_by_role_and_label(Role::Slider, "Intensity");
-
-    assert_eq!(
-        (track.accesskit_node().min_numeric_value(), track.accesskit_node().max_numeric_value()),
-        (Some(f64::from(intensity.min)), Some(f64::from(typed) * 2.0 - f64::from(intensity.min)))
+    let accessibility = track.accesskit_node();
+    let mismatch = recentring_mismatch(
+        stored,
+        accessibility.numeric_value(),
+        (accessibility.min_numeric_value(), accessibility.max_numeric_value()),
+        typed,
+        intensity.min,
     );
+
+    assert_eq!(mismatch, None, "typed {typed} did not commit and recentre the track within {TYPED_COMMIT_STEPS} frames");
+}
+
+#[test]
+fn recentring_check_rejects_a_lost_commit_and_wrong_bounds() {
+    let intensity = materialcraft_engine::nodes::find("directional_warp").unwrap().param("intensity").unwrap();
+    let typed = intensity.max + 20.12567;
+    let range = (Some(f64::from(intensity.min)), Some(f64::from(typed) * 2.0 - f64::from(intensity.min)));
+
+    assert_eq!(recentring_mismatch(Some(typed), Some(f64::from(typed)), range, typed, intensity.min), None);
+    // A lost commit leaves the previous value stored.
+    assert!(recentring_mismatch(Some(intensity.max), Some(f64::from(typed)), range, typed, intensity.min).is_some());
+    // A track whose far end is one unit too wide.
+    let wide = (range.0, range.1.map(|max| max + 1.0));
+    assert!(recentring_mismatch(Some(typed), Some(f64::from(typed)), wide, typed, intensity.min).is_some());
+    // An expected value one unit off the typed one.
+    assert!(recentring_mismatch(Some(typed), Some(f64::from(typed)), range, typed + 1.0, intensity.min).is_some());
 }

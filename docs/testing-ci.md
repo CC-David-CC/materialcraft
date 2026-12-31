@@ -44,12 +44,20 @@ The repository instructions give commands for the engine checks. [AGENTS.md](../
 Tests in the shared executable can run concurrently across modules. Give each test
 its own temporary paths and keep process-wide settings out of that group.
 
-CI uses the shared gate workflow and `cargo xtask ci` on Linux and Windows.
-Each leg runs formatting, layering, Clippy, workspace tests including doctests,
-and isolated per-package WebAssembly checks. A push to `main` runs both legs.
-The shared workflow selects the Windows leg for pull requests that can affect
+CI uses the shared gate workflow on Linux and Windows. Per platform, a lint
+leg (`cargo xtask ci --lint`) runs formatting, layering, Clippy and isolated
+per-package WebAssembly checks beside five duration-balanced test shards
+(`cargo xtask ci --shard`, map in `xtask/src/shards.rs`) that together run the
+full workspace suite including doctests on both platforms; the `gate (<os>)`
+checks cover the shards and `ci result` fails unless every lint leg and shard
+passed. Main runs save a rolling cache of the compiled workspace crates that
+pull requests restore, a nightly schedule builds cold, and Markdown-only pull
+requests skip the test shards. A push to `main` runs both platforms. The
+shared workflow selects the Windows leg for pull requests that can affect
 platform behavior or carry the `full-ci` label. The caller disables optional
-tool installation because the gate uses `cargo test`. [CI workflow](../.github/workflows/ci.yml) · [CI command](../xtask/src/main.rs)
+tool installation because the gate uses `cargo test`. Locally,
+`cargo xtask ci` still runs the whole gate serially.
+[CI workflow](../.github/workflows/ci.yml) · [CI command](../xtask/src/main.rs)
 
 ## GPU CI plan
 

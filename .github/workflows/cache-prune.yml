@@ -1,0 +1,41 @@
+name: Cache prune
+
+# Keeps the rolling gate cache entries on main within the repository's 10 GB Actions cache budget,
+# where GitHub evicts entries a run still needs. Each main CI attempt's gate saves a new rolling
+# entry; this run deletes the entry it replaced, pruning the branch once the attempt ends so
+# anything a run missed is caught (craft-common-actions
+# actions/cache-prune). It runs after every attempt, re-runs of failed jobs and canceled runs included.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cache-prune:
+    name: cache prune
+    # A fork's pull request from a branch named main also matches `branches`, so the event and the
+    # head repository are checked too: only a push, schedule or manual run on main in this
+    # repository prunes, so cache saves from scheduled and manual runs get the same cleanup.
+    if: >-
+      contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      # Both actions are pinned to a commit: this job holds actions: write, so what runs with
+      # that grant changes only through a reviewed pin update here.
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      # A failed pass warns; the next run's prune deletes what it missed.
+      - name: Prune replaced cache entries
+        uses: storytold/craft-common-actions/actions/cache-prune@e8fa171e74b3f17035f3ec206af690f391003e33
+        continue-on-error: true
