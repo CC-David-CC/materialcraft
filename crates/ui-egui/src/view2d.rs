@@ -320,6 +320,7 @@ pub(crate) fn show_information(app: &mut MaterialCraftApp, ui: &mut Ui) {
 /// The dock owns the title and its actions. The body scrolls when the dock is short.
 fn image_panel(app: &mut MaterialCraftApp, ui: &mut Ui, title: &'static str, pad: Pad, body: fn(&mut MaterialCraftApp, &mut Ui, &Shown)) {
     let shown = panel_image(app, ui.ctx());
+
     Panel::new(title).pad(if shown.is_some() { pad } else { Pad::Dialog }).show(ui, |ui, _| {
         if let Some(shown) = &shown {
             body(app, ui, shown);
@@ -339,9 +340,11 @@ fn panels(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, information: b
                 app.run("view.2d", json!({"information": false}));
             }
         }
+
         if information && histogram {
             Divider::vertical().show(ui);
         }
+
         if histogram {
             let panel = Panel::new(tr("Histogram")).pad(Pad::Dialog).titled().actions([HeaderAction::Close]).fill_weight(HISTOGRAM_WEIGHT);
             if panel.show(ui, |ui, _| histogram_panel::show(app, ui, shown)).output.closed.is_some() {
@@ -471,7 +474,7 @@ mod tests {
         app.session.cooked.nodes.get_mut(&source).unwrap().outputs = std::sync::Arc::new(vec![NodeOutput::Image(image)]);
 
         let prefs = app.ui.prefs.clone();
-        let mut h = Harness::builder()
+        let mut harness = Harness::builder()
             .with_size(egui::vec2(1600.0, 1100.0))
             .with_render_cursor(false)
             .with_context_setup(move |ctx| {
@@ -479,41 +482,47 @@ mod tests {
                 craft_ui::shell::embed::before_input(ctx, |_| craft_ui::runtime::frame::FrameInput::new(crate::appearance::root_env(&prefs)));
             })
             .build_ui_state(|ui, app: &mut MaterialCraftApp| crate::docking::show(app, ui), app);
-        h.run_steps(5);
-        let canvas = h.state().view2d.viewport;
-        let offset = egui::vec2(canvas.height() / 4.0, 0.0);
-        let pointer = |h: &Harness<'_, MaterialCraftApp>| h.get_by_label("The pixel under the pointer").value().unwrap();
-        let sample = |h: &Harness<'_, MaterialCraftApp>| h.get_by_label("The pixel under the color sampler").value().unwrap();
-        let pinned = sample(&h);
+        harness.run_steps(5);
 
-        h.hover_at(canvas.center() - offset);
-        h.run_steps(3);
-        let left = pointer(&h);
-        let left_x = h.state().view2d.hover.unwrap()[0];
+        let canvas = harness.state().view2d.viewport;
+        let offset = egui::vec2(canvas.height() / 4.0, 0.0);
+        let pointer = |harness: &Harness<'_, MaterialCraftApp>| harness.get_by_label("The pixel under the pointer").value().unwrap();
+        let sample = |harness: &Harness<'_, MaterialCraftApp>| harness.get_by_label("The pixel under the color sampler").value().unwrap();
+        let pinned = sample(&harness);
+
+        harness.hover_at(canvas.center() - offset);
+        harness.run_steps(3);
+
+        let left = pointer(&harness);
+        let left_x = harness.state().view2d.hover.unwrap()[0];
         assert_ne!(left, pinned);
 
-        fired(h.state_mut(), "view2d.sampler");
-        h.hover_at(canvas.center() + offset);
-        h.run_steps(3);
-        let right = pointer(&h);
-        assert_ne!(right, left);
-        assert!(h.state().view2d.hover.unwrap()[0] > left_x);
-        assert_eq!(sample(&h), pinned);
+        fired(harness.state_mut(), "view2d.sampler");
+        harness.hover_at(canvas.center() + offset);
+        harness.run_steps(3);
 
-        h.get_by_label("Remove the color sampler").hover();
-        h.run_steps(3);
-        assert_eq!(pointer(&h), right);
+        let right = pointer(&harness);
+        assert_ne!(right, left);
+        assert!(harness.state().view2d.hover.unwrap()[0] > left_x);
+        assert_eq!(sample(&harness), pinned);
+
+        harness.get_by_label("Remove the color sampler").hover();
+        harness.run_steps(3);
+
+        assert_eq!(pointer(&harness), right);
 
         if let Some(dir) = std::env::var_os("MC_SNAPSHOT_DIR") {
             let dir = std::path::Path::new(&dir);
-            h.state_mut().ui.dock.hovered = Some(crate::docking::Panel::Information);
-            h.state_mut().ui.dock.toggle_maximized();
-            h.event(egui::Event::PointerGone);
+            harness.state_mut().ui.dock.hovered = Some(crate::docking::Panel::Information);
+            harness.state_mut().ui.dock.toggle_maximized();
+            harness.event(egui::Event::PointerGone);
+
             for (name, size) in [("wide", egui::vec2(640.0, 290.0)), ("narrow", egui::vec2(320.0, 490.0))] {
-                h.set_size(size);
-                h.run_steps(5);
-                std::fs::write(dir.join(format!("image-information-{name}.txt")), format!("{:#?}", h.root())).unwrap();
-                h.render().unwrap().save(dir.join(format!("image-information-{name}.png"))).unwrap();
+                harness.set_size(size);
+                harness.run_steps(5);
+
+                std::fs::write(dir.join(format!("image-information-{name}.txt")), format!("{:#?}", harness.root())).unwrap();
+                harness.render().unwrap().save(dir.join(format!("image-information-{name}.png"))).unwrap();
             }
         }
     }
@@ -529,7 +538,8 @@ mod tests {
         assert!(toggle_pin(&mut app));
         app.run("file.new", json!({"name":"Other","template":"empty"})).unwrap();
         app.run("view.2d", json!({"histogram":true, "sampler":[0.5,0.5]})).unwrap();
-        let mut h = Harness::builder()
+
+        let mut harness = Harness::builder()
             .with_size(egui::vec2(260.0, 520.0))
             .with_context_setup(|ctx| {
                 MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
@@ -544,42 +554,52 @@ mod tests {
                 },
                 app,
             );
-        h.run();
-        let plot = h.get_by_label("Histogram plot").rect();
-        assert!(plot.bottom() <= h.get_by_label("Histogram channel").rect().top());
-        h.state_mut().run("view.2d", json!({"histogram":false, "information":true})).unwrap();
-        h.run();
+        harness.run();
 
-        let swatch = h.get_by_label("The pixel under the color sampler").rect();
-        let remove = h.get_by_label("Remove the color sampler").rect();
+        let plot = harness.get_by_label("Histogram plot").rect();
+        assert!(plot.bottom() <= harness.get_by_label("Histogram channel").rect().top());
+
+        harness.state_mut().run("view.2d", json!({"histogram":false, "information":true})).unwrap();
+        harness.run();
+
+        let swatch = harness.get_by_label("The pixel under the color sampler").rect();
+        let remove = harness.get_by_label("Remove the color sampler").rect();
         assert!(remove.left() > swatch.right() && remove.top() < swatch.bottom(), "{remove:?} beside {swatch:?}");
 
         // In a narrow panel each group starts a new line under the previous group
-        let line = |key: &str| h.query_by_label_contains(key).unwrap().rect();
+        let line = |key: &str| harness.query_by_label_contains(key).unwrap().rect();
         let (red, hue, x) = (line("R: "), line("H: "), line("X: "));
         assert!(hue.top() > line("A: ").bottom() && x.top() > line("V: ").bottom());
         assert!(red.x_range().contains(hue.left()) && red.x_range().contains(x.left()));
 
-        // One uninterrupted divider spans the panel, including the space below the values.
+        // The divider spans the empty space below the values
         fn divides(shape: &egui::Shape, gap: egui::Rect) -> bool {
             match shape {
-                egui::Shape::Vec(shapes) => shapes.iter().any(|s| divides(s, gap)),
-                egui::Shape::PaintChunk(shapes) => shapes.iter().any(|s| divides(&s.shape, gap)),
-                egui::Shape::Rect(r) => {
-                    r.fill.a() > 0 && r.rect.left() > gap.left() && r.rect.right() < gap.right() && r.rect.top() <= gap.top() && r.rect.bottom() >= gap.bottom()
+                egui::Shape::Vec(shapes) => shapes.iter().any(|child| divides(child, gap)),
+                egui::Shape::PaintChunk(shapes) => shapes.iter().any(|clipped| divides(&clipped.shape, gap)),
+                egui::Shape::Rect(rectangle) => {
+                    rectangle.fill.a() > 0
+                        && rectangle.rect.left() > gap.left()
+                        && rectangle.rect.right() < gap.right()
+                        && rectangle.rect.top() <= gap.top()
+                        && rectangle.rect.bottom() >= gap.bottom()
                 }
                 _ => false,
             }
         }
-        let panel = h.get_by_label("Information").rect();
-        let gap = egui::Rect::from_x_y_ranges(swatch.right()..=red.left(), panel.y_range());
-        assert!(h.output().shapes.iter().any(|s| divides(&s.shape, gap)), "missing divider in {gap:?}");
 
-        h.get_by_label("Remove the color sampler").click();
-        h.run();
-        assert!(h.state().session.view2d.sampler.is_none());
-        assert!(!toggle_pin(h.state_mut()));
-        h.run();
-        assert!(h.query_by_label("Select a node with an image output in the graph").is_some());
+        let panel = harness.get_by_label("Information").rect();
+        let gap = egui::Rect::from_x_y_ranges(swatch.right()..=red.left(), panel.y_range());
+        assert!(harness.output().shapes.iter().any(|clipped| divides(&clipped.shape, gap)), "missing divider in {gap:?}");
+
+        harness.get_by_label("Remove the color sampler").click();
+        harness.run();
+
+        assert!(harness.state().session.view2d.sampler.is_none());
+
+        assert!(!toggle_pin(harness.state_mut()));
+        harness.run();
+
+        assert!(harness.query_by_label("Select a node with an image output in the graph").is_some());
     }
 }

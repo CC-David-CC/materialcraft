@@ -199,6 +199,7 @@ fn dragging_pans_until_the_information_panel_gives_the_primary_button_to_the_sam
     let before = harness.state().ui.image_camera.center;
     let center = image_area(&harness).center();
     drag(&mut harness, PointerButton::Primary, center, center + vec2(20.0, 0.0));
+
     assert_ne!(harness.state().ui.image_camera.center, before);
     assert_eq!(harness.state().session.view2d.sampler, Some(sampler));
     assert_eq!(craft_ui::runtime::cursor::current(&harness.ctx), Some(craft_behavior::CursorIcon::Default.into()));

@@ -30,6 +30,8 @@ impl TexelProbe {
     /// can show the last completed read while its next texel is in flight.
     pub(super) fn read(&self, image: &Arc<MaterialImage>, size: [u32; 2], position: [u32; 2], slot: usize, wake: impl FnOnce() + Send + 'static) -> TexelRead {
         let (position, texel) = PixelReadout::source_texel(image.size, size, position);
+        let slot = slot.min(SLOTS - 1);
+
         if let Some(host) = image.ready_host() {
             return TexelRead::Ready(position, host.get(i64::from(texel[0]), i64::from(texel[1]), false));
         }
@@ -38,14 +40,20 @@ impl TexelProbe {
         if !probed.holds(image) {
             *probed = Probed { image: Some(Arc::downgrade(image)), ..Probed::default() };
         }
+
         if let Some(&(_, color)) = probed.kept.iter().flatten().find(|(at, _)| *at == texel) {
             if slot == POINTER {
                 probed.pointer = None;
             }
+
             return color.map_or(TexelRead::Unavailable, |color| TexelRead::Ready(position, color));
         }
 
-        let slot = slot.min(SLOTS - 1);
+        // Let the panel request host pixels even if the pointer moved past the failed texel
+        if matches!(probed.kept[slot], Some((_, None))) {
+            return TexelRead::Unavailable;
+        }
+
         if probed.pending[slot].is_some() || probed.pending.contains(&Some(texel)) {
             return TexelRead::Pending;
         }
@@ -63,12 +71,14 @@ impl TexelProbe {
 
         probed.pending[slot] = Some(texel);
         drop(probed);
+
         if !Self::spawn(Arc::clone(&self.shared), Arc::clone(image), texel, slot, wake) {
             let mut probed = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             probed.pending[slot] = None;
             if slot == POINTER {
                 probed.pointer = None;
             }
+
             return TexelRead::Unavailable;
         }
 
@@ -83,6 +93,7 @@ impl TexelProbe {
             .spawn(move || {
                 let mut pixel = [[0.0; 4]];
                 let read = image.plane.read_texels(&[texel], &mut pixel, None);
+
                 let mut probed = shared.lock().unwrap_or_else(PoisonError::into_inner);
 
                 // Discard stale results after switching images
@@ -91,6 +102,7 @@ impl TexelProbe {
                     probed.kept[slot] = Some((texel, read.map(|_| pixel[0])));
                 }
                 drop(probed);
+
                 wake();
             })
             .is_ok()
@@ -138,6 +150,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_reaches_the_host_fallback_even_when_the_pointer_moves() {
+        let image = Arc::new(MaterialImage::new([4; 2], Kind::Color, OutputFormat::U16, Arc::new(crate::lost_plane::LostPlane), || None));
+        let probe = TexelProbe::default();
+        let (wake, arrived) = std::sync::mpsc::channel();
+
+        assert_eq!(probe.read(&image, image.size, [0, 0], POINTER, move || wake.send(()).unwrap()), TexelRead::Pending);
+        arrived.recv().unwrap();
+
+        assert_eq!(probe.read(&image, image.size, [1, 0], POINTER, || {}), TexelRead::Unavailable);
+    }
+
+    #[test]
     fn moving_the_pointer_shows_each_completed_texel_while_the_next_one_loads() {
         let plane = Arc::new(CountingPlane::default());
         let image = Arc::new(MaterialImage::new([4, 4], Kind::Color, OutputFormat::U16, Arc::clone(&plane) as Arc<dyn MaterialPlane>, || None));
@@ -146,6 +170,7 @@ mod tests {
         for x in 0..4 {
             let (wake, arrived) = std::sync::mpsc::channel();
             let read = probe.read(&image, [8, 8], [2 * x, 0], POINTER, move || wake.send(()).unwrap());
+
             if x > 0 {
                 assert_eq!(read, TexelRead::Ready([2 * (x - 1), 0], [(x - 1) as f32 / 4.0, 0.0, 0.5, 1.0]));
             }

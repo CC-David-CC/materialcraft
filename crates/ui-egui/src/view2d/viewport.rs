@@ -108,6 +108,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
     let sampling = settings.information && !app.view2d.sampler_paused;
     let mut sampler = SamplerTool { size, tiled: settings.tiled, picked: None };
     app.view2d.hand.options = navigation;
+
     #[cfg(not(target_arch = "wasm32"))]
     let mut device = device_picture(ui.ctx(), app.view2d.gpu.as_mut(), shown, &settings, all_channels, background.as_deref());
     #[cfg(target_arch = "wasm32")]
@@ -159,6 +160,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
 
     let output = canvas.output;
     let area = output.view.map_or(output.response.rect, |view| view.rect);
+
     if !area.is_positive() || !craft_ui::runtime::measure::effect(ui.ctx(), "2D viewport placement") {
         return;
     }
@@ -195,10 +197,11 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
         && let Some(fraction) = fraction_under(pointer, tile(&space.view, size), settings.tiled)
     {
         let position = super::pixel_readout::PixelReadout::position(size, fraction);
+
         if app.view2d.hover != Some(position) {
             app.view2d.hover = Some(position);
 
-            // The information dock may paint first or live in another window
+            // The Information dock may paint first or live in another window
             ui.ctx().request_repaint_of(app.view2d.information_viewport);
         }
     }

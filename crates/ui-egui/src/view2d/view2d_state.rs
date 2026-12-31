@@ -35,8 +35,8 @@ pub struct View2dState {
     pub(super) suspended_preview: Option<super::suspended_preview::SuspendedPreview>,
     /// Single texels of the shown device image for the Information panel
     pub(super) probe: TexelProbe,
-    /// The last pixel each Information panel readout showed, keyed by the shown image
-    pub(super) readouts: [Option<(u64, PixelReadout)>; 2],
+    /// The last pixel each readout showed, keyed by the cooked image and its display size
+    pub(super) readouts: [Option<(u64, [u32; 2], PixelReadout)>; 2],
     /// Alpha handling used when the retained pixels were last displayed
     pub shown_premultiplied: bool,
     /// Cooked image and display settings used to populate the displayed pixels
