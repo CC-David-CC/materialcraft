@@ -133,6 +133,7 @@ pub(crate) async fn cook_instance<'a>(
             source_options.literal_inputs.retain(|name| name != &port.id);
         }
     }
+
     let cooked = calls.child(source, source_graph_index, source_graph, source_options).await?;
     if cooked.cancelled {
         return Err("cancelled".into());

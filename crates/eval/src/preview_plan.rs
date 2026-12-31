@@ -14,7 +14,6 @@ pub struct PreviewPlan {
     package: Package,
     graph: usize,
     environment: EvaluationEnvironment,
-    pattern_budget: materialcraft_nodes::pattern::PatternBudget,
     cache: Weak<Mutex<Cache>>,
     generation: u64,
     executor: Option<Weak<dyn BlurExecutor>>,

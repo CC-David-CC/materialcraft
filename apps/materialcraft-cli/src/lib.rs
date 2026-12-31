@@ -256,6 +256,7 @@ fn cook(a: &CookArgs, out: &mut dyn Write) -> Result<(), CliError> {
         select_graph(&mut h, &a.graph, &a.set)?;
         print(out, &h.command_run("graph.cook", json!({"full": a.full}))?)?;
     }
+
     Ok(())
 }
 
@@ -279,6 +280,7 @@ fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<(), CliError> {
     if !args.output_id.is_empty() {
         params["outputs"] = json!(args.output_id);
     }
+
     if !args.color_space.is_empty() {
         params["colorSpaces"] = Value::Object(args.color_space.iter().map(|entry| (entry.id.clone(), json!(entry.value))).collect());
     }

@@ -619,6 +619,7 @@ impl Session {
         let graph = self.graph;
         let environment = self.environment;
         let resources = self.cook_resources;
+        let pattern_budget = self.pattern_budget;
         let cache = self.cache.clone();
         let decoded = self.decoded.clone();
         let executor = self.blur_executor.clone();
@@ -627,6 +628,7 @@ impl Session {
             session.graph = graph;
             session.environment = environment;
             session.cook_resources = resources;
+            session.pattern_budget = pattern_budget;
             session.cache = cache;
             session.decoded = decoded;
             session.owns_decoded_resources = false;
@@ -764,6 +766,7 @@ impl Session {
         for warning in result.material_warnings() {
             self.warn(warning);
         }
+
         self.cooked_graph = Some(result.graph);
         self.cooked = result.cooked;
         self.material_cooked = result.materials;
@@ -778,9 +781,9 @@ impl Session {
         materialcraft_eval::cook(&self.pkg, gi, &opts, &self.cache)
     }
 
-    /// Cook if the graph changed since the last cook.
+    /// Cook if the graph or its FX-Map allowance changed since the last cook.
     pub fn cook_if_dirty(&mut self) {
-        if self.dirty {
+        if self.dirty || self.pattern_budget != self.cooked.pattern_budget {
             self.cook();
         }
     }

@@ -54,6 +54,7 @@ fn export(project: &Path, variable: Option<&str>, flag: Option<&str>) -> (Option
     if let Some(value) = variable {
         command.env("MATERIALCRAFT_FXMAP_BUDGET", value);
     }
+
     command.arg("export").arg(project).arg(project.with_extension("maps")).args(["--graph", "main"]);
     if let Some(value) = flag {
         command.args(["--fx-map-budget", value]);

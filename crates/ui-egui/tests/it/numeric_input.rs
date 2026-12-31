@@ -249,12 +249,14 @@ fn enter_seed(harness: &mut Harness<'static, MaterialCraftApp>) {
         harness.get_by_role_and_label(egui::Role::SpinButton, "Random seed").click();
         harness.step();
     }
+
     harness.key_press(Key::Enter);
     harness.run_steps(2);
 }
 
 fn wheel_up(harness: &mut Harness<'static, MaterialCraftApp>) {
     assert!(harness.get_by_role_and_label(egui::Role::SpinButton, "Random seed").is_focused());
+
     harness.event(Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
         delta: vec2(0.0, 3.0),

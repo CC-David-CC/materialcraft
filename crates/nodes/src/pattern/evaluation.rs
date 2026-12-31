@@ -390,12 +390,14 @@ pub fn cook_within_budget(
     budget: PatternBudget,
 ) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
     let visits = budget.visits(MAX_VISITS);
+
     if let Some(executor) = executor {
         let result = evaluate(context, base_level_only, visits, budget, bound_property, format, None, Some(executor), cancel, device_inputs, true);
         if result.is_ok() || executor.require_fx_map_gpu() {
             return result;
         }
     }
+
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err("cook cancelled".into());
     }
@@ -447,9 +449,11 @@ fn evaluate(
                 functions.insert((node.id, name.as_str()), (program, names));
             }
         }
+
         if fixed {
             fixed_switches.insert(node.id);
         }
+
         let quadrant_children = if terminal_nodes.contains(&node.id) {
             QuadrantChildren::None
         } else if node.kind == PatternNodeKind::Quadrant && node.children.iter().flatten().all(|id| terminal_nodes.contains(id)) {
@@ -459,6 +463,7 @@ fn evaluate(
         };
         nodes.insert(node.id, (node, literal_geometry, quadrant_children));
     }
+
     let grayscale = !context.b("color_mode");
     let assigned = functions.values().flat_map(|(_, names)| names.keys().map(String::as_str)).collect();
     let mut branch_groups = stamp_cache::BranchGroups::default();
@@ -562,7 +567,8 @@ fn evaluate(
             device_inputs,
         )
         .ok_or("FX-Map GPU property compilation failed")?;
-        // Keep the ordinary raster limits here so a larger budget never moves a working pattern to another path
+
+        // Keep the resident shader counters within their ordinary raster limits
         let resident = if background.is_some() || !job.sampled_images.is_empty() {
             None
         } else if opacity_depth > 0 && device_inputs.iter().all(Option::is_none) {
@@ -570,6 +576,7 @@ fn evaluate(
         } else {
             super::resident_iterations::parameters(context, graph, device_inputs, &image_slots, base_level_only)
         };
+
         if let Some(params) = resident
             && (!params.switched_iterations || job.max_records.saturating_sub(1) as usize <= visit_limit)
             && let Some((image, mut execution)) = executor.fx_map_resident(&job, &params, format, cancel)
@@ -722,6 +729,7 @@ fn evaluate(
                 )?;
                 raster_work.background = Some(image);
             }
+
             let drawn = stamps.len();
             stamps.clear();
             return Ok(Some(drawn));
@@ -744,6 +752,7 @@ fn evaluate(
                 *slot = Some(stamps.len());
             }
         }
+
         if let Some(data) = record {
             let node = graph.nodes.get((data[15] >> 1).wrapping_sub(1) as usize).ok_or("invalid FX-Map GPU visit")?;
             let depth = data[9];
@@ -752,10 +761,12 @@ fn evaluate(
             if node.kind == PatternNodeKind::Iterate {
                 order.iteration(graph, node, depth, data[0], grayscale, opacity_depth == 6 && !context.b("cull_outside"), &mut repeated_roots);
             }
+
             if node.kind == PatternNodeKind::Quadrant && depth == 0 {
                 if let Some(active) = &mut repeated_roots {
                     *active += 1;
                 }
+
                 if grayscale && (Some(node.id) == graph.root || opacity_depth == 6) {
                     if root_siblings.is_some() {
                         branch_starts.fill(None);
@@ -768,6 +779,7 @@ fn evaluate(
                     }
                 }
             }
+
             if data[10] != 0 {
                 let stamp = super::gpu_traversal::decode(data);
                 if !order.draw(&stamp, stamps.len(), false, opacities.as_deref().unwrap_or_default(), grid.as_ref()) {
@@ -795,6 +807,7 @@ fn evaluate(
             let next = PatternVisit { number: visit.number + 1, seed: crate::random::iteration_child(visit.seed), ..visit.clone() };
             pending.push((next, repeats_left - 1));
         }
+
         let &(node, literal_geometry, quadrant_children) = nodes.get(&visit.node).ok_or("missing pattern node")?;
         order.visit(node, visit.depth, stamps.len());
         if node.kind == PatternNodeKind::Dot {
@@ -813,6 +826,7 @@ fn evaluate(
                 variables.drawing.insert(name.into(), Value::Float(value));
             }
         }
+
         let mut declared = Vec::new();
         let tint_plan = tint_plans.get(&node.id);
         let scale = tint_plan.and_then(|plan| plan.scale(&variables.drawing));
@@ -832,6 +846,7 @@ fn evaluate(
             if !mode {
                 variables.enter(names, visit.depth, &mut declared);
             }
+
             let inputs = if mode { &variables.modes } else { &variables.drawing };
 
             // Unbound links keep defaults but getters in expressions return typed zero
@@ -887,6 +902,7 @@ fn evaluate(
                     }
                 }
             }
+
             Ok(Some(value))
         };
 
@@ -947,6 +963,7 @@ fn evaluate(
                 *bound = Value::Float2(offset);
             }
         }
+
         let field = |name: &str| parameter_values.iter().find_map(|(id, value)| (*id == name).then_some(value));
         let scalar = |name: &str| field(name).and_then(Value::as_f32).unwrap_or(0.0);
         let integer = |name: &str| field(name).and_then(Value::as_i32).unwrap_or(0);
@@ -965,6 +982,7 @@ fn evaluate(
                     // A switch on the repeated branch may omit an entire quadrant tree
                     *active += 1;
                 }
+
                 let offset = cached.as_ref().map_or_else(|| vector("branchoffset"), |properties| properties.branch_offset);
                 visit.center = [visit.center[0] + offset[0], visit.center[1] + offset[1]];
                 if let Some(properties) = &cached {
@@ -983,6 +1001,7 @@ fn evaluate(
                     };
                     pattern = slot.map_or(0, |i| i.saturating_add(FIRST_IMAGE_PATTERN));
                 }
+
                 if pattern != 0 {
                     let mut stamp = if let Some(properties) = cached {
                         properties.stamp
@@ -1020,6 +1039,7 @@ fn evaluate(
                         if let (Some(scale), Some(base)) = (scale, base_tint) {
                             conditional_stamps.insert(tint_key, scale, base, offset, &stamp);
                         }
+
                         if let Some((key, storage)) = cache {
                             stamp_cache.insert(key, stamp_cache::Properties { branch_offset: offset, stamp: stamp.clone() }, storage, raster_work.streaming);
                         }
@@ -1064,6 +1084,7 @@ fn evaluate(
                         if draw_shapes.is_some_and(|(first, _)| stamp.pattern == first) {
                             accounted_stamps += usize::from(!reused || terminal_siblings.is_some());
                         }
+
                         stamps.push(stamp);
                     }
                 }
@@ -1071,6 +1092,7 @@ fn evaluate(
                 if quadrant_children == QuadrantChildren::AllTerminal {
                     terminal_siblings = Some(TerminalSiblings { stack: pending.len(), discarded: false });
                 }
+
                 if quadrant_children != QuadrantChildren::None {
                     let mut child_random = visit.seed;
                     for (child, center) in node.children.iter().zip(visit.quadrant_centers()) {
@@ -1105,6 +1127,7 @@ fn evaluate(
                     // The initial branch keeps the enclosing iteration's number and seed
                     children.push(PatternVisit { node: *child, seed: incoming_seed, ..visit.clone() });
                 }
+
                 if let Some(repeats_left) = count.checked_sub(1)
                     && let Some(Some(child)) = node.children.get(1)
                     && !empty_switches.contains(child)
@@ -1151,15 +1174,18 @@ fn evaluate(
                 remaining = remaining.checked_sub(1).ok_or("pattern graph exceeded its execution budget")?;
             }
         }
+
         if node.kind == PatternNodeKind::Quadrant && pattern == 0 && !children.is_empty() && property_cost < DrawingExpressions::FULL_COST {
             // The bound branch expression already paid for this routing quadrant
             // Keep the stack and child visit limits
             remaining += 1;
         }
+
         if discard_allowance > 0 && (discarded_draw || empty_quadrant) {
             discard_allowance -= 1;
             remaining += 1;
         }
+
         if let Some(drawn) = stream(&mut stamps, &mut order, max_depth, runtime_image_selector, &mut raster_work)? {
             // Other cached draws, including direct repetitions, have a separate bounded allowance
             let cached_credit = (drawn - accounted_stamps).min(cached_stream_allowance);
@@ -1173,6 +1199,7 @@ fn evaluate(
             immediate = repeated.take();
             remaining += 1;
         }
+
         if children.len() + pending.len() + usize::from(repeated.is_some() || immediate.is_some()) > remaining {
             return Err("pattern graph exceeded its execution budget".into());
         }
@@ -1189,6 +1216,7 @@ fn evaluate(
                 root_children_pending = pending.len() + children.len();
             }
         }
+
         pending.extend(repeated);
         pending.extend(children.drain(..).rev().map(|visit| (visit, 0)));
     }
@@ -1217,6 +1245,7 @@ fn evaluate(
         }
         groups[0] = prefix;
     }
+
     let groups = groups.map(super::pattern_stamp::DrawRun::whole);
     let mixed_groups = order
         .mixed_depth_runs

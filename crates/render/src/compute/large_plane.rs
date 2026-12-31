@@ -19,8 +19,7 @@ fn configure_limits(descriptor: &mut wgpu::DeviceDescriptor<'_>, available: &wgp
     const COLOR_BYTES: u64 = 8192 * 8192 * size_of::<[u16; 4]>() as u64;
     let capacity = available.max_storage_buffer_binding_size.min(available.max_buffer_size).min(COLOR_BYTES);
 
-    // Spare allocator blocks count against the same budget as live images. Keep them small
-    // on devices that can admit large planes so a finished batch leaves room for the next
+    // Spare allocator blocks compete with the next batch for the live image budget
     if capacity > ordinary_limit(request) {
         descriptor.memory_hints = wgpu::MemoryHints::MemoryUsage;
     }

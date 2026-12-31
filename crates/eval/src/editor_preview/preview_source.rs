@@ -14,6 +14,7 @@ pub struct PreviewSource {
     pub(super) overrides: BTreeMap<String, materialcraft_core::Value>,
     pub(super) graph: usize,
     pub(super) environment: EvaluationEnvironment,
+    pub(super) pattern_budget: materialcraft_nodes::pattern::PatternBudget,
     pub(super) decoder: Arc<Decoder>,
     pub(crate) executor: Option<Arc<dyn BlurExecutor>>,
     pub(super) cache: Weak<Mutex<Cache>>,
@@ -75,12 +76,14 @@ impl PreviewSource {
         options.blur_executor = self.executor.as_deref();
         options.keep_device_outputs = self.executor.is_some();
         options.environment = self.environment;
+        options.pattern_budget = self.pattern_budget;
         options.inputs.clone_from(&self.inputs);
         options.overrides.clone_from(&self.overrides);
         options.previous_sampling = self.sampling.as_deref();
         options.only = Some(roots);
         options.observer = observer;
         options.replay = true;
+
         crate::cook(&self.package, self.graph, &options, &cache)
     }
 }

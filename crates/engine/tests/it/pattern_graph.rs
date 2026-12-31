@@ -116,17 +116,33 @@ fn a_raised_budget_recooks_what_an_exhausted_pattern_left_downstream() {
 
     let raised = PatternBudget::new(2).unwrap();
     let mut session = Session::new(package.clone());
+
     assert!(session.cook().nodes[&fx_map].error.is_some());
     session.pattern_budget = raised;
-    let recooked = session.cook().image(output, 0).unwrap().data().to_vec();
+    session.cook_if_dirty();
+
+    assert!(session.cooked.nodes[&fx_map].error.is_none());
+    let recooked = session.cooked.image(output, 0).unwrap().data().to_vec();
 
     let mut fresh = Session::new(package);
     fresh.pattern_budget = raised;
+    let export = fresh.export_snapshot();
     let cooked = fresh.cook();
+
     assert!(cooked.nodes[&fx_map].error.is_none());
     assert_eq!(recooked, cooked.image(output, 0).unwrap().data());
 
     // A successful preview is reusable only while the budget still allows the pattern
     session.pattern_budget = PatternBudget::default();
     assert!(session.cook().nodes[&fx_map].error.is_some());
+
+    fresh.pattern_budget = PatternBudget::default();
+    fresh.cook_if_dirty();
+
+    assert!(fresh.cooked.nodes[&fx_map].error.is_some());
+
+    let exported = export().cook_full(0);
+
+    assert!(exported.nodes[&fx_map].error.is_none());
+    assert_eq!(recooked, exported.image(output, 0).unwrap().data());
 }
