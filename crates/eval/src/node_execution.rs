@@ -329,7 +329,13 @@ pub(crate) async fn cook_node<'a>(
     let mut key = hash_of(&(
         &node.def,
         serde_json::to_string(&parameters).unwrap_or_default(),
-        (dynamic_blend_opacity, bound_image, background_tiling),
+        (
+            dynamic_blend_opacity,
+            bound_image,
+            background_tiling,
+            // An exhausted pattern leaves a placeholder downstream, which a larger budget must replace
+            matches!(node.def.as_str(), "graph_instance" | "fx_map").then_some(options.pattern_budget),
+        ),
         (
             w,
             h,
@@ -900,7 +906,7 @@ pub(crate) async fn cook_node<'a>(
         } else if matches!(node.def.as_str(), "fx_map" | "pixel_processor") {
             let pattern = node.def == "fx_map";
             let drawing = if pattern {
-                materialcraft_nodes::pattern::cook_with_material_inputs(
+                materialcraft_nodes::pattern::cook_within_budget(
                     &context,
                     &base_level_only,
                     bound_image,
@@ -908,6 +914,7 @@ pub(crate) async fn cook_node<'a>(
                     &pattern_inputs.iter().map(Option::as_deref).collect::<Vec<_>>(),
                     options.blur_executor,
                     options.cancel,
+                    options.pattern_budget,
                 )
             } else if calls.sliced() && options.blur_executor.is_none() {
                 materialcraft_nodes::function::pixel_processor_sliced(&context, proceed).await.map(|(image, bound)| (ComputedImage::Host(image), bound, None))
@@ -940,6 +947,7 @@ pub(crate) async fn cook_node<'a>(
                         let variables = bindings.values.clone();
                         let fixed = bindings.fixed.to_vec();
                         let assigned_integers = bindings.assigned_integers.to_vec();
+                        let pattern_budget = options.pattern_budget;
                         let device_only = pattern && options.blur_executor.is_some_and(|executor| executor.require_fx_map_gpu());
                         let pattern_inputs: Vec<_> =
                             pattern_inputs.iter().filter(|_| !device_only).map(|input| input.as_ref().map(|image| image.retry_input())).collect();
@@ -962,7 +970,7 @@ pub(crate) async fn cook_node<'a>(
                                 vars: &bindings,
                             };
                             let result = if pattern {
-                                materialcraft_nodes::pattern::cook_with_material_inputs(
+                                materialcraft_nodes::pattern::cook_within_budget(
                                     &context,
                                     &base_level_only,
                                     bound_image,
@@ -970,6 +978,7 @@ pub(crate) async fn cook_node<'a>(
                                     &pattern_inputs.iter().map(Option::as_deref).collect::<Vec<_>>(),
                                     None,
                                     None,
+                                    pattern_budget,
                                 )
                                 .and_then(|(image, bound, _)| Ok((image.into_host().ok_or("pattern rasterizer returned no host image")?, bound)))
                             } else {

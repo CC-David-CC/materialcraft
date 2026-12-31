@@ -67,7 +67,7 @@ pub(super) fn parameters<'a>(
     if !background.is_finite() || !opacity.is_finite() {
         return None;
     }
-    let (sample_limit, copy_limit) = raster::limits(context.w, context.h);
+    let (sample_limit, copy_limit) = raster::limits(context.w, context.h, super::PatternBudget::default());
     let mut axes = [[0.0; 4]; 11];
     let (mut level, frame) = super::resident_quadrants::frame(leaf.parameters.get("patternrotation"))?;
     level[2] = opacity;

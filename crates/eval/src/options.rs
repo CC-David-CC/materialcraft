@@ -53,6 +53,8 @@ pub struct Options<'a> {
     /// Set from another thread to stop between nodes
     pub cancel: Option<&'a AtomicBool>,
     pub depth: u32,
+    /// Allowance of each FX-Map, also in nested graph instances
+    pub pattern_budget: materialcraft_nodes::pattern::PatternBudget,
     /// Graph addresses being cooked around this one, outermost first (cycle detection)
     pub graph_stack: Vec<usize>,
     /// Root package supplies the shared registry when evaluating an external graph
@@ -102,6 +104,7 @@ impl<'a> Options<'a> {
             resource,
             cancel: None,
             depth: 0,
+            pattern_budget: Default::default(),
             graph_stack: Vec::new(),
             registry: None,
             resource_root: None,

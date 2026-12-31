@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::conditional_tint::{ConditionalStamps, ConditionalTint, DrawingExpressions};
 use super::mixed_depth_runs::MixedDepthRuns;
 use super::stamp_cache::{self, StampCache, Storage};
-use super::{catalog, footprint::SampleGrid, pattern_stamp::PatternStamp, pattern_visit::PatternVisit, raster, variables::PatternVariables};
+use super::{
+    catalog, footprint::SampleGrid, pattern_budget::PatternBudget, pattern_stamp::PatternStamp, pattern_visit::PatternVisit, raster,
+    variables::PatternVariables,
+};
 use crate::function::{EvaluationContext, EvaluationState, Program, ValueImageSampler, compile_with_literal_inputs};
 use crate::random::FunctionRandom;
 use crate::{
@@ -359,7 +362,7 @@ pub fn cook_with_executor(
     executor: Option<&dyn BlurExecutor>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
-    evaluate(context, base_level_only, MAX_VISITS, bound_property, format, background, executor, cancel, &[], false)
+    evaluate(context, base_level_only, MAX_VISITS, PatternBudget::default(), bound_property, format, background, executor, cancel, &[], false)
 }
 
 /// Execute the graph program, image sampling and rasterization on the cook device.
@@ -372,8 +375,23 @@ pub fn cook_with_material_inputs(
     executor: Option<&dyn BlurExecutor>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
+    cook_within_budget(context, base_level_only, bound_property, format, device_inputs, executor, cancel, PatternBudget::default())
+}
+
+/// [`cook_with_material_inputs`] with a larger allowance than the ordinary limits.
+pub fn cook_within_budget(
+    context: &CookContext,
+    base_level_only: &[bool],
+    bound_property: bool,
+    format: OutputFormat,
+    device_inputs: &[Option<&MaterialImage>],
+    executor: Option<&dyn BlurExecutor>,
+    cancel: Option<&AtomicBool>,
+    budget: PatternBudget,
+) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
+    let visits = budget.visits(MAX_VISITS);
     if let Some(executor) = executor {
-        let result = evaluate(context, base_level_only, MAX_VISITS, bound_property, format, None, Some(executor), cancel, device_inputs, true);
+        let result = evaluate(context, base_level_only, visits, budget, bound_property, format, None, Some(executor), cancel, device_inputs, true);
         if result.is_ok() || executor.require_fx_map_gpu() {
             return result;
         }
@@ -382,11 +400,12 @@ pub fn cook_with_material_inputs(
         return Err("cook cancelled".into());
     }
 
-    evaluate(context, base_level_only, MAX_VISITS, bound_property, format, None, executor, cancel, device_inputs, false)
+    evaluate(context, base_level_only, visits, budget, bound_property, format, None, executor, cancel, device_inputs, false)
 }
 
 pub(super) fn cook_with_visit_limit(context: &CookContext, base_level_only: &[bool], visit_limit: usize, bound_property: bool) -> CookResult {
-    let (image, _, _) = evaluate(context, base_level_only, visit_limit, bound_property, OutputFormat::Inherit, None, None, None, &[], false)?;
+    let (image, _, _) =
+        evaluate(context, base_level_only, visit_limit, PatternBudget::default(), bound_property, OutputFormat::Inherit, None, None, None, &[], false)?;
     Ok(vec![image.into_host().ok_or("pattern rasterizer returned no host image")?])
 }
 
@@ -394,6 +413,7 @@ fn evaluate(
     context: &CookContext,
     base_level_only: &[bool],
     visit_limit: usize,
+    budget: PatternBudget,
     bound_property: bool,
     format: OutputFormat,
     background: Option<&MaterialImage>,
@@ -542,6 +562,7 @@ fn evaluate(
             device_inputs,
         )
         .ok_or("FX-Map GPU property compilation failed")?;
+        // Keep the ordinary raster limits here so a larger budget never moves a working pattern to another path
         let resident = if background.is_some() || !job.sampled_images.is_empty() {
             None
         } else if opacity_depth > 0 && device_inputs.iter().all(Option::is_none) {
@@ -593,7 +614,7 @@ fn evaluate(
     let stream_chunk = (visit_limit / 4).clamp(1, MAX_STAMPS_PER_CHUNK);
     let draw_shapes = if opacity_depth > 6 { deep_draw_shapes(graph.root, &nodes) } else { None };
     let mut deferred = Vec::new();
-    let mut raster_work = raster::RasterWork::new(context.w, context.h);
+    let mut raster_work = raster::RasterWork::new(context.w, context.h, budget);
     raster_work.device_execution = traversal_stats;
     let mut repeated_roots = None;
     let quadrant_fork = (grayscale && opacity_depth > 6 && !context.b("cull_outside")).then(|| super::quadrant_fork::QuadrantFork::new(opacity_depth - 6));

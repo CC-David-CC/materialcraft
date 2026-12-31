@@ -1125,13 +1125,20 @@ when a signal ends the process. Errors are `error: <message>` on stderr. `--vers
 and no arguments print the help on stderr and exit 2. The listings (`info`, `commands`, `nodes`, `cook`, `render`)
 print JSON because agents read them; there is no `--json` flag to ask for it.
 
-- **Environment.** Two variables. `MATERIALCRAFT_CONTROL_TOKEN` is the token of `mcp --bridge` when `--token` is
+- **Environment.** Three variables. `MATERIALCRAFT_CONTROL_TOKEN` is the token of `mcp --bridge` when `--token` is
   not given; the flag wins, an empty or blank variable counts as unset, a variable that isn't a valid token is refused
   with exit 2 that names it (never its value), and `--help` never shows its value.
   `MATERIALCRAFT_COMPUTE` picks the cooking device of one command: `cpu` (the default for a single command), `auto`
-  or `gpu` (eligible GPU filters). Batches and servers select GPU filters themselves. No variable grants file access
+  or `gpu` (eligible GPU filters). Batches and servers select GPU filters themselves.
+  `MATERIALCRAFT_FXMAP_BUDGET` is the FX-Map budget below when `--fx-map-budget` is not given. No variable grants file access
   (roots come from `--read-root`/`--write-root`) or replaces a file. The app's own `MATERIALCRAFT_NO_PREFS` is a
   setting of the engine, not a flag fallback.
+- **FX-Map budget.** An FX-Map that takes too much work fails with an error that names its budget.
+  `--fx-map-budget <N>` on `cook`, `export`, `render`, `run` and `batch` multiplies its limits on visits, repeated
+  shapes and drawn pixels by a whole number from 1 (the default) to 256. A larger budget changes no image that already
+  cooks, but one image can take minutes. The desktop app, `serve` and `mcp` keep the ordinary limits.
+  Prefer `MATERIALCRAFT_COMPUTE=cpu` for these patterns: `auto` can spend minutes on the GPU before it falls back to
+  the CPU, and `gpu` never falls back, so the same budget can still fail there.
 - **`mcp`.** Plain `mcp` uses the open MaterialCraft window while agents may use it (Edit > Preferences > AI Agents >
   Let AI agents use this window), and its files are the agent folders there. `--headless` is a session without a
   window: it needs both `--automation-read-root` and `--automation-write-root`, and it refuses to start without them
