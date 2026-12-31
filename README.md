@@ -263,9 +263,12 @@ Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename u
 
 Current prebuilt FreeBSD release packages require FreeBSD 15.1 or later. They are built using the shared FreeBSD 15.1-STABLE release target; older FreeBSD releases are not supported by these binaries.
 
-| Build | File |
-|---|---|
-| x86_64 | `materialcraft-<ver>-freebsd-x86_64.tar.gz` |
+| Format | x86_64 | aarch64 (ARM64) | Notes |
+|---|---|---|---|
+| Package (`pkg`) | `materialcraft-<ver>-freebsd-x86_64.pkg` | `materialcraft-<ver>-freebsd-aarch64.pkg` | Install with `pkg install ./materialcraft-<ver>-freebsd-<arch>.pkg`; pulls runtime dependencies from FreeBSD ports |
+| Tarball | `materialcraft-<ver>-freebsd-x86_64.tar.gz` | `materialcraft-<ver>-freebsd-aarch64.tar.gz` | `/usr/local`-style tree; unpack with `tar -xzf <file> --strip-components 1 -C /usr/local` |
+
+Native Open/Save file dialogs on FreeBSD use the freedesktop desktop portal. On minimal desktops or window managers, install `xdg-desktop-portal` and a backend for your environment (such as `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`).
 
 ### Web (WebAssembly)
 

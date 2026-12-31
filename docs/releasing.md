@@ -164,7 +164,7 @@ All file names are `materialcraft-<version>-<platform>-<arch>.<ext>`, written to
 | Windows x64, x86, arm64 | `-windows-<arch>.msi`, `-windows-<arch>-portable.zip` | `packaging/windows/package.ps1` |
 | Linux x86_64, aarch64 (Ubuntu 22.04, glibc 2.35) | `.AppImage` + `.AppImage.zsync`, `.deb`, `.rpm`, `.tar.gz` | `packaging/linux/package.sh` |
 | Flatpak x86_64, aarch64 | `-linux-<arch>.flatpak`, repackaged from the Linux tarball | `packaging/linux/flatpak-bundle.sh` |
-| FreeBSD x86_64 (15.1 VM on `github-ubuntu-16core`, shared 15.1-STABLE target) | `-freebsd-x86_64.tar.gz` | `packaging/freebsd/package.sh` |
+| FreeBSD x86_64, aarch64 (15.1 VM on `github-ubuntu-16core`, shared 15.1-STABLE target) | `-freebsd-<arch>.pkg`, `-freebsd-<arch>.tar.gz` | `packaging/freebsd/package.sh` + `craft-common-actions/actions/freebsd-package` |
 | Web | `materialcraft-web-<version>.zip` (trunk, `wasm-release` profile; hosting notes in `packaging/web/README.md`) | `packaging/web/package.sh` |
 
 For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
