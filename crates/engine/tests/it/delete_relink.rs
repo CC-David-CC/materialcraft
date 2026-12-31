@@ -96,4 +96,24 @@ fn invalid_node_ids_do_not_fall_back_to_the_selection() {
         assert_eq!(s.graph().unwrap().nodes.len(), 1, "{p}");
         assert!(s.pkg.graphs == before, "{p}");
     }
+
+    let frame = run(&mut s, "graph.frame.add", json!({"rect": [0, 0, 100, 100]}))["id"].as_u64().unwrap();
+    let before = s.pkg.graphs.clone();
+    for cmd in ["edit.delete", "edit.deleteRelink"] {
+        for p in [json!({"id": -1}), json!({"id": "x"}), json!({"ids": ["x"]})] {
+            assert!(execute(&mut s, cmd, &p).is_err(), "{cmd} {p}");
+            assert_eq!(s.annotation_selection, Some(materialcraft_engine::AnnotationSelection::Frame(frame)), "{cmd} {p}");
+            assert!(s.pkg.graphs == before, "{cmd} {p}");
+        }
+    }
+    // An explicit null id is invalid too: it errors and the frame stays.
+    for cmd in ["edit.delete", "edit.deleteRelink"] {
+        for p in [json!({"id": null}), json!({"ids": null})] {
+            assert!(execute(&mut s, cmd, &p).is_err(), "{cmd} {p}");
+            assert_eq!(s.annotation_selection, Some(materialcraft_engine::AnnotationSelection::Frame(frame)), "{cmd} {p}");
+            assert!(s.pkg.graphs == before, "{cmd} {p}");
+        }
+    }
+    run(&mut s, "edit.delete", json!({}));
+    assert!(s.graph().unwrap().frames.is_empty());
 }

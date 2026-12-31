@@ -236,8 +236,24 @@ pub(crate) fn delete_with_wires(session: &mut Session, command: &str, params: &J
     })
 }
 
+/// Whether the selected annotation is the target: no node key was supplied. A supplied key (even
+/// invalid) goes to `ids_param` instead, and an explicit null is rejected here, since the selection
+/// must not stand in for an invalid explicit id.
+fn annotation_is_target(p: &J, cmd: &str) -> Result<bool> {
+    let mut explicit = false;
+    for key in ["ids", "id"] {
+        if let Some(v) = p.get(key) {
+            if v.is_null() {
+                return Err(bad(cmd, format!("invalid `{key}`")));
+            }
+            explicit = true;
+        }
+    }
+    Ok(!explicit)
+}
+
 fn delete(s: &mut Session, p: &J) -> Result<J> {
-    if s.annotation_selection.is_some() && p.get("ids").is_none() {
+    if s.annotation_selection.is_some() && annotation_is_target(p, "edit.delete")? {
         return delete_annotation(s);
     }
 
@@ -253,7 +269,7 @@ fn delete(s: &mut Session, p: &J) -> Result<J> {
 }
 
 fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
-    if s.annotation_selection.is_some() && p.get("ids").is_none() {
+    if s.annotation_selection.is_some() && annotation_is_target(p, "edit.deleteRelink")? {
         return delete_annotation(s);
     }
 
