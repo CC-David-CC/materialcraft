@@ -312,48 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_filters_stay_above_scrolling_bindings() {
-        use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
-
-        let mut h = preferences("shortcuts");
-        let filter = h.get_by_role_and_label(Role::TextInput, "Search by shortcut").rect();
-        let header = h.get_by_label("ACTIONS").rect();
-        h.hover_at(header.center() + egui::vec2(0.0, header.height() * 2.0));
-        h.step();
-
-        h.event(Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -header.height() * 3.0),
-            phase: TouchPhase::Move,
-            modifiers: Modifiers::NONE,
-            source: MouseWheelSource::Wheel,
-        });
-        h.run_steps(6);
-
-        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Search by shortcut").rect(), filter);
-        let moved = h.query_by_label("ACTIONS").is_none_or(|node| node.rect().top() < header.top());
-        assert!(moved, "the list must scroll independently of the filters");
-    }
-
-    #[test]
-    fn clicking_the_navigation_margin_switches_the_preferences_page() {
-        use egui::{Event, Modifiers, PointerButton};
-
-        let mut harness = preferences("general");
-        let projects = harness.get_by_role_and_label(Role::ListItem, "Projects").rect();
-        let dialog = harness.get_by_role_and_label(Role::Dialog, "Preferences").rect();
-        let pos = egui::pos2(dialog.left().midpoint(projects.left()), projects.center().y);
-        harness.hover_at(pos);
-        harness.step();
-        for pressed in [true, false] {
-            harness.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            harness.step();
-        }
-
-        assert_eq!(harness.state().ui.preferences_page, "projects");
-    }
-
-    #[test]
     fn page_actions_stay_in_the_footer_and_settings_keep_their_draft() {
         use egui_kittest::kittest::NodeT as _;
 

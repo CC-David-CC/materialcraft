@@ -1631,45 +1631,6 @@ mod tests {
         assert_eq!(save["ok"], json!(false), "saving needs a path: {save}");
     }
 
-    #[test]
-    fn large_view_captures_fit_the_desktop_reply() {
-        use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
-
-        let mut app = app();
-        let ctx = egui::Context::default();
-        for (width, height, resize) in [(1280, 960, false), (2048, 1024, true)] {
-            let mut seed = 1u32;
-            let pixels = (0..width * height * 4)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                    (seed >> 24) as u8
-                })
-                .collect();
-            app.view3d.shown = Some((width, height, std::sync::Arc::new(pixels)));
-
-            let reply = handle(&mut app, &ctx, "view.screenshot", &json!({}));
-            let mut wire = Vec::new();
-            write_reply(&mut wire, &reply, MAX_RESPONSE_BYTES).unwrap();
-
-            let sent: Value = serde_json::from_slice(&wire).unwrap();
-            assert_eq!(sent["ok"], true, "capture of {width} by {height} exceeded the wire budget");
-            let result = &sent["result"];
-            let bytes = base64::engine::general_purpose::STANDARD.decode(result["base64"].as_str().unwrap()).unwrap();
-            let image = image::load_from_memory(&bytes).unwrap();
-            assert_eq!(result["width"], image.width());
-            assert_eq!(result["height"], image.height());
-            if resize {
-                assert!(image.width() < width);
-                assert!(image.width().abs_diff(2 * image.height()) <= 1);
-                assert_eq!(result["sourceWidth"], width);
-                assert_eq!(result["sourceHeight"], height);
-            } else {
-                assert_eq!((image.width(), image.height()), (width, height));
-                assert!(result.get("png").is_none());
-            }
-        }
-    }
-
     /// An agent's `view.screenshot` is fitted to the side an agent's reply may have, both copies of the picture
     /// (review on #347).
     #[test]

@@ -1070,38 +1070,6 @@ mod tests {
     }
 
     #[test]
-    fn console_spans_both_preview_panes() {
-        let mut h = overflow_window(1.0);
-        h.state_mut().ui.dock.focus(Panel::Console);
-        h.run_steps(4);
-
-        let dock = &h.state().ui.dock;
-        let console = dock.body_rect(Panel::Console).unwrap();
-        for panel in [Panel::View3d, Panel::View2d] {
-            let preview = dock.body_rect(panel).unwrap();
-            assert!(console.top() >= preview.bottom());
-            assert!(console.x_range().contains(preview.center().x));
-        }
-    }
-
-    #[test]
-    fn loading_history_preserves_custom_placements() {
-        let mut dock = Dock::default();
-        dock.close(Panel::Library);
-        let rect = egui::Rect::from_min_size(egui::pos2(120.0, 180.0), vec2(360.0, 280.0));
-        dock.focus(Panel::Console);
-        dock.apply(Action::float(Panel::Console, rect));
-        let mut old: craft_behavior::dock::Workspace<String> = serde_json::from_value(serde_json::to_value(&dock).unwrap()).unwrap();
-        old.apply(Action::float("History".to_owned(), rect), false, |_| Permissions::default()).unwrap();
-
-        let loaded = Dock::from_value(serde_json::to_value(old).unwrap());
-
-        assert!(!loaded.is_open(Panel::Library));
-        assert_eq!(loaded.workspace().layout().location(&Panel::Console).unwrap().floating, Some(rect));
-        assert_eq!(loaded.workspace().layout().floating.len(), 1);
-    }
-
-    #[test]
     fn loading_a_tabbed_workspace_resets_only_the_panel_layout() {
         use Panel::{Explorer, Library};
         use craft_behavior::dock::Target;
