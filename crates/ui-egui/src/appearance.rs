@@ -317,7 +317,8 @@ pub(crate) fn accent_swatches(ui: &egui::Ui, prefs: &Prefs) -> [egui::Color32; A
 pub(crate) fn root_env(prefs: &Prefs) -> RootEnv {
     let (id, mode, density) = selection(prefs);
     let level = Brightness::matching(&id, mode);
-    let mut root = RootEnv::new().theme(id).mode(mode).density(density).scale(Scale::new(prefs.ui_scale));
+    // Enter leaves a number field focused, but scrolling over a preview should zoom it
+    let mut root = RootEnv::new().theme(id).mode(mode).density(density).scale(Scale::new(prefs.ui_scale)).pointer_scoped_field_wheel(true);
     // The rounded surface and its title share one backdrop on desktop, web and captured frames
     root.values.set(craft_ui::dialog::DialogPlacement::Layer);
     // Graphs draw the same socket and label above the wire as on direct hover
