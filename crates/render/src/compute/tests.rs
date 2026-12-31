@@ -1328,6 +1328,41 @@ fn pixel_products_preserve_the_residual_of_a_rounded_multiply() {
 
 #[test]
 #[cfg_attr(not(feature = "compute-adapter-tests"), ignore = "requires an admitted compute adapter")]
+fn nested_pixel_interpolation_preserves_a_subnormal_factor() {
+    use materialcraft_core::{FunctionGraph, Value, ValueType};
+    use materialcraft_nodes::function::{EvaluationContext, FunctionScope, compile, compile_gpu_function};
+
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let weight = graph.add("swizzle1", &[graph.output.unwrap()], Some(Value::Int(0)));
+    let start = graph.add_constant(Value::Float(f32::MIN_POSITIVE));
+    let end = graph.add_constant(Value::Float(-f32::MIN_POSITIVE));
+    let factor = graph.add("lerp", &[start, end, weight], None);
+    let zero = graph.add_constant(Value::Float(0.0));
+    let gain = graph.add_constant(Value::Float(f32::MIN_POSITIVE.recip()));
+    graph.output = Some(graph.add("lerp", &[zero, gain, factor], None));
+    let frame = EvaluationContext {
+        scope: FunctionScope::PixelProcessor,
+        position: [0.25; 2],
+        size: [2.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let shader = compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), Some(false)).unwrap();
+    let output = GpuFunctionOutput::Image { size: [2; 2], kind: Kind::Gray, format: OutputFormat::F32 };
+    let executor = NativeFilters::new(true, None);
+
+    let expected = compile(&graph, 0).unwrap().evaluate(&frame, &mut Default::default()).unwrap();
+    let (plane, _) = executor.gpu_function(&shader, &[], output, None).unwrap();
+    let pixels = plane.download().unwrap();
+
+    assert_eq!(expected, Value::Float(0.5));
+    assert_eq!(pixels.data()[0], expected.as_f32().unwrap());
+}
+
+#[test]
+#[cfg_attr(not(feature = "compute-adapter-tests"), ignore = "requires an admitted compute adapter")]
 fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
     use materialcraft_core::{FunctionGraph, GraphInstance, GraphPort, Value, ValueType};
     use materialcraft_nodes::function::{EvaluationContext, FunctionScope, compile_gpu_function, pixel_processor_with_dependencies};

@@ -153,23 +153,39 @@ impl FunctionDevice {
 }
 
 impl super::blur_device::BlurDevice {
-    // WGSL permits separate rounding, so check the device once with runtime operands
+    // WGSL permits separate rounding and flushing subnormals
     fn supports_fusion(&mut self, cancelled: &dyn Fn() -> bool) -> Option<bool> {
         const PROBE: &str = "
-            @group(0) @binding(0) var<storage, read> operands: vec4f;
-            @group(0) @binding(1) var<storage, read_write> result: f32;
+            @group(0) @binding(0) var<storage, read> operands: array<vec4f, 2>;
+            @group(0) @binding(1) var<storage, read_write> result: vec4u;
             @compute @workgroup_size(1)
             fn probe_fusion() {
-                result = fma(operands.x, operands.y, operands.z);
+                let product = operands[0];
+                let blend = operands[1];
+                let residual = fma(product.x, product.y, product.z);
+                let inner = fma(blend.y - blend.x, blend.z, blend.x);
+                let outer = fma(blend.w, inner, 0.0);
+                let scaled = fma(product.w, blend.w, 0.0);
+                result = bitcast<vec4u>(vec4f(residual, inner, outer, scaled));
             }";
         let device = &self.opened.device;
         let factor = 1.0 + f32::EPSILON;
         let scale = 1.0 - f32::EPSILON;
+
+        // A quarter step from the smallest normal to its negative leaves a subnormal factor
+        let start = f32::MIN_POSITIVE;
+        let end = -start;
+        let weight = 0.25;
+        let gain = start.recip();
+        let inner = (end - start).mul_add(weight, start);
+        let inputs = [[factor, scale, -1.0, inner], [start, end, weight, gain]];
+        let expected = [factor.mul_add(scale, -1.0), inner, gain * inner, inner * gain];
+
         let pipeline = self.pixel_pipelines.pipeline(device, PROBE, 2, "probe_fusion", || PROBE.to_owned())?;
         let (encoder, readback) = scoped(device, || {
             use super::material_device::buffer;
-            let operands = super::initialized_buffer(device, "Fusion operands", Usage::STORAGE, bytemuck::cast_slice(&[factor, scale, -1.0, 0.0]))?;
-            let bytes = size_of::<f32>() as u64;
+            let operands = super::initialized_buffer(device, "Fusion operands", Usage::STORAGE, bytemuck::bytes_of(&inputs))?;
+            let bytes = size_of_val(&expected) as u64;
             let result = buffer(device, "Fusion result", bytes, Usage::STORAGE | Usage::COPY_SRC);
             let readback = buffer(device, "Fusion readback", bytes, Usage::COPY_DST | Usage::MAP_READ);
             let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -192,8 +208,8 @@ impl super::blur_device::BlurDevice {
         })?;
 
         self.read_checked(encoder, &readback, cancelled, |data| {
-            let value = f32::from_ne_bytes(data.try_into().ok()?);
-            (!cancelled()).then_some(value == factor.mul_add(scale, -1.0))
+            // Compare bits so a flushed inner result cannot compare equal to the reference
+            (!cancelled()).then_some(data == bytemuck::bytes_of(&expected))
         })
     }
 
