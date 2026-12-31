@@ -277,8 +277,9 @@ fn explorer_row(app: &MaterialCraftApp, target: &ExplorerTarget) -> Result<Value
     if !crate::explorer::exists(app, target) {
         return Err(NO_ITEM.into());
     }
+
     let name = match target {
-        // The package row shows the file name and the unsaved mark, not the package name.
+        // Match the displayed file name including its unsaved mark
         ExplorerTarget::Package { document } => app
             .session
             .open_packages()
@@ -300,11 +301,10 @@ fn wait_for(app: &mut MaterialCraftApp, pending: Pending) {
 
 /// The fields the hooks add to `ui.inspect`; it drains the errors they collected.
 pub(crate) fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, into: &mut Map<String, Value>) {
-    into.insert(
-        "wires".into(),
-        json!(app.graph.wires.iter().map(|((to, port), points)| json!({"to": to.0, "toPort": port, "points": points.map(|p| [p.x, p.y])})).collect::<Vec<_>>()),
-    );
+    let wires = app.graph.wires.iter().map(|((to, port), points)| json!({"to": to.0, "toPort": port, "points": points.map(|p| [p.x, p.y])})).collect();
+    into.insert("wires".into(), Value::Array(wires));
     into.insert("nodeSearch".into(), json!(crate::graph::search::inspect(app, ctx)));
+
     let view = &app.view3d;
     let inspected = crate::view3d::inspected(app).and_then(|subject| match subject {
         Subject::MaterialInput(id) => Some(format!("material.{id}")),
@@ -336,6 +336,7 @@ pub(crate) fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, into: &mu
     into.insert("cookHold".into(), json!(app.cooker.hold));
     into.insert("librarySelected".into(), json!(app.ui.library_selected));
     into.insert("drag".into(), json!(app.hooks.drag.as_ref().map(|drag| json!({"document": drag.document, "graph": drag.graph}))));
+
     let mut errors = std::mem::take(&mut app.hooks.errors);
     if let Some(pending) = &app.hooks.pending {
         errors.push(format!("`{}` has not drawn yet", pending.label()));
@@ -631,7 +632,7 @@ mod tests {
     use crate::UiState;
 
     fn harness() -> Harness<'static, MaterialCraftApp> {
-        // A blank graph and no material previews while exercising unrelated hooks.
+        // A blank graph avoids material preview work during hook tests
         let mut ui = UiState::default();
         ui.library_category = "Graph items".into();
         window(materialcraft_engine::new_session(), ui)
@@ -666,8 +667,9 @@ mod tests {
 
     fn inspected(harness: &mut Harness<'static, MaterialCraftApp>) -> Map<String, Value> {
         let ctx = harness.ctx.clone();
-        let reply = crate::control::handle(harness.state_mut(), &ctx, "ui.inspect", &json!({}));
-        reply["result"].as_object().expect("inspection fields").clone()
+        let mut reply = crate::control::handle(harness.state_mut(), &ctx, "ui.inspect", &json!({}));
+        let Value::Object(fields) = reply["result"].take() else { panic!("expected inspection fields") };
+        fields
     }
 
     /// Hostile or missing params are refused with a reason and change nothing.
@@ -845,21 +847,128 @@ mod tests {
         }
     }
 
+    #[test]
+    fn explorer_creation_selects_the_graph_in_the_chosen_package() {
+        let mut h = harness();
+        let first = h.state().session.document_id;
+        h.state_mut().run("file.newPackage", json!({"name":"Destination"})).unwrap();
+        let destination = h.state().session.document_id;
+        h.state_mut().run("file.newPackage", json!({"name":"Active"})).unwrap();
+        let active = h.state().session.document_id;
+        let target = json!({"kind":"package","document":first});
+        let action = json!({"target":target,"pick":"ui.newGraph"});
+        call(&mut h, "ui.explorer.select", json!({"target":target}));
+        h.run_steps(3);
+
+        assert_eq!(call(&mut h, "ui.explorer.menu", action.clone())["ok"], true);
+        h.run_steps(4);
+        assert_eq!(h.state().ui.new_graph_package, Some(first));
+        assert_eq!(h.state().session.document_id, active);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+
+        assert_eq!(h.state().session.document_id, active);
+        assert_eq!(h.state().ui.explorer.selected, Some(ExplorerTarget::Package { document: first }));
+        assert!(!h.state().ui.windows.new_graph);
+
+        assert_eq!(call(&mut h, "ui.explorer.menu", action)["ok"], true);
+        h.state_mut().ui.new_graph_package = Some(destination);
+        h.run_steps(4);
+        button(&h, "Create").click();
+        h.run_steps(5);
+
+        let app = h.state();
+        assert!(!app.ui.windows.new_graph);
+        assert_eq!(app.session.document_id, destination);
+        assert_eq!(app.ui.explorer.selected, Some(ExplorerTarget::Graph { document: destination, index: app.session.graph }));
+        assert!(crate::explorer::inactive_package_save(app).is_none());
+    }
+
+    #[test]
+    fn inspection_prioritizes_open_menus_only_for_the_default_page() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+        app.ui.windows.home = false;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1600.0, 960.0))
+            .with_context_setup(|ctx| {
+                MaterialCraftApp::install_headless_runtime(ctx, None).unwrap();
+                WindowHost::of(ctx).keep_access_tree();
+            })
+            .build_ui_state(
+                |ui, app| {
+                    app.step(&ui.ctx().clone());
+
+                    // Fill the first page before the popup is drawn
+                    let mut rows = ui.new_child(egui::UiBuilder::new().id_salt("rows"));
+                    for index in 0..access::DEFAULT_LIMIT {
+                        rows.label(format!("Row {index}"));
+                    }
+
+                    app.draw(ui);
+                },
+                app,
+            );
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        let target = json!({"kind":"package"});
+        assert_eq!(call(&mut h, "ui.explorer.menu", json!({"target":target})), json!("afterInput"));
+        h.run_steps(4);
+
+        let inspect =
+            |h: &mut Harness<'static, MaterialCraftApp>, params: Value| crate::control::handle(h.state_mut(), &ctx, "ui.inspect", &params)["result"].take();
+        let default = inspect(&mut h, json!({}));
+        let null_limit = inspect(&mut h, json!({"limit":null}));
+        let explicit = inspect(&mut h, json!({"limit":access::DEFAULT_LIMIT}));
+        let labels = inspect(&mut h, json!({"role":"Label"}));
+
+        assert_eq!(default["truncated"], true);
+        assert_eq!(default["count"], explicit["count"]);
+        assert_eq!(default["widgets"].as_array().unwrap().len() as u64, access::DEFAULT_LIMIT);
+        assert!(default["widgets"] == null_limit["widgets"]);
+        assert!(default["widgets"][0]["role"].as_str().unwrap().starts_with("Menu"));
+        let tree = access::inspect(&WindowHost::of(&ctx), ViewportId::ROOT, &json!({})).unwrap();
+        assert!(explicit["widgets"] == tree["widgets"]);
+
+        let filtered = access::inspect(&WindowHost::of(&ctx), ViewportId::ROOT, &json!({"role":"Label"})).unwrap();
+        assert!(labels["widgets"] == filtered["widgets"]);
+        assert_eq!(labels["count"], filtered["count"]);
+        assert_eq!(labels["truncated"], filtered["truncated"]);
+    }
+
+    #[test]
+    fn inspection_keeps_the_filtered_widgets_and_their_limit() {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        let params = json!({"role":"Button","limit":1});
+
+        let reply = crate::control::handle(h.state_mut(), &ctx, "ui.inspect", &params);
+
+        let result = &reply["result"];
+        assert_eq!(result["widgets"].as_array().unwrap().len(), 1);
+        assert_eq!(result["widgets"][0]["role"], "Button");
+        assert!(result["count"].as_u64().unwrap() > 1);
+        assert_eq!(result["truncated"], true);
+    }
+
     /// The Explorer menu hook opens a row's context menu and waits for a submenu row; a request for a row that never
     /// draws is reported, and the next request replaces it with a report.
     #[test]
     fn explorer_menu_waits_for_its_submenu() {
         let mut h = harness();
-        // The hook must find the edited package even with the unsaved mark on its row.
+
+        // The unsaved mark must still allow a row match
         h.state_mut().run("folder.create", json!({"name": "Folder"})).unwrap();
         h.run_steps(4);
         assert!(h.state().session.modified);
+
         let target = json!({"kind": "package"});
         assert_eq!(call(&mut h, "ui.explorer.menu", json!({"target": target, "open": "No such submenu"})), json!("afterInput"));
         assert_eq!(call(&mut h, "ui.explorer.menu", json!({"target": target, "open": "Still no such submenu"})), json!("afterInput"));
+
         let errors = inspected(&mut h)["hookErrors"].clone();
         assert!(errors.to_string().contains("never drew before the next request"), "{errors}");
         assert!(errors.to_string().contains("has not drawn yet"), "{errors}");
+
         h.run_steps(4);
         assert!(h.state().hooks.pending.is_some(), "a row that never draws stays pending");
         refused(&call(&mut h, "ui.explorer.menu", json!({"target": target, "pick": "no.such.command"})), "");

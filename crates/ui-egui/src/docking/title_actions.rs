@@ -85,11 +85,11 @@ impl Dock {
         let mut next = saved(panel)
             .or_else(|| if panel == Panel::Console { Some(super::console_location()) } else { super::default_workspace().layout().location(&panel).ok() });
 
-        // Keep the split around its remaining members if the neighbour closed or floated too
-        // Follow missing neighbours' saved places at most once per panel in case of cycles
+        // Bound the search for a surviving neighbour even if saved anchors form a cycle
         for _ in Panel::ALL {
             let Some(mut place) = next.filter(|place| place.floating.is_none()) else { break };
             let Some(anchor) = place.anchor else { break };
+
             place.sibling.retain(|p| docked.contains(p));
             if docked.contains(&anchor) {
                 return place;

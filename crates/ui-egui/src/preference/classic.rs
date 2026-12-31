@@ -62,6 +62,7 @@ fn flatten_frames(ui: &Ui, env: &Env, first: egui::layers::ShapeIdx, page: Rect,
     let mut top = page.top();
     ui.ctx().graphics_mut(|layers| {
         let Some(list) = layers.get_mut(layer) else { return };
+
         for index in first.0 + 1..list.next_idx().0 {
             list.mutate_shape(egui::layers::ShapeIdx(index), |entry| {
                 if let Some(rail) = rail
@@ -110,7 +111,7 @@ fn flatten_frames(ui: &Ui, env: &Env, first: egui::layers::ShapeIdx, page: Rect,
                     Rect::from_center_size(pos2(rect.center().x, y), vec2(rect.width(), edge))
                 };
 
-                // Each old outline was clipped to its box. The gap is outside it
+                // The divider lies outside the old outline's clip
                 entry.clip_rect = page.with_min_y(divider.unwrap_or(top)).with_max_y(footer);
                 entry.shape = Shape::rect_filled(rule, 0, color);
             });
@@ -169,7 +170,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
     let shown = window.show(ui, |ui, cx| {
         let (model, state) = &mut *session.borrow_mut();
 
-        // Validation needs its own line. In the footer's leading slot it can crowd out the action buttons
+        // A separate validation line keeps the footer actions reachable
         let graphite = crate::appearance::is_graphite(&env);
         let search = graphite.then(|| search_header(ui, &env)).flatten();
 
@@ -180,6 +181,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
             // Classic puts its search field inside the page when it has no header slot
             let search_height = if search.is_some() { 0.0 } else { StyleCx::of_env(ui.ctx(), &env).control().height + env.tokens.space.gap.row };
             model.page_height = (ui.available_height() - search_height).max(0.0);
+
             let first = (graphite && !ui.is_sizing_pass() && !craft_ui::runtime::measure::active(ui.ctx())).then(|| ui.painter().add(Shape::Noop));
             let page = PreferencesPage::new(Bind::bound(state)).layout(PreferencesLayout::Classic);
             let align = |values: &mut craft_ui::runtime::env::AppValues| {
@@ -215,6 +217,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
             } else {
                 with_values(ui, align, |ui| page.show(ui, model))
             };
+
             if let Some(first) = first
                 && let Some(rail) = flatten_frames(ui, &env, first, result.response.rect, divider)
             {
@@ -223,6 +226,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
                 let page = result.response.rect.expand2(vec2(margin, 0.0)).with_min_y(divider.unwrap_or(rail.pane.top()));
                 rail.shortcut_rules(ui, &env, page, model.shortcut_rules);
             }
+
             if result.escaped {
                 cx.request_close();
             }
@@ -235,6 +239,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut PreferencesState, model: PrefsDraft<
         }
         dialog::footer_rule(ui, body.output.rect);
     });
+
     if let Some(reason) = shown.output.closed {
         if reason != CloseReason::Activated {
             session.borrow_mut().0.cancel();
@@ -304,6 +309,30 @@ mod tests {
             .build_ui_state(|ui, app| super::super::show(app, ui), app);
         harness.run_steps(4);
         harness
+    }
+
+    #[test]
+    fn shortcut_filters_stay_above_scrolling_bindings() {
+        use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
+
+        let mut h = preferences("shortcuts");
+        let filter = h.get_by_role_and_label(Role::TextInput, "Search by shortcut").rect();
+        let header = h.get_by_label("ACTIONS").rect();
+        h.hover_at(header.center() + egui::vec2(0.0, header.height() * 2.0));
+        h.step();
+
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -header.height() * 3.0),
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: MouseWheelSource::Wheel,
+        });
+        h.run_steps(6);
+
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Search by shortcut").rect(), filter);
+        let moved = h.query_by_label("ACTIONS").is_none_or(|node| node.rect().top() < header.top());
+        assert!(moved, "the list must scroll independently of the filters");
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub(super) fn invoke(app: &mut MaterialCraftApp, target: ExplorerTarget, command
         if app.run(command, parameters).is_some() {
             app.clear_inspection();
         }
+
         return;
     }
 
@@ -60,7 +61,7 @@ pub(super) fn invoke(app: &mut MaterialCraftApp, target: ExplorerTarget, command
         "package.close" | "file.reload" => {
             crate::unsaved::guard(app, crate::unsaved::Guarded::Package { document: target.document(), reload: command == "file.reload" })
         }
-        "file.save" | "file.saveAs" | "file.saveCopyAs" | "file.exportMaterial" | "file.sendToTextureCraft" => {
+        "file.save" | "file.saveAs" | "file.saveCopyAs" | "file.exportMaterial" => {
             crate::windows::file_action(app, command);
         }
         crate::menus::EXPLORER_COMPUTE => compute_outputs(app, &target),

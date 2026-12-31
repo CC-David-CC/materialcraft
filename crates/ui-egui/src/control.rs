@@ -61,8 +61,11 @@ const WIDGET_FILTERS: [&str; 4] = ["query", "role", "focused", "limit"];
 /// Each pending capture or mesh request needs its own token.
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
-fn ok(v: Value) -> Value {
-    json!({ "ok": true, "result": v })
+fn ok(result: Value) -> Value {
+    // Move large captures and widget lists into the envelope
+    let mut reply = json!({"ok": true});
+    reply["result"] = result;
+    reply
 }
 
 fn err(e: impl std::fmt::Display) -> Value {
@@ -190,6 +193,7 @@ fn dispatch_agent(
     app.agent_request = true;
     let reply = dispatch(app, ctx, host, &method, &params, Some(scope));
     app.agent_request = false;
+
     match reply {
         Reply::AfterInput => app.agent_input = true,
         Reply::Screenshot { .. } => request.reply = fitted_replies(request.reply.clone()),
@@ -203,7 +207,8 @@ fn dispatch_agent(
 #[cfg(not(target_arch = "wasm32"))]
 fn fitted_replies(reply: std::sync::mpsc::Sender<Value>) -> std::sync::mpsc::Sender<Value> {
     let (fitted, answers) = std::sync::mpsc::channel::<Value>();
-    // The capture answers once, from a later frame; the thread ends with that answer or when the capture is dropped.
+
+    // Dropping a pending capture closes the channel and ends the worker
     std::thread::spawn(move || {
         if let Ok(answer) = answers.recv() {
             let _ = reply.send(fit_capture(answer));
@@ -216,24 +221,30 @@ fn fitted_replies(reply: std::sync::mpsc::Sender<Value>) -> std::sync::mpsc::Sen
 #[cfg(not(target_arch = "wasm32"))]
 fn fit_capture(mut answer: Value) -> Value {
     use materialcraft_automation::budgets::{MAX_PNG_SIDE, fit_png};
-    let Some(png) = answer.pointer("/result/base64").and_then(Value::as_str).and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()) else {
-        return answer;
+    let Some(payload) = answer.get_mut("result").and_then(|result| result.get_mut("base64")) else { return answer };
+    let Some(png) = payload.as_str().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()) else { return answer };
+
+    // Release the original base64 before decoding the full window into pixels
+    *payload = Value::Null;
+    let png = match fit_png(png, MAX_PNG_SIDE) {
+        Ok(png) => png,
+        Err(error) => return err(error),
     };
-    match fit_png(png, MAX_PNG_SIDE) {
-        Ok(png) => {
-            // The size from the refit PNG's header (IHDR: width and height, big-endian, at bytes 16 and 20)
-            let at = |i: usize| png.get(i..i + 4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes);
-            let result = &mut answer["result"];
-            if let (Some(w), Some(h)) = (at(16), at(20)) {
-                result["width"] = json!(w);
-                result["height"] = json!(h);
-            }
-            let encoded = base64::engine::general_purpose::STANDARD.encode(png);
-            result["base64"] = json!(encoded);
-            answer
-        }
-        Err(e) => err(e),
+
+    // The PNG header stores big-endian dimensions after the IHDR tag
+    const WIDTH_OFFSET: usize = 16;
+    const HEIGHT_OFFSET: usize = 20;
+    let dimension = |offset: usize| png.get(offset..offset + 4).and_then(|bytes| bytes.try_into().ok()).map(u32::from_be_bytes);
+    let dimensions = dimension(WIDTH_OFFSET).zip(dimension(HEIGHT_OFFSET));
+
+    *payload = Value::String(base64::engine::general_purpose::STANDARD.encode(png));
+    if let Some((width, height)) = dimensions {
+        let result = &mut answer["result"];
+        result["width"] = json!(width);
+        result["height"] = json!(height);
     }
+
+    answer
 }
 
 /// The file tools' methods: an agent opens and saves files only below its agent folders.
@@ -276,6 +287,7 @@ pub fn handle_agent(app: &mut MaterialCraftApp, ctx: &egui::Context, method: &st
     if let Some(reply) = agent_only(app, method, params, scope) {
         return reply;
     }
+
     app.agent_request = true;
     let reply = handle(app, ctx, method, params);
     app.agent_request = false;
@@ -862,10 +874,13 @@ fn handle_inner(app: &mut MaterialCraftApp, ctx: &egui::Context, method: &str, p
 /// Prefer the displayed resolution over a second copy of the PNG. Leave room for
 /// the request id, dimensions and JSON envelope in the desktop server's reply.
 fn view_capture(width: u32, height: u32, pixels: &[u8], agent: bool) -> Result<Value, String> {
-    const PAYLOAD: usize = craft_automation::protocol::MAX_RESPONSE_BYTES - 1024;
+    const ENVELOPE_BYTES: usize = 1024;
+    const PAYLOAD: usize = craft_automation::protocol::MAX_RESPONSE_BYTES - ENVELOPE_BYTES;
+
     if width == 0 || height == 0 {
         return Err("empty view".into());
     }
+
     let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels).ok_or("invalid view dimensions")?;
     let longest = width.max(height);
     let (mut side, byte_limit) = match agent {
@@ -876,15 +891,18 @@ fn view_capture(width: u32, height: u32, pixels: &[u8], agent: bool) -> Result<V
         }
         _ => (longest, PAYLOAD / 4 * 3),
     };
+
     loop {
         let scaled = |n: u32| (u64::from(n) * u64::from(side) / u64::from(longest)).max(1) as u32;
-        let (w, h) = (scaled(width), scaled(height));
-        let small = (side < longest).then(|| image::imageops::thumbnail(&source, w, h));
-        let rgba = small.as_ref().map_or(pixels, |image| image.as_raw().as_slice());
-        let png = screenshot::encode_png(w as usize, h as usize, rgba)?;
+        let (output_width, output_height) = (scaled(width), scaled(height));
+        let resized = (side < longest).then(|| image::imageops::thumbnail(&source, output_width, output_height));
+        let rgba = resized.as_ref().map_or(pixels, |image| image.as_raw().as_slice());
+        let png = screenshot::encode_png(output_width as usize, output_height as usize, rgba)?;
+
         if png.len() <= byte_limit {
+            drop(resized);
             let encoded = base64::engine::general_purpose::STANDARD.encode(png);
-            let mut result = json!({"mime": "image/png", "width": w, "height": h});
+            let mut result = json!({"mime": "image/png", "width": output_width, "height": output_height});
             if side < longest {
                 result["sourceWidth"] = json!(width);
                 result["sourceHeight"] = json!(height);
@@ -895,11 +913,14 @@ fn view_capture(width: u32, height: u32, pixels: &[u8], agent: bool) -> Result<V
             result["base64"] = Value::String(encoded);
             return Ok(result);
         }
+
         if side == 1 {
             return Err("view exceeds the reply limit".into());
         }
-        // Estimate the new area from the compressed size and always make progress.
-        let scale = (byte_limit as f64 / png.len() as f64).sqrt().min(0.9);
+
+        // Estimate area from compressed size and shrink the longest edge by at least a tenth
+        const MAX_RETRY_SCALE: f64 = 0.9;
+        let scale = (byte_limit as f64 / png.len() as f64).sqrt().min(MAX_RETRY_SCALE);
         side = (f64::from(side) * scale).max(1.0) as u32;
     }
 }
@@ -910,13 +931,19 @@ fn inspected_widgets(host: &WindowHost, ctx: &egui::Context, params: &Value) -> 
     use craft_ui::runtime::overlay;
     let mut filters: Map<String, Value> =
         params.as_object().into_iter().flatten().filter(|(key, _)| WIDGET_FILTERS.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let menu = !filters.contains_key("limit")
+
+    // A single role has uniform priority and a focused query can return at most one widget
+    let prioritize_menu = filters.get("limit").is_none_or(Value::is_null)
+        && filters.get("role").is_none_or(Value::is_null)
+        && filters.get("focused").and_then(Value::as_bool) != Some(true)
         && overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).is_some_and(|entry| entry.keys == craft_behavior::OwnerClass::Menu);
-    if menu {
+
+    if prioritize_menu {
         filters.insert("limit".into(), json!(u64::MAX));
     }
+
     let mut result = access::inspect(host, ViewportId::ROOT, &Value::Object(filters))?;
-    if menu
+    if prioritize_menu
         && let Some(widgets) = result["widgets"].as_array_mut()
         && widgets.len() > access::DEFAULT_LIMIT as usize
     {
@@ -924,6 +951,7 @@ fn inspected_widgets(host: &WindowHost, ctx: &egui::Context, params: &Value) -> 
         widgets.truncate(access::DEFAULT_LIMIT as usize);
         result["truncated"] = Value::Bool(true);
     }
+
     Ok(result)
 }
 
@@ -945,12 +973,12 @@ fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, p: &Value) -> Value 
     let shown: &MaterialCraftApp = app;
     let rect = |r: egui::Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
     let target = crate::graph::editor_target::EditorTarget::resolve(shown);
-    let (view, nodes, ports) = (shown.graph.view, &shown.graph.rects, &shown.graph.ports);
     let toasts = craft_ui::runtime::toast::cards(ctx, &WindowKey::main());
+
     let fields = json!({
         "state": shown.ui,
         "unsaved": crate::unsaved::held(shown),
-        "graphView": rect(view),
+        "graphView": rect(shown.graph.view),
         "graphTabs": crate::graph::view_tabs::inspect(shown),
         "selection": shown.session.selection,
         "inspectedNode": shown.graph.inspected_node,
@@ -967,17 +995,6 @@ fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, p: &Value) -> Value 
         },
         "annotationSelection": shown.session.annotation_selection,
         "annotationTarget": shown.session.annotation_target,
-        "pins": shown.graph.pins.iter().map(|(id, bounds)| json!({"id": id, "rect": rect(*bounds)})).collect::<Vec<_>>(),
-        "frames": shown.graph.frames.iter().map(|(id, bounds)| json!({"id": id, "rect": rect(*bounds)})).collect::<Vec<_>>(),
-        "comments": shown.graph.comments.iter().map(|(id, bounds)| json!({"id": id, "rect": rect(*bounds)})).collect::<Vec<_>>(),
-        "nodes": nodes.iter().map(|(id, r)| json!({"id": id.0, "rect": rect(*r)})).collect::<Vec<_>>(),
-        "ports": ports.iter().map(|port| json!({
-            "node": port.node.0,
-            "port": port.port,
-            "label": port.label,
-            "output": port.output,
-            "pos": [port.pos.x, port.pos.y],
-        })).collect::<Vec<_>>(),
         "fps": shown.fps,
         "uiMs": shown.ui_ms,
         "cooking": shown.cooker.busy(),
@@ -997,6 +1014,31 @@ fn inspect(app: &mut MaterialCraftApp, ctx: &egui::Context, p: &Value) -> Value 
     if let Value::Object(fields) = fields {
         reply.extend(fields);
     }
+
+    // Insert completed arrays directly so json! never serializes their elements twice
+    for (name, items) in [("pins", &shown.graph.pins), ("frames", &shown.graph.frames), ("comments", &shown.graph.comments)] {
+        let entries = items.iter().map(|(id, bounds)| json!({"id": id, "rect": rect(*bounds)})).collect();
+        reply.insert(name.into(), Value::Array(entries));
+    }
+
+    let nodes = shown.graph.rects.iter().map(|(id, bounds)| json!({"id": id.0, "rect": rect(*bounds)})).collect();
+    let ports = shown
+        .graph
+        .ports
+        .iter()
+        .map(|port| {
+            json!({
+                "node": port.node.0,
+                "port": port.port,
+                "label": port.label,
+                "output": port.output,
+                "pos": [port.pos.x, port.pos.y],
+            })
+        })
+        .collect();
+    reply.insert("nodes".into(), Value::Array(nodes));
+    reply.insert("ports".into(), Value::Array(ports));
+
     crate::control_hooks::inspect(app, ctx, &mut reply);
     ok(Value::Object(reply))
 }
@@ -1587,6 +1629,45 @@ mod tests {
         assert_eq!(reply["result"]["png"], reply["result"]["base64"], "the original `png` key stays for existing clients");
         let save = handle(&mut app, &ctx, "command.run", &json!({"id": "view.3d.saveRender"}));
         assert_eq!(save["ok"], json!(false), "saving needs a path: {save}");
+    }
+
+    #[test]
+    fn large_view_captures_fit_the_desktop_reply() {
+        use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        for (width, height, resize) in [(1280, 960, false), (2048, 1024, true)] {
+            let mut seed = 1u32;
+            let pixels = (0..width * height * 4)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 24) as u8
+                })
+                .collect();
+            app.view3d.shown = Some((width, height, std::sync::Arc::new(pixels)));
+
+            let reply = handle(&mut app, &ctx, "view.screenshot", &json!({}));
+            let mut wire = Vec::new();
+            write_reply(&mut wire, &reply, MAX_RESPONSE_BYTES).unwrap();
+
+            let sent: Value = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(sent["ok"], true, "capture of {width} by {height} exceeded the wire budget");
+            let result = &sent["result"];
+            let bytes = base64::engine::general_purpose::STANDARD.decode(result["base64"].as_str().unwrap()).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap();
+            assert_eq!(result["width"], image.width());
+            assert_eq!(result["height"], image.height());
+            if resize {
+                assert!(image.width() < width);
+                assert!(image.width().abs_diff(2 * image.height()) <= 1);
+                assert_eq!(result["sourceWidth"], width);
+                assert_eq!(result["sourceHeight"], height);
+            } else {
+                assert_eq!((image.width(), image.height()), (width, height));
+                assert!(result.get("png").is_none());
+            }
+        }
     }
 
     /// An agent's `view.screenshot` is fitted to the side an agent's reply may have, both copies of the picture

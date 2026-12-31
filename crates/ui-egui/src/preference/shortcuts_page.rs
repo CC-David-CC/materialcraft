@@ -102,6 +102,7 @@ fn tabs(ui: &mut Ui, state: &mut super::preferences_state::State, rules: &mut [O
     let categories = crate::toolbar::dialog_tabs::show(ui, "Shortcut categories", &ShortcutTab::ALL, ShortcutTab::label, &mut state.shortcut_tab);
     let graphs = (state.shortcut_tab == ShortcutTab::Nodes)
         .then(|| crate::toolbar::dialog_tabs::show(ui, "Graph type", &EditorTarget::ALL, EditorTarget::graph_name, &mut state.shortcut_graph));
+
     *rules = [Some(categories.bottom()), graphs.map(|rect| rect.bottom()), None];
     if before != (state.shortcut_tab, state.shortcut_graph) {
         state.capturing = None;
@@ -229,11 +230,13 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, page_height: f32, ru
     let env = Env::of(ui);
     let graphite = crate::appearance::is_graphite(&env);
     let mut clear = false;
+
     let header = dialog::body().show(ui, |ui, _| {
         dialog::fields().fill_width().show(ui, |ui, _| tabs(ui, &mut app.ui.preferences, rules));
         if !graphite {
             dialog::separator(ui);
         }
+
         dialog::fields().fill_width().show(ui, |ui, _| {
             clear = filters(ui, &mut app.ui.preferences);
         });
@@ -241,6 +244,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, page_height: f32, ru
             dialog::separator(ui);
         }
     });
+
     let header = header.output.rect;
     rules[2] = Some(header.bottom());
 
@@ -249,8 +253,7 @@ pub(super) fn rows(app: &mut MaterialCraftApp, ui: &mut Ui, page_height: f32, ru
         return bindings(app, ui, clear);
     }
 
-    // The outer scroll area measures custom rows with unbounded height. Reserve the whole
-    // pane once, including the header, so only the list can overflow
+    // Reserve the pane once because the outer scroll area measures rows without a height limit
     if page_height.is_finite() {
         ui.expand_to_include_y(header.top() + page_height);
     }
@@ -334,6 +337,7 @@ fn bindings(app: &mut MaterialCraftApp, ui: &mut Ui, clear: bool) -> bool {
                 });
             });
         }
+
         if let Some(slot) = response.start {
             started = Some((key.to_string(), slot));
         }
@@ -378,6 +382,7 @@ fn bindings(app: &mut MaterialCraftApp, ui: &mut Ui, clear: bool) -> bool {
             }
         }
     }
+
     if !found {
         empty_row(ui);
     }
@@ -395,6 +400,7 @@ fn bindings(app: &mut MaterialCraftApp, ui: &mut Ui, clear: bool) -> bool {
         draft.prefs.pointer_shortcuts.retain(|key, _| !key.starts_with(graph.node_prefix()));
         changed |= clear_nodes(&mut draft.overrides, graph) || before != draft.prefs.pointer_shortcuts.len();
     }
+
     changed
 }
 

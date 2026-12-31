@@ -100,7 +100,7 @@ pub(crate) struct PrefsDraft<'a> {
     ctx: egui::Context,
     // Row text includes preview names and an autosave folder path made at run time
     texts: Texts,
-    // The shortcuts page positions its rules and Classic supplies the pane width
+    // Classic extends these dividers across the pane
     shortcut_rules: [Option<f32>; 3],
     page_height: f32,
 }

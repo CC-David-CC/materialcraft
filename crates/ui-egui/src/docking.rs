@@ -112,17 +112,24 @@ fn console_location() -> Location<Panel> {
 /// Console opens below both views.
 pub fn default_workspace() -> Workspace {
     use Panel::*;
-    // Room for the Library's folder names and a column of previews, even in a compact workspace.
+
+    // Leave space for folder names and previews in compact windows
     const LEFT_DOCK_SHARE: f32 = 0.20;
-    let left = split(SplitAxis::Y, 0.36, tabs(&[Explorer]), tabs(&[Library]));
+    const EXPLORER_SHARE: f32 = 0.36;
+    const GRAPH_SHARE: f32 = 0.52;
+    const CENTER_SHARE: f32 = 0.8;
+    let left = split(SplitAxis::Y, EXPLORER_SHARE, tabs(&[Explorer]), tabs(&[Library]));
     let views = split(SplitAxis::X, 0.5, tabs(&[View3d]), tabs(&[View2d]));
-    let center = split(SplitAxis::Y, 0.52, tabs(&[Graph]), views);
-    let root = split(SplitAxis::X, LEFT_DOCK_SHARE, left, split(SplitAxis::X, 0.8, center, tabs(&[Properties])));
-    // The image tools start below the 2D view. Hidden anchors let either one open first.
+    let center = split(SplitAxis::Y, GRAPH_SHARE, tabs(&[Graph]), views);
+    let root = split(SplitAxis::X, LEFT_DOCK_SHARE, left, split(SplitAxis::X, CENTER_SHARE, center, tabs(&[Properties])));
+
+    // Hidden anchors let either image tool open first
+    const IMAGE_SHARE: f32 = 0.6;
+    const INFORMATION_SHARE: f32 = 0.55;
     let mut image_row = Location::new(Some(View2d), DockPlacement::Split(DockSide::Bottom));
-    image_row.size = Some(SplitSize::Ratio(0.6));
+    image_row.size = Some(SplitSize::Ratio(IMAGE_SHARE));
     let mut next_to_info = Location::new(Some(Information), DockPlacement::Split(DockSide::End));
-    next_to_info.size = Some(SplitSize::Ratio(0.55));
+    next_to_info.size = Some(SplitSize::Ratio(INFORMATION_SHARE));
 
     let hidden = vec![(Information, image_row), (Histogram, next_to_info), (Console, console_location())];
     Workspace::from_parts(Layout::new(Some(root), Vec::new()), hidden, Vec::new())
@@ -170,7 +177,7 @@ pub fn validate(workspace: &Workspace) -> Result<(), String> {
 /// neighbours (including floating groups) and where a hidden or undocked panel returns.
 fn has_panel_tabs(workspace: &Workspace) -> bool {
     let shared = |location: &Location<Panel>| {
-        // A lone floating window uses an unanchored tab. Accordion entries have their own state.
+        // Exclude accordion entries and the unanchored tab of a lone floating window
         location.stack.is_none()
             && (location.closed_with.len() > 1
                 || location.anchor.is_some() && matches!(location.placement, DockPlacement::Tab { .. } | DockPlacement::Split(DockSide::Center)))
@@ -288,20 +295,20 @@ fn saved_workspace(value: Value) -> Option<Workspace> {
         return Some(workspace);
     }
 
-    // Older layouts recorded History even when it was never opened. Close it through the
-    // dock so a visible panel leaves no empty split or floating window.
+    // Closing History through the dock collapses its empty split or window
     const HISTORY: &str = "History";
     let mut old = serde_json::from_value::<craft_behavior::dock::Workspace<String>>(value).ok()?;
     old.set_visible(HISTORY.into(), false, None, false, |_| Permissions::default()).ok()?;
     let (_, history) = old.hidden().iter().find(|(id, _)| id == HISTORY)?;
 
-    // Keep hidden panels hidden. A panel that reopened beside History can take its place.
+    // Reuse History's location for hidden panels that lost their only anchor
     let locations = |entries: &[(String, Location<String>)]| {
         let mut kept = Vec::new();
         for (id, location) in entries {
             if id == HISTORY {
                 continue;
             }
+
             let mut location = location.clone();
             location.sibling.retain(|panel| panel != HISTORY);
             if location.anchor.as_deref() == Some(HISTORY) {
@@ -314,8 +321,10 @@ fn saved_workspace(value: Value) -> Option<Workspace> {
             location.grown.retain(|(panel, _)| panel != HISTORY);
             kept.push((id, location));
         }
+
         serde_json::from_value(serde_json::to_value(kept).ok()?).ok()
     };
+
     let layout = serde_json::from_value(serde_json::to_value(old.layout()).ok()?).ok()?;
     Some(Workspace::from_parts(layout, locations(old.hidden())?, locations(old.floated())?))
 }
@@ -690,8 +699,8 @@ impl DockPanels<Panel> for Panels<'_> {
                 let h = sizes.strip;
                 let dock = &self.app.ui.dock;
                 let shown = dock.maximized.as_ref().map_or(&dock.workspace, |(_, layout)| layout);
-                // A lone floating panel shares its caption with the window's drag grip.
-                // Stacked windows retain their separate group tabs.
+
+                // Only a lone floating panel shares its caption with the drag grip
                 if shown.layout().floating.iter().any(|window| {
                     !window.column.iconic && matches!(window.column.groups.as_slice(), [group] if !group.minimized && group.panels.as_slice() == [*panel])
                 }) {
@@ -704,8 +713,10 @@ impl DockPanels<Panel> for Panels<'_> {
                     self.body(panel, &mut view, cx);
                     return Some(rect.height());
                 }
+
                 self.caption = Some((*panel, egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), (rect.top() + h).min(rect.bottom())))));
             }
+
             return None;
         }
 
@@ -1056,6 +1067,38 @@ mod tests {
         for panel in Panel::ALL {
             assert!(w.layout().contains(&panel) || w.hidden().iter().any(|(p, _)| *p == panel), "{panel:?} is neither shown nor hidden");
         }
+    }
+
+    #[test]
+    fn console_spans_both_preview_panes() {
+        let mut h = overflow_window(1.0);
+        h.state_mut().ui.dock.focus(Panel::Console);
+        h.run_steps(4);
+
+        let dock = &h.state().ui.dock;
+        let console = dock.body_rect(Panel::Console).unwrap();
+        for panel in [Panel::View3d, Panel::View2d] {
+            let preview = dock.body_rect(panel).unwrap();
+            assert!(console.top() >= preview.bottom());
+            assert!(console.x_range().contains(preview.center().x));
+        }
+    }
+
+    #[test]
+    fn loading_history_preserves_custom_placements() {
+        let mut dock = Dock::default();
+        dock.close(Panel::Library);
+        let rect = egui::Rect::from_min_size(egui::pos2(120.0, 180.0), vec2(360.0, 280.0));
+        dock.focus(Panel::Console);
+        dock.apply(Action::float(Panel::Console, rect));
+        let mut old: craft_behavior::dock::Workspace<String> = serde_json::from_value(serde_json::to_value(&dock).unwrap()).unwrap();
+        old.apply(Action::float("History".to_owned(), rect), false, |_| Permissions::default()).unwrap();
+
+        let loaded = Dock::from_value(serde_json::to_value(old).unwrap());
+
+        assert!(!loaded.is_open(Panel::Library));
+        assert_eq!(loaded.workspace().layout().location(&Panel::Console).unwrap().floating, Some(rect));
+        assert_eq!(loaded.workspace().layout().floating.len(), 1);
     }
 
     #[test]
