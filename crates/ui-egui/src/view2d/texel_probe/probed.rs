@@ -14,6 +14,8 @@ pub(super) struct Probed {
     pub(super) kept: [Option<Kept>; SLOTS],
     /// Each readout's texel being read
     pub(super) pending: [Option<[u32; 2]>; SLOTS],
+    /// Display size and position of the pointer request whose answer has not been shown yet
+    pub(super) pointer: Option<([u32; 2], [u32; 2])>,
 }
 
 impl Probed {

@@ -63,13 +63,15 @@ impl PixelReadout {
     /// The readout in three columns: the stored channels, then hue, saturation and value, then
     /// the position. `levels` is the largest whole value of the image's format; float formats
     /// have none and list the stored values only
-    pub(super) fn columns(&self, levels: Option<u32>) -> [Vec<String>; 3] {
-        let channel = |name: &str, value: f32| match levels {
-            Some(levels) => format!("{name}: {:>5} / {value:.6}", (value.clamp(0.0, 1.0) * levels as f32).round() as u32),
-            None => format!("{name}: {value:>16.6}"),
+    pub(super) fn columns<T: From<String>>(&self, levels: Option<u32>) -> [Vec<T>; 3] {
+        let channel = |name: &str, value: f32| {
+            T::from(match levels {
+                Some(levels) => format!("{name}: {:>5} / {value:.6}", (value.clamp(0.0, 1.0) * levels as f32).round() as u32),
+                None => format!("{name}: {value:>16.6}"),
+            })
         };
-        let share = |name: &str, fraction: f32, whole: f32| format!("{name}: {:>3} / {fraction:.6}", (fraction * whole).round() as u32);
-        let position = |name: &str, axis: usize| format!("{name}: {:>4} / {:.6}", self.position[axis], self.fraction[axis]);
+        let share = |name: &str, fraction: f32, whole: f32| T::from(format!("{name}: {:>3} / {fraction:.6}", (fraction * whole).round() as u32));
+        let position = |name: &str, axis: usize| T::from(format!("{name}: {:>4} / {:.6}", self.position[axis], self.fraction[axis]));
         let [hue, saturation, value] = self.hsv;
 
         [
@@ -116,7 +118,7 @@ mod tests {
         assert!((readout.hsv[0] - 30.0 / 360.0).abs() < 1e-6, "orange sits at 30 degrees");
         assert_eq!((readout.hsv[1], readout.hsv[2]), (1.0, 1.0));
         assert_eq!(
-            readout.columns(Some(255)),
+            readout.columns::<String>(Some(255)),
             [
                 vec!["R:   255 / 1.000000", "G:   128 / 0.500000", "B:     0 / 0.000000", "A:    64 / 0.250000"],
                 vec!["H:  30 / 0.083333", "S: 255 / 1.000000", "V: 255 / 1.000000"],
@@ -130,7 +132,7 @@ mod tests {
     fn a_float_image_lists_only_its_stored_values() {
         let image = Image::filled(1, 1, Kind::Gray, [2.5, 0.0, 0.0, 0.0]);
 
-        let [channels, hsv, position] = PixelReadout::at(&image, [image.width(), image.height()], [9, 9]).columns(None);
+        let [channels, hsv, position] = PixelReadout::at(&image, [image.width(), image.height()], [9, 9]).columns::<String>(None);
 
         assert_eq!(channels, ["R:         2.500000", "G:         2.500000", "B:         2.500000", "A:         1.000000"]);
         assert_eq!(hsv[0], "H:   0 / 0.000000");
