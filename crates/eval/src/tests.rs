@@ -999,6 +999,100 @@ fn bitmap_impulse_graph() -> (Graph, NodeId, NodeId) {
 }
 
 #[test]
+fn changing_only_the_pattern_budget_preserves_preview_sampling() {
+    let (graph, _, stamp) = bitmap_impulse_graph();
+    let mut package = Package::new("Impulse");
+    package.graphs.push(graph);
+
+    check_budget_sampling(&package, stamp);
+
+    // A second pattern contributes to the drawing key alongside the resized bitmap
+    let graph = &mut package.graphs[0];
+    let background = graph.add_node("fx_map", [0.0; 2]);
+    graph.node_mut(background).unwrap().params.insert("color_mode".into(), Value::Bool(false));
+    graph.connect(background, "output", stamp, "background").unwrap();
+
+    check_budget_sampling(&package, stamp);
+}
+
+#[test]
+fn changing_only_the_pattern_budget_preserves_sampling_after_an_instance() {
+    let (mut graph, _, stamp) = bitmap_impulse_graph();
+    let instance = graph.add_node("graph_instance", [0.0; 2]);
+    graph.node_mut(instance).unwrap().params.insert("graph".into(), Value::Text("Background".into()));
+    graph.connect(instance, "output", stamp, "background").unwrap();
+
+    let mut child = Graph::new("Background");
+    child.size = graph.size;
+    let pattern = child.add_node("fx_map", [0.0; 2]);
+    child.node_mut(pattern).unwrap().params.insert("color_mode".into(), Value::Bool(false));
+    let output = child.add_node("output", [0.0; 2]);
+    child.connect(pattern, "output", output, "input").unwrap();
+    let mut package = Package::new("Impulse");
+    package.graphs.extend([graph, child]);
+
+    check_budget_sampling(&package, stamp);
+}
+
+fn check_budget_sampling(package: &Package, stamp: NodeId) {
+    let cache = Mutex::new(Cache::default());
+    let empty = PreviewSampling::default();
+    let mut options = Options::new(&no_res);
+    options.inputs.insert("input".into(), Image::gray(32, 16, |x, y| f32::from(x == 10 && y == 8)));
+    options.previous_sampling = Some(&empty);
+
+    let first = cook(package, 0, &options, &cache);
+    options.previous_sampling = first.preview_sampling.as_deref();
+    options.pattern_budget = materialcraft_nodes::pattern::PatternBudget::new(2).unwrap();
+    let raised = cook(package, 0, &options, &cache);
+
+    assert!(first.nodes.values().chain(raised.nodes.values()).all(|node| node.error.is_none()));
+    assert!(!raised.nodes[&stamp].cached);
+    assert_eq!(first.image(stamp, 0).unwrap().data(), raised.image(stamp, 0).unwrap().data());
+}
+
+#[test]
+fn changing_the_pattern_budget_invalidates_editor_preview_reuse() {
+    let (graph, _, stamp) = bitmap_impulse_graph();
+    let mut package = Package::new("Impulse");
+    package.graphs.push(graph);
+    let cache = std::sync::Arc::new(Mutex::new(Cache::default()));
+    let mut options = Options::new(&no_res);
+    options.inputs.insert("input".into(), Image::gray(32, 16, |x, y| f32::from(x == 10 && y == 8)));
+    let decoder = std::sync::Arc::new(no_res);
+    options.enable_editor_preview(&package, 0, decoder.clone(), None, &cache, None, [stamp].into());
+    let first = cook(&package, 0, &options, &cache);
+    let key = first.nodes[&stamp].key;
+
+    options.pattern_budget = materialcraft_nodes::pattern::PatternBudget::new(2).unwrap();
+    options.enable_editor_preview(&package, 0, decoder, None, &cache, Some(first), [stamp].into());
+    let raised = cook(&package, 0, &options, &cache);
+
+    assert_ne!(raised.nodes[&stamp].key, key);
+    assert!(!raised.nodes[&stamp].cached);
+}
+
+#[test]
+fn a_compacted_pattern_replays_with_its_original_budget() {
+    let (graph, _, stamp) = bitmap_impulse_graph();
+    let mut package = Package::new("Impulse");
+    package.graphs.push(graph);
+    let cache = std::sync::Arc::new(Mutex::new(Cache::default()));
+    let mut options = Options::new(&no_res);
+    options.inputs.insert("input".into(), Image::gray(32, 16, |x, y| f32::from(x == 10 && y == 8)));
+    options.pattern_budget = materialcraft_nodes::pattern::PatternBudget::new(2).unwrap();
+    options.enable_editor_preview(&package, 0, std::sync::Arc::new(no_res), None, &cache, None, [stamp].into());
+    let mut cooked = cook(&package, 0, &options, &cache);
+    let expected = cooked.image(stamp, 0).unwrap().clone();
+    let source = cooked.preview_source.as_ref().unwrap();
+
+    assert!(source.compact_host(stamp, 0, cooked.nodes.get_mut(&stamp).unwrap(), None));
+    cache.lock().unwrap().set_limit(0);
+
+    assert_eq!(cooked.image(stamp, 0), Some(&expected));
+}
+
+#[test]
 fn pattern_mips_of_a_resized_bitmap_preserve_the_measured_impulse() {
     let (graph, input, stamp) = bitmap_impulse_graph();
     let mut package = Package::new("Impulse");

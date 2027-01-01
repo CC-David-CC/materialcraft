@@ -1,22 +1,18 @@
-//! The app's dialogs and windows (drawn by [`show`]), the Console and History panels and the History footer, and the
-//! file actions behind the File menu
+//! The app's dialogs and windows (drawn by [`show`]), the Console panel and the file actions behind the File menu
 
 mod about;
 
 use craft_host::PickRequest;
 use craft_theme::variant::Tone;
-use craft_ui::bars::{BarItem, BarItems, ItemDisplay};
 use craft_ui::contract::Show as _;
 use craft_ui::contract::{Pad, Scroll, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::EventLevel;
-use craft_ui::patterns::panels::{HistoryEvent, HistoryKey, HistoryPanel, HistoryRow};
 use craft_ui::style::TypeRole;
 use egui::Ui;
 #[cfg(not(target_arch = "wasm32"))]
-use serde_json::Value;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::MaterialCraftApp;
 use crate::i18n::tr;
@@ -65,6 +61,7 @@ pub fn console(app: &mut MaterialCraftApp, ui: &mut Ui) {
         .iter()
         .map(|line| (if line.starts_with(materialcraft_engine::WARNING_PREFIX) { EventLevel::Warning } else { EventLevel::Info }, line.clone()))
         .collect();
+
     // Placeholders for missing SBS nodes are already listed in the warnings, so they get one line
     let (failed, placeholders) = app.session.cook_failures();
     lines.extend(failed.into_iter().map(|(id, error)| (EventLevel::Error, format!("node {}: {error}", id.0))));
@@ -85,30 +82,6 @@ pub fn console(app: &mut MaterialCraftApp, ui: &mut Ui) {
             line.show(ui);
         }
     });
-}
-
-/// The History panel's footer: Undo and Redo, drawn by `docking.rs` through `DockPanels::footer`. Their enabled state
-/// comes from the command board, as the menu's does
-pub(crate) fn history_footer(_app: &mut MaterialCraftApp, ui: &mut Ui) {
-    let _ = BarItems::new(vec![BarItem::new("edit.undo").display(ItemDisplay::IconText), BarItem::new("edit.redo").display(ItemDisplay::IconText)]).show(ui);
-}
-
-/// The History panel: one numbered row per undoable edit of the document, the newest current. Picking a row undoes
-/// back to it, once per newer row
-pub fn history(app: &mut MaterialCraftApp, ui: &mut Ui) {
-    let labels = app.session.document_history_labels(crate::history::document(app));
-    let rows: Vec<HistoryRow> = labels.iter().enumerate().map(|(at, label)| HistoryRow::state(at as u64, format!("{}  {label}", at + 1))).collect();
-    let current = rows.last().map(|row| row.key);
-    let shown = HistoryPanel::new(&rows, current).show(ui);
-    for event in shown.events {
-        if let HistoryEvent::Select(HistoryKey::State(picked)) = event {
-            for _ in picked + 1..rows.len() as u64 {
-                if app.run("edit.undo", json!({})).is_none() {
-                    break;
-                }
-            }
-        }
-    }
 }
 
 /// Authoring and published material formats offered by File ▸ Open.

@@ -115,6 +115,7 @@ impl NewGraph {
             app.toast(tr(problem), true);
             return false;
         }
+
         let mut args = json!({"template":self.template,"document":self.package,"newPackage":self.package.is_none()});
         if !self.name.trim().is_empty() {
             args["name"] = json!(self.name.trim());
@@ -123,11 +124,15 @@ impl NewGraph {
             args["size"] = json!(self.width);
             args["height"] = json!(self.height);
         }
-        if app.run("file.new", args).is_some() {
-            app.ui.frame_all = true;
-            return true;
+
+        if app.run("file.new", args).is_none() {
+            return false;
         }
-        false
+
+        // Explorer saves the selected package even when another package is active
+        app.ui.explorer.selected = Some(crate::explorer::ExplorerTarget::Graph { document: app.session.document_id, index: app.session.graph });
+        app.ui.frame_all = true;
+        true
     }
 }
 

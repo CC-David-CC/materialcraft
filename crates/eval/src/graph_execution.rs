@@ -30,8 +30,9 @@ pub(crate) async fn cook_graph<'a>(
     if options.max_size == Some(1) {
         calls.properties.frames.fetch_add(1, Ordering::Relaxed);
     }
+
     let started_ms = now_ms();
-    let mut cooked = Cooked::default();
+    let mut cooked = Cooked { pattern_budget: options.pattern_budget, ..Default::default() };
     let Some(graph) = package.graphs.get(graph_index) else { return cooked };
 
     let (generation, history_limit) = {
@@ -51,6 +52,7 @@ pub(crate) async fn cook_graph<'a>(
         if let Some(observer) = options.observer {
             cooked.scheduling_ms.clone_from(&observer.previous_ms);
         }
+
         cooked.ms = (now_ms() - started_ms) as f32;
         return cooked;
     }
@@ -100,6 +102,7 @@ pub(crate) async fn cook_graph<'a>(
                 cook_node(package, graph_index, calls, &prepared, node, &cooked, &reuse, &variables, options, None, cache, previous, &mut sampling).await;
             source = Some((node.id, result));
         }
+
         if (pattern.is_none() || source.is_some())
             && let Some(properties) =
                 crate::switch_plan::properties(package, graph_index, source.as_ref().map(|(id, result)| (*id, result)), options, calls).await
@@ -172,6 +175,7 @@ pub(crate) async fn cook_graph<'a>(
             let wanted = prepared.required_nodes(&[focus]);
             prepared.order.sort_by_key(|id| !wanted.contains(id));
         }
+
         let mut readers = crate::readers::Readers::new(&prepared, options);
         let mut previews = BTreeMap::new();
         let mut batch = crate::preview_batch::PreviewBatch::new(&prepared, options);
@@ -202,6 +206,7 @@ pub(crate) async fn cook_graph<'a>(
                 if let Some(batch) = &mut batch {
                     batch.prepare(position, options, &mut cooked, &reuse, &node.def);
                 }
+
                 let input = input_image(graph, node, options, &mut previews);
                 cook_node(package, graph_index, calls, &prepared, node, &cooked, &reuse, &variables, options, input, cache, previous, &mut sampling).await
             };
@@ -213,6 +218,7 @@ pub(crate) async fn cook_graph<'a>(
             if let Some(observer) = options.observer {
                 (observer.finished)(id, &result);
             }
+
             cooked.nodes.insert(id, result);
             readers.finish(&prepared, options, id, &mut cooked, &reuse);
             if let Some(batch) = &mut batch {
@@ -240,6 +246,7 @@ pub(crate) async fn cook_graph<'a>(
         cooked.scheduling_ms =
             cooked.nodes.iter().filter_map(|(id, node)| node.cached.then(|| observer.previous_ms.get(id).map(|ms| (*id, *ms))).flatten()).collect();
     }
+
     cooked.graph_base_error = prepared.base_error;
     if cooked.graph_base_error.is_some() {
         // Even an empty graph must re-evaluate its failed driver on the next cook

@@ -2,16 +2,8 @@
 
 // Gaussian exponents are in [-17, 0]. Use the CPU's fixed-point pixel exponential
 fn gaussian_exp2(value: f32) -> f32 {
-    var fixed = i32(value * 8388608.0);
-    if value < 0.0 && (fixed & 0x7fffff) != 0 { fixed -= 1; }
-    let exponent = (fixed >> 23u) + 126;
-    let bin = exponentials[(u32(fixed) >> 17u) & 63u];
-    let fraction = u32(fixed) & 131071u;
-    // Split the 17-bit fraction at the constant's scale to keep both products in i32
-    let low = bin.y * i32(fraction & 8191u) + bin.z * i32(square_fraction(fraction >> 1u));
-    let high = bin.x + bin.y * i32(fraction >> 13u);
-    let significand = (high + ((low + 16384 - 2078) >> 13u)) >> 2u;
-    return bitcast<f32>((u32(exponent) << 23u) + u32(significand));
+    let fixed = pixel_exp2_argument(value);
+    return pixel_exp2(fixed, exponentials[(u32(fixed) >> 17u) & 63u]);
 }
 
 fn bell(radius_squared: f32) -> f32 {

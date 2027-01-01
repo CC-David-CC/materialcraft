@@ -116,6 +116,7 @@ impl SessionPreview<'_> {
                 (Some(a), Some(b)) => a.ptr_eq(b),
                 _ => false,
             }
+            || options.pattern_budget != old.pattern_budget
             || options.environment != plan.environment
             || options.environment.time_seconds.to_bits() != plan.environment.time_seconds.to_bits()
             || !old.preview_sampling.as_deref().map_or_else(
@@ -144,6 +145,7 @@ impl SessionPreview<'_> {
                     (observer.finished)(id, result);
                 }
             }
+
             cooked.preview_plan = Some(plan.clone());
             cooked.preview_sampling.clone_from(&old.preview_sampling);
             return Some(Vec::new());
@@ -178,14 +180,18 @@ impl SessionPreview<'_> {
             if let Some(state) = &old.preview_sampling {
                 sampling.copy_node(id, state);
             }
+
             if let Some(observer) = options.observer {
                 (observer.finished)(id, &result);
             }
+
             cooked.nodes.insert(id, result);
         }
+
         if dirty.is_empty() {
             cooked.preview_sampling.clone_from(&old.preview_sampling);
         }
+
         cooked.preview_plan = Some(self.snapshot(package, options.environment, generation, plan.steps.clone()));
         Some(dirty)
     }

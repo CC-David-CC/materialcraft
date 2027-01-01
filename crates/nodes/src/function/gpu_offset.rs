@@ -78,14 +78,14 @@ fn half_step(code: &ProgramCode, frame: &EvaluationContext<'_>, index: usize) ->
     }
 
     let Some(Value::Text(name)) = &code.instructions.get(input)?.value else { return None };
-    let input = frame.variable(name, &Default::default()).ok()??;
+    let input = frame.variable(name, &Default::default(), None).ok()??;
     let Value::Int(value) = super::value_type::canonical(input).ok()? else { return None };
 
     // Both the signed runtime cast and the unsigned literal cast must preserve the increment
     (0..1 << f32::MANTISSA_DIGITS).contains(&value).then_some(value as f32)
 }
 
-fn exponent(value: f32) -> Option<i32> {
+pub(super) fn exponent(value: f32) -> Option<i32> {
     const FRACTION_BITS: u32 = f32::MANTISSA_DIGITS - 1;
     if !value.is_normal() || value.is_sign_negative() || value.to_bits().trailing_zeros() < FRACTION_BITS {
         return None;

@@ -39,6 +39,7 @@ pub(super) fn parameters<'a>(
         if input.kind() != Kind::Gray {
             return None;
         }
+
         let format = context.input_formats.get(index).copied().unwrap_or(match input {
             MaterialInput::Device(image) => image.format,
             MaterialInput::Host(image) if image.integer_sampling() => OutputFormat::U16,
@@ -47,6 +48,7 @@ pub(super) fn parameters<'a>(
         if leaf.parameters.get("patterntype").and_then(Value::as_i32).is_some_and(|p| p != 1 && p != 255 + index as i32) {
             return None;
         }
+
         let base = base_level_only.get(index).copied().unwrap_or(false) || matches!(leaf.parameters.get("imagefiltering").and_then(Value::as_i32), Some(1 | 2));
         (Some((input, format, base)), 256 + slot as u32, 0, 0.0, 0.0)
     } else if slots.is_empty() {
@@ -57,21 +59,25 @@ pub(super) fn parameters<'a>(
         if !variation.is_finite() || !extra.is_finite() || (pattern == 12 && extra == 0.0) {
             return None;
         }
+
         (None, pattern as u32, blend as u32, variation, extra)
     } else {
         return None;
     };
+
     let [red, green, blue, _] = context.v4("background");
     let background = flush_subnormal((red + green + blue) / 3.0);
     let opacity = flush_subnormal(raster::depth_opacities(context.f("roughness"), 0, context.value("opacity")?.as_f32()?).ok()?.first().copied()?);
     if !background.is_finite() || !opacity.is_finite() {
         return None;
     }
-    let (sample_limit, copy_limit) = raster::limits(context.w, context.h);
+
+    let (sample_limit, copy_limit) = raster::limits(context.w, context.h, super::PatternBudget::default());
     let mut axes = [[0.0; 4]; 11];
     let (mut level, frame) = super::resident_quadrants::frame(leaf.parameters.get("patternrotation"))?;
     level[2] = opacity;
     axes[0] = frame;
+
     Some(ResidentQuadrants {
         switched_iterations,
         bitmap,

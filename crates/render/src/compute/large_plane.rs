@@ -1,20 +1,25 @@
 //! A larger binding limit permits a pass. Only a live memory check admits its allocations
 use super::{blur_device::BlurDevice, preview_memory::PreviewMemory};
 
-/// Ask for at most one full 8K plane of packed RGBA16, without lowering any existing requirement
+/// Keep the window's device request within the adapter's limits, allowing one 8K RGBA16 plane where supported.
 pub fn configure_material_device(descriptor: &mut wgpu::DeviceDescriptor<'_>, adapter: &wgpu::Adapter) {
     let info = adapter.get_info();
-    if info.device_type != wgpu::DeviceType::DiscreteGpu || !PreviewMemory::supported(info.vendor) {
+    let large_planes = info.device_type == wgpu::DeviceType::DiscreteGpu && PreviewMemory::supported(info.vendor);
+    configure_limits(descriptor, &adapter.limits(), large_planes);
+}
+
+fn configure_limits(descriptor: &mut wgpu::DeviceDescriptor<'_>, available: &wgpu::Limits, large_planes: bool) {
+    // The window defaults can exceed an integrated adapter's texture or shader limits
+    let request = &mut descriptor.required_limits;
+    *request = request.clone().or_worse_values_from(available);
+    if !large_planes {
         return;
     }
 
     const COLOR_BYTES: u64 = 8192 * 8192 * size_of::<[u16; 4]>() as u64;
-    let available = adapter.limits();
     let capacity = available.max_storage_buffer_binding_size.min(available.max_buffer_size).min(COLOR_BYTES);
-    let request = &mut descriptor.required_limits;
 
-    // Spare allocator blocks count against the same budget as live images. Keep them small
-    // on devices that can admit large planes so a finished batch leaves room for the next
+    // Spare allocator blocks compete with the next batch for the live image budget
     if capacity > ordinary_limit(request) {
         descriptor.memory_hints = wgpu::MemoryHints::MemoryUsage;
     }
@@ -76,6 +81,41 @@ impl BlurDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_limits_fit_the_pi_even_without_large_plane_support() {
+        let defaults = wgpu::Limits::default();
+        let vulkan = wgpu::Limits { max_inter_stage_shader_variables: 15, max_texture_dimension_2d: 7680, ..defaults.clone() };
+        let gl = wgpu::Limits { max_texture_dimension_2d: 4096, ..defaults };
+
+        for available in [vulkan, gl] {
+            let mut descriptor = wgpu::DeviceDescriptor::default();
+            configure_limits(&mut descriptor, &available, false);
+
+            assert!(descriptor.required_limits.check_limits(&available));
+        }
+    }
+
+    #[test]
+    fn large_planes_raise_buffer_limits_without_raising_the_texture_request() {
+        let available = wgpu::Limits {
+            max_inter_stage_shader_variables: 15,
+            max_texture_dimension_2d: 16384,
+            max_storage_buffer_binding_size: 1 << 30,
+            max_buffer_size: 1 << 30,
+            ..Default::default()
+        };
+        let mut descriptor = wgpu::DeviceDescriptor::default();
+        let window_size = descriptor.required_limits.max_texture_dimension_2d;
+        let binding = descriptor.required_limits.max_storage_buffer_binding_size;
+
+        configure_limits(&mut descriptor, &available, true);
+
+        assert!(descriptor.required_limits.check_limits(&available));
+        assert_eq!(descriptor.required_limits.max_texture_dimension_2d, window_size);
+        assert!(descriptor.required_limits.max_storage_buffer_binding_size > binding);
+        assert!(matches!(descriptor.memory_hints, wgpu::MemoryHints::MemoryUsage));
+    }
 
     #[test]
     fn an_oversized_pass_charges_only_growth_against_sampled_free_memory() {

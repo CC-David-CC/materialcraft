@@ -256,8 +256,3 @@ pub fn icon_faces() -> std::collections::BTreeMap<String, std::sync::Arc<egui::F
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
 }
-
-/// Uppercase panel caption (the strong text colour).
-pub fn caption(text: &str) -> egui::RichText {
-    egui::RichText::new(text.to_uppercase()).size(10.5).strong()
-}

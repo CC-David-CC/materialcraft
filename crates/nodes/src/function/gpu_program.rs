@@ -75,7 +75,20 @@ impl GpuProgram {
             let input = |slot: usize| bounds.get(*op.inputs.get(slot)?).copied();
             let magnitude = match step {
                 GpuBindingStep::Position | GpuBindingStep::Boolean => 1.0,
-                GpuBindingStep::PixelDivision => f32::MAX,
+                GpuBindingStep::PixelDivision => super::gpu_pixel_bounds::division(&program.instructions, op, &bounds)
+                    .or_else(|| super::gpu_pixel::projection(&program.instructions, op, input(0)?))
+                    .unwrap_or(f32::MAX),
+                GpuBindingStep::PixelLogarithm => 89.0,
+                GpuBindingStep::PixelExponential => super::gpu_pixel_power::bound(&program.instructions, op, &bounds)?,
+                GpuBindingStep::PixelSquareRoot => {
+                    let magnitude = input(0)?;
+                    if magnitude == f32::MAX {
+                        return None;
+                    }
+
+                    // Allow the last mantissa bits of the fixed-point approximation
+                    magnitude.sqrt() * 1.000_001
+                }
                 GpuBindingStep::Normalize => {
                     if input(0)? > (f32::MAX / 4.0).sqrt() {
                         return None;
@@ -173,13 +186,29 @@ impl GpuProgram {
                     let product = (input(0)? * input(1)?).next_up();
                     (1..width).fold(product, |sum, _| (sum + product).next_up())
                 }
+                GpuBindingStep::Remainder => super::gpu_pixel::remainder_bound(&program.instructions, op, input(0)?)?,
                 GpuBindingStep::Interpolation => {
                     let delta = (input(0)? + input(1)?).next_up();
                     (input(0)? + (delta * input(2)?).next_up()).next_up()
                 }
                 GpuBindingStep::Maximum(left, right) => input(left)?.max(input(right)?),
                 GpuBindingStep::Arithmetic { multiply } => {
-                    let bound = if multiply { input(0)? * input(1)? } else { input(0)? + input(1)? };
+                    let bound = if multiply && input(1)? == f32::MAX && super::gpu_pixel::direction(&program.instructions, op).is_some() {
+                        1.000_001
+                    } else if multiply {
+                        // An unbounded quotient stays unbounded even after a small multiplier
+                        if frame.scope == super::FunctionScope::PixelProcessor && (input(0)? == f32::MAX || input(1)? == f32::MAX) {
+                            return None;
+                        }
+
+                        input(0)? * input(1)?
+                    } else if frame.scope == super::FunctionScope::PixelProcessor && op.definition.id == "sub" {
+                        super::gpu_pixel::cell_width(&program.instructions, op)
+                            .or_else(|| super::gpu_pixel_bounds::arithmetic(&program.instructions, op, &bounds))
+                            .unwrap_or(input(0)? + input(1)?)
+                    } else {
+                        input(0)? + input(1)?
+                    };
                     if !bound.is_finite() || !bound.next_up().is_finite() {
                         return None;
                     }
@@ -190,13 +219,20 @@ impl GpuProgram {
             if !magnitude.is_finite() {
                 return None;
             }
+
             bounds.push(magnitude);
         }
 
         let magnitude = *bounds.get(program.output)?;
 
         // Keep the CPU's fixed-point tables at the tail of the settings buffer
-        if self.steps.iter().any(|step| matches!(step, GpuBindingStep::PixelDivision | GpuBindingStep::Normalize)) {
+        let power = self.steps.iter().any(|step| matches!(step, GpuBindingStep::PixelLogarithm));
+        if power {
+            super::gpu_pixel_power::check(program)?;
+            let coefficients = crate::function::binary_exponential::gpu_log_coefficients().into_iter().chain(crate::function::gpu_exp2_coefficients());
+            uniforms.extend(coefficients.map(|[a, b, c]| [a, b, c, 0].map(|v| f32::from_bits(v as u32))));
+        }
+        if power || self.steps.iter().any(|step| matches!(step, GpuBindingStep::PixelDivision | GpuBindingStep::PixelSquareRoot | GpuBindingStep::Normalize)) {
             let coefficients = crate::function::gpu_reciprocal_coefficients().into_iter().chain(crate::function::gpu_square_root_coefficients());
             uniforms.extend(coefficients.map(|[a, b, c]| [a, b, c, 0].map(|v| f32::from_bits(v as u32))));
         }
@@ -206,8 +242,7 @@ impl GpuProgram {
 }
 
 impl GpuProgram {
-    // Keep the partially filled row across arithmetic and samples. Image metadata and
-    // math tables have their own rows and never supply space for a later argument.
+    // Keep partially filled rows across samples because image metadata has its own row
     pub(super) fn parameter(&mut self, kind: ValueType, row: &mut Option<(usize, u8)>) -> Option<(String, GpuBindingStep)> {
         let width = match kind {
             ValueType::Boolean | ValueType::Integer => 1,

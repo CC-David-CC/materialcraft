@@ -1292,6 +1292,77 @@ fn gradient_clamps_each_tap_before_interpolation() {
 
 #[test]
 #[cfg_attr(not(feature = "compute-adapter-tests"), ignore = "requires an admitted compute adapter")]
+fn pixel_products_preserve_the_residual_of_a_rounded_multiply() {
+    use materialcraft_core::{FunctionGraph, Value, ValueType};
+    use materialcraft_nodes::function::{EvaluationContext, FunctionScope, compile_gpu_function};
+
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let x = graph.add("swizzle1", &[graph.output.unwrap()], Some(Value::Int(0)));
+    let gain = graph.add_constant(Value::Float(1.0 + f32::EPSILON));
+    let factor = graph.add("mul", &[x, gain], None);
+    let scale = graph.add_constant(Value::Float(2.0 - 2.0 * f32::EPSILON));
+    let product = graph.add("mul", &[factor, scale], None);
+    let bias = graph.add_constant(Value::Float(-0.5));
+    graph.output = Some(graph.add("add", &[product, bias], None));
+    let frame = EvaluationContext {
+        scope: FunctionScope::PixelProcessor,
+        position: [0.25; 2],
+        size: [2.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let shader = compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), Some(false)).unwrap();
+    let output = GpuFunctionOutput::Image { size: [2; 2], kind: Kind::Gray, format: OutputFormat::F32 };
+    let executor = NativeFilters::new(true, None);
+
+    let (plane, _) = executor.gpu_function(&shader, &[], output, None).unwrap();
+    let pixels = plane.download().unwrap();
+
+    let factor = 0.25 * (1.0 + f32::EPSILON);
+    let scale = 2.0 - 2.0 * f32::EPSILON;
+    assert_eq!(factor * scale - 0.5, 0.0);
+    assert_eq!(pixels.data()[0].to_bits(), factor.mul_add(scale, -0.5).to_bits());
+}
+
+#[test]
+#[cfg_attr(not(feature = "compute-adapter-tests"), ignore = "requires an admitted compute adapter")]
+fn nested_pixel_interpolation_preserves_a_subnormal_factor() {
+    use materialcraft_core::{FunctionGraph, Value, ValueType};
+    use materialcraft_nodes::function::{EvaluationContext, FunctionScope, compile, compile_gpu_function};
+
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let weight = graph.add("swizzle1", &[graph.output.unwrap()], Some(Value::Int(0)));
+    let start = graph.add_constant(Value::Float(f32::MIN_POSITIVE));
+    let end = graph.add_constant(Value::Float(-f32::MIN_POSITIVE));
+    let factor = graph.add("lerp", &[start, end, weight], None);
+    let zero = graph.add_constant(Value::Float(0.0));
+    let gain = graph.add_constant(Value::Float(f32::MIN_POSITIVE.recip()));
+    graph.output = Some(graph.add("lerp", &[zero, gain, factor], None));
+    let frame = EvaluationContext {
+        scope: FunctionScope::PixelProcessor,
+        position: [0.25; 2],
+        size: [2.0; 2],
+        images: &[],
+        image_formats: &[],
+        tile: true,
+        variables: &BTreeMap::new(),
+    };
+    let shader = compile_gpu_function(&graph, 0, &[], &frame, &[], &BTreeMap::new(), Some(false)).unwrap();
+    let output = GpuFunctionOutput::Image { size: [2; 2], kind: Kind::Gray, format: OutputFormat::F32 };
+    let executor = NativeFilters::new(true, None);
+
+    let expected = compile(&graph, 0).unwrap().evaluate(&frame, &mut Default::default()).unwrap();
+    let (plane, _) = executor.gpu_function(&shader, &[], output, None).unwrap();
+    let pixels = plane.download().unwrap();
+
+    assert_eq!(expected, Value::Float(0.5));
+    assert_eq!(pixels.data()[0], expected.as_f32().unwrap());
+}
+
+#[test]
+#[cfg_attr(not(feature = "compute-adapter-tests"), ignore = "requires an admitted compute adapter")]
 fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
     use materialcraft_core::{FunctionGraph, GraphInstance, GraphPort, Value, ValueType};
     use materialcraft_nodes::function::{EvaluationContext, FunctionScope, compile_gpu_function, pixel_processor_with_dependencies};
@@ -1309,7 +1380,7 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
         let image = source.download().unwrap();
         (source, [Some(image)], format)
     });
-    let compare = |graph: FunctionGraph, color| {
+    let check = |graph: FunctionGraph, color, destination: Option<OutputFormat>| {
         // Alternate precision and input allocation on a warm pipeline, then restore both
         for (source, images, format) in [&sources[0], &sources[1], &sources[0]] {
             let format = *format;
@@ -1325,8 +1396,11 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
             };
             let shader = compile_gpu_function(&graph, 0, &[], &frame, &[Some((source_size, Kind::Color))], &BTreeMap::new(), Some(color)).unwrap();
             let kind = if color { Kind::Color } else { Kind::Gray };
-            let output = GpuFunctionOutput::Image { size, kind, format };
+            let destination = destination.unwrap_or(format);
+            let output = GpuFunctionOutput::Image { size, kind, format: destination };
+
             let (plane, stats) = executor.gpu_function(&shader, &[source.as_ref()], output, None).unwrap();
+
             assert_eq!(stats.reused_input_bytes, source.bytes());
             assert_eq!(stats.readback_bytes, 0);
 
@@ -1335,7 +1409,7 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
                 w: size[0],
                 h: size[1],
                 seed: 0,
-                format,
+                format: destination,
                 tile: true,
                 inputs: images,
                 input_formats: &[format],
@@ -1344,8 +1418,10 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
                 resource: &|_| None,
             };
             let (expected, _) = pixel_processor_with_dependencies(&context).unwrap();
-            let expected = output_precision::apply(expected, format);
+            let expected = output_precision::apply(expected, destination);
             let actual = plane.download().unwrap();
+
+            assert_eq!(actual.integer_sampling(), expected.integer_sampling());
             assert_eq!(actual.data().len(), expected.data().len());
             for (index, (got, want)) in actual.data().iter().zip(expected.data()).enumerate() {
                 assert_eq!(got.to_bits(), want.to_bits(), "{format:?} {kind:?} sample {index}: GPU {got} CPU {want}");
@@ -1353,6 +1429,7 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
         }
     };
 
+    let compare = |graph, color| check(graph, color, None);
     for mode in 0..4 {
         let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
         let offset = graph.add_constant(Value::Float2([-0.033203125, 0.1873]));
@@ -1371,6 +1448,80 @@ fn resident_pixel_sampling_and_vector_normalization_match_the_cpu() {
         graph.output = Some(graph.add("ifelse", &[direct, y, scaled], None));
         compare(graph, false);
     }
+
+    // Resolve a linked sampler and change the branch feeding its argument between cooks
+    let mut lookup = FunctionGraph::input("uv", ValueType::Float2);
+    let uv = lookup.output.unwrap();
+    let sample = lookup.add("samplecol", &[uv], Some(Value::Int2([0, 1])));
+    let rgb = lookup.add("swizzle3", &[sample], Some(Value::Int3([0, 1, 2])));
+    let weights = lookup.add_constant(Value::Float3([0.2, 0.3, 0.5]));
+    let weighted = lookup.add("dot", &[rgb, weights], None);
+    let x = lookup.add("swizzle1", &[uv], Some(Value::Int(0)));
+    let y = lookup.add("swizzle1", &[uv], Some(Value::Int(1)));
+    lookup.output = Some(lookup.add("lerp", &[x, weighted, y], None));
+
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let pos = graph.output.unwrap();
+    let offset = graph.add_constant(Value::Float2([0.33, 0.17]));
+    let shifted = graph.add("sub", &[pos, offset], None);
+    let period = graph.add_constant(Value::Float2([0.5, 1.0]));
+    let wrapped = graph.add("mod", &[shifted, period], None);
+    let direct = graph.add("get_bool", &[], Some(Value::Text("direct".into())));
+    let uv = graph.add("ifelse", &[direct, pos, wrapped], None);
+    graph.output = Some(graph.add("instance", &[uv], None));
+    let node = graph.nodes.last_mut().unwrap();
+    node.instance = Some(GraphInstance {
+        graph: "Lookup".into(),
+        package: String::new(),
+        label: String::new(),
+        inputs: vec![GraphPort { identifier: "uv".into(), type_code: ValueType::Float2 as u32 }],
+        outputs: Vec::new(),
+        defaults: BTreeMap::from([("uv".into(), Value::Float2([0.0; 2]))]),
+    });
+    node.source = Some(Ok(Arc::new(lookup)));
+    compare(graph, false);
+
+    // A sampled projection can produce float values outside the unit interval
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let start = graph.add_constant(Value::Float2([0.375, 0.5]));
+    let end = graph.add_constant(Value::Float2([0.625, 0.5]));
+    let [p, a, b] = [graph.output.unwrap(), start, end].map(|uv| {
+        let sample = graph.add("samplecol", &[uv], Some(Value::Int2([0, 1])));
+        graph.add("swizzle3", &[sample], Some(Value::Int3([0, 1, 2])))
+    });
+    let delta = graph.add("sub", &[p, a], None);
+    let axis = graph.add("sub", &[b, a], None);
+    let squared = graph.add("dot", &[axis, axis], None);
+    let length = graph.add("sqrt", &[squared], None);
+    let one = graph.add_constant(Value::Float(1.0));
+    let inverse = graph.add("div", &[one, length], None);
+    let direction = graph.add("mulscalar", &[axis, inverse], None);
+    let distance = graph.add("dot", &[delta, direction], None);
+    graph.output = Some(graph.add("div", &[distance, length], None));
+    check(graph.clone(), false, Some(OutputFormat::F32));
+
+    // Coincident endpoints store a canonical NaN in float and zero in normalized channels
+    graph.nodes.iter_mut().find(|node| node.id == end).unwrap().value = Some(Value::Float2([0.375, 0.5]));
+    compare(graph.clone(), false);
+    compare(graph.clone(), true);
+    check(graph, false, Some(OutputFormat::F32));
+
+    // A guarded fractional power exercises both sides of one and the zero branch
+    let mut graph = FunctionGraph::input("$pos", ValueType::Float2);
+    let sample = graph.add("samplecol", &[graph.output.unwrap()], None);
+    let red = graph.add("swizzle1", &[sample], Some(Value::Int(0)));
+    let two = graph.add_constant(Value::Float(2.0));
+    let value = graph.add("mul", &[red, two], None);
+    let zero = graph.add_constant(Value::Float(0.0));
+    let invalid = graph.add("lreq", &[value, zero], None);
+    let log = graph.add("log", &[value], None);
+    let scale = graph.add_constant(Value::Float(std::f32::consts::LOG2_E));
+    let base_two = graph.add("mul", &[log, scale], None);
+    let power = graph.add_constant(Value::Float(1.7));
+    let exponent = graph.add("mul", &[base_two, power], None);
+    let result = graph.add("pow2", &[exponent], None);
+    graph.output = Some(graph.add("ifelse", &[invalid, zero, result], None));
+    check(graph, false, Some(OutputFormat::F32));
 
     let mut unit = FunctionGraph::input("v", ValueType::Float3);
     let vector = unit.output.unwrap();

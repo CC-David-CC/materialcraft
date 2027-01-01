@@ -85,6 +85,7 @@ pub(crate) async fn cook_instance<'a>(
     source_options.max_size = options.max_size;
     source_options.preserve_preview_lookups = options.preserve_preview_lookups;
     source_options.cancel = options.cancel;
+    source_options.pattern_budget = options.pattern_budget;
     source_options.depth = options.depth.saturating_add(1);
     source_options.only = Some(source_graph.nodes.iter().filter(|node| node.def == "output").map(|node| node.id).collect());
     source_options.overrides = params.iter().filter(|(k, _)| source_graph.exposed.iter().any(|e| &e.id == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -132,6 +133,7 @@ pub(crate) async fn cook_instance<'a>(
             source_options.literal_inputs.retain(|name| name != &port.id);
         }
     }
+
     let cooked = calls.child(source, source_graph_index, source_graph, source_options).await?;
     if cooked.cancelled {
         return Err("cancelled".into());

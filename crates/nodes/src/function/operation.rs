@@ -36,19 +36,20 @@ pub(super) fn evaluate(
     if op.starts_with("get_") {
         let name = name()?;
         let missing = || format!("undefined variable `{name}` in this context");
-        let value = match context.variable(name, variables)? {
+        let value = match context.variable(name, variables, bindings.map(|(call, _)| call))? {
             Some(value) => value,
-            // A pattern's traversal seed selects its stream. The integer getter has no binding for it.
+            // The pattern traversal seed selects a stream without binding an integer getter
             None if context.scope.is_pattern() && name == "$randomseed" && op == "get_integer1" => Value::Int(0),
-            // Unbound integer names in node properties read as zero, including reserved spellings.
-            // Known system variables still enforce their own scope and type.
+            // Unbound integer names in node properties read as zero, including reserved spellings
+            // Known system variables still enforce their own scope and type
             None if matches!(context.scope, super::FunctionScope::Node | super::FunctionScope::RandomSeed)
                 && op == "get_integer1"
                 && super::SystemVariable::named(name).is_none() =>
             {
                 Value::Int(0)
             }
-            // Unset numeric variables start at typed zero in a value processor.
+
+            // Unset numeric variables start at typed zero in a value processor
             None if !name.starts_with('$') || context.scope == super::FunctionScope::ValueProcessor => {
                 materialcraft_core::ValueType::from_code(instruction.type_code)
                     .filter(|kind| *kind != materialcraft_core::ValueType::String)
@@ -76,29 +77,32 @@ pub(super) fn evaluate(
     }
 
     if context.scope.uses_seed_words() && !instruction.literal {
-        // Runtime scalar seed sums add the storage words. A float-to-integer cast retains the floored float's bits.
+        // Runtime seeds use storage words for sums and floored casts
         match (op, arguments) {
             ("add", [Value::Int(left), Value::Int(right)]) => return Ok(Value::Int(left.wrapping_add(*right))),
             ("add", [Value::Float(left), Value::Float(right)]) => {
                 let sum = f32::from_bits(left.to_bits().wrapping_add(right.to_bits()));
                 return Ok(Value::Float(super::arithmetic::flush_subnormal(sum)));
             }
+
             ("toint1", [Value::Float(value)]) => {
-                // Rounding a signaling NaN quiets it and preserves the seed payload.
+                // Rounding a signaling NaN quiets it and preserves the seed payload
                 let word = if value.is_nan() { value.to_bits() | 0x0040_0000 } else { value.floor().to_bits() };
                 return Ok(Value::Int(word as i32));
             }
+
             _ => {}
         }
     }
 
-    // A folded scalar cast interprets the 32-bit word as unsigned. Vector casts use signed lanes.
+    // Only a folded scalar cast interprets the word as unsigned
     if op == "tofloat"
         && instruction.literal
         && let Value::Int(value) = first()?
     {
         return Ok(Value::Float(*value as u32 as f32));
     }
+
     if op.starts_with("to") || op.contains("vector") || op.contains("swizzle") {
         return super::vector::evaluate(op, arguments, instruction.value.as_ref());
     }
@@ -119,7 +123,7 @@ pub(super) fn evaluate(
             let name = name()?;
             let defined = match bindings {
                 Some((call, assignments)) if super::SystemVariable::named(name).is_none() => call.is_defined(name, assignments),
-                _ => context.variable(name, variables)?.is_some(),
+                _ => context.variable(name, variables, None)?.is_some(),
             };
             Value::Bool(defined)
         }

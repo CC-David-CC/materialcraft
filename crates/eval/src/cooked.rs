@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 /// Results of a cook, by node
 #[derive(Clone, Debug, Default)]
 pub struct Cooked {
+    /// FX-Map allowance used to produce these results, including failed previews
+    pub pattern_budget: materialcraft_nodes::pattern::PatternBudget,
     /// Derived planes for packed graph outputs. Shared while these cooked pixels are retained.
     pub material_planes: BTreeMap<(NodeId, &'static str), Result<crate::NodeOutput, String>>,
     pub nodes: BTreeMap<NodeId, NodeResult>,

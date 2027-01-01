@@ -61,7 +61,6 @@ pub(crate) const EXPLORER_IMPORT: &[Row] =
     &[sub(PACKAGE, "Import", "Bitmap", "file.importBitmap", None), sub(PACKAGE, "Import", "Vector graphics", "file.importVector", None)];
 pub(crate) const EXPLORER_RESOURCE: &[Row] = &[it(RESOURCE, "Add to graph", "graph.resource.add", None)];
 
-pub(crate) const EXPLORER_SEND_TO: &[Row] = &[sub(PACKAGE, "Send to", "TextureCraft", "file.sendToTextureCraft", None)];
 /// Explorer actions that wrap engine commands or the operating system: computing every output,
 /// showing the package file and opening the packages it depends on
 pub(crate) const EXPLORER_COMPUTE: &str = "ui.explorer.computeOutputs";
@@ -81,10 +80,7 @@ const PACKAGE_PARTS: &[&[Row]] = &[
         it(PACKAGE, "Save as...", "file.saveAs", None),
         it(PACKAGE, "Save a copy as...", "file.saveCopyAs", None),
         sep(PACKAGE),
-        it(PACKAGE, "Export material...", "file.exportMaterial", None),
-    ],
-    EXPLORER_SEND_TO,
-    &[
+        it(PACKAGE, "Export MCMAT...", "file.exportMaterial", None),
         sep(PACKAGE),
         it(PACKAGE, "Copy", "explorer.copy", None),
         it(PACKAGE, "Paste", "explorer.paste", None),
@@ -113,7 +109,7 @@ pub(crate) const EXPLORER_GRAPH: &[Row] = &[
     it(GRAPH, "Compute Outputs", EXPLORER_COMPUTE, None),
     it(GRAPH, "Export outputs...", EXPLORER_EXPORT_OUTPUTS, None),
     it(GRAPH, "Export as MaterialX...", EXPLORER_EXPORT_MATERIALX, None),
-    it(GRAPH, "Export material...", EXPLORER_EXPORT_MATERIAL, None),
+    it(GRAPH, "Export MCMAT...", EXPLORER_EXPORT_MATERIAL, None),
 ];
 
 const FILE_OPEN: &[Row] = &[
@@ -142,7 +138,6 @@ const TRANSFERS: &[Row] = &[
     it("File", "Import vector graphics...", "file.importVector", None),
     it("File", "Export outputs...", "ui.export", Some("Ctrl+B")),
     it("File", "Export material...", "file.exportMaterial", None),
-    it("File", "Send to TextureCraft", "file.sendToTextureCraft", None),
     #[cfg(target_arch = "wasm32")]
     sep("File"),
 ];
@@ -177,7 +172,6 @@ const MAIN: &[Row] = &[
     it("Windows", "3D View", "ui.view.3d", None),
     it("Windows", "2D View", "ui.view.2d", None),
     it("Windows", "Library", "ui.view.library", None),
-    it("Windows", "History", "ui.view.history", None),
     it("Help", "Tutorials...", "ui.help.tutorials", None),
     it("Help", "Release notes...", "ui.help.releaseNotes", None),
     it("Help", "Technical requirements...", "ui.help.requirements", None),
@@ -240,7 +234,7 @@ const COMMAND_PARTS: &[&[Row]] = &[FILE_OPEN, SAVES, FILE_CLOSE, TRANSFERS, MAIN
 pub const CATALOG: &[Row] = &joined::<{ total(COMMAND_PARTS) }>(COMMAND_PARTS);
 
 /// Old settings can still contain key or pointer bindings for these removed actions.
-pub(crate) const RETIRED_COMMANDS: &[&str] = &["ui.pluginManager", "ui.help.shortcuts"];
+pub(crate) const RETIRED_COMMANDS: &[&str] = &["ui.pluginManager", "ui.help.shortcuts", "ui.view.history"];
 
 fn is_ui(id: &str) -> bool {
     id.starts_with("ui.") && !RETIRED_COMMANDS.contains(&id)

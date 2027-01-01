@@ -34,7 +34,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  credits:
+    if: github.event_name != 'release' && inputs.flatpak-oci-tag == ''
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: storytold/craft-common-actions/.github/workflows/refresh-contributors.yml@main
   release:
+    needs: credits
     if: github.event_name != 'release' && inputs.flatpak-oci-tag == ''
     permissions:
       contents: write
@@ -46,6 +53,7 @@ jobs:
       dry-run: ${{ github.event_name == 'schedule' }}
       # Build and sign the Flatpak OCI layout, but push it only from the flatpak-oci job below.
       stage-flatpak-oci: true
+      contributors-artifact: ${{ needs.credits.outputs.artifact-name }}
       app-name: materialcraft
       app-title: "MaterialCraft"
       craft-fonts-ref: c1db6d1a8ed772191241c3d185e2104be84d8691

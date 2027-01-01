@@ -119,14 +119,16 @@ fn publishes_the_graph_chosen_in_the_dialog() {
     other.folder = "Materials".into();
     harness.state_mut().session.pkg.graphs.push(other);
     harness.run_steps(5);
-    open_from_the_graph_menu(&mut harness, "Export material...");
+
+    open_from_the_graph_menu(&mut harness, "Export MCMAT...");
     pick(&mut harness, "Root graph", "Materials/Chosen");
     harness.state_mut().ui.export_draft.as_mut().unwrap().material.archive = archive.to_string_lossy().into_owned();
     harness.get(By::new().role(Role::Button).label("Export")).click();
-    // The queue runs on the app's inline jobs: the archive is written within the frames that drain the result
+
+    // Inline jobs publish the archive when the next frames drain the queue
     harness.run_steps(5);
+
     assert!(archive.exists(), "the export wrote the archive");
-    // The app hands its toasts to the notice center, which shows them
     assert!(harness.query_all_by_label_contains("Material exported").next().is_some(), "the finished export toasts");
     let (package, entry) = materialcraft_engine::formats::material::read_material(&std::fs::read(archive).unwrap()).unwrap();
     assert_eq!(package.graph(entry).unwrap().sbs_path(), "Chosen");

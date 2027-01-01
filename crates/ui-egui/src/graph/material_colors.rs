@@ -3,7 +3,7 @@
 use craft_theme::{Rgba, Tokens};
 use craft_ui::style::{StyleCx, TokenGroup};
 
-// Definitions on the same line share a default swatch and keep their individual theme tokens.
+// Shared swatches retain individual theme tokens
 macro_rules! node_palette {
     ($($($field:ident)|+: ($r:literal, $g:literal, $b:literal) => $graphite:literal),+ $(,)?) => {
         #[derive(Clone, Debug, TokenGroup)]
@@ -41,6 +41,15 @@ macro_rules! node_palette {
                     $($($field: rgb($graphite),)+)+
                     ..Self::derive(cx.tokens)
                 };
+
+                if cx.mode() == craft_theme::Mode::Light {
+                    const LIGHT_IO_HEADER: Rgba = rgb(0x7847ad);
+                    palette.input_color = LIGHT_IO_HEADER;
+                    palette.input_grayscale = LIGHT_IO_HEADER;
+                    palette.input_value = LIGHT_IO_HEADER;
+                    palette.output = LIGHT_IO_HEADER;
+                }
+
                 if cx.tokens.groups().entries().next().is_some() {
                     craft_theme::TokenGroup::overlay(&mut palette, cx.tokens.groups());
                 }

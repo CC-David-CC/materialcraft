@@ -3,7 +3,7 @@
 #
 #   $DIST/materialcraft-<version>-freebsd-x86_64.tar.gz   a /usr/local-style tree:
 #       materialcraft-<version>-freebsd-x86_64/{bin, share/applications, share/icons, share/mime,
-#       share/metainfo, share/doc/materialcraft}
+#       share/metainfo, share/man/man1, share/doc/materialcraft, share/{bash-completion,zsh,fish}}
 #
 # Install by copying the tree's contents into /usr/local:
 #   tar -xzf materialcraft-<version>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local
@@ -104,8 +104,9 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$MATERIALCRAFT_BUILD_DATE/g" \
 cp -R "$ROOT/assets/app-icon/hicolor" "$STAGE/share/icons/"
 copy_docs "$STAGE/share/doc/materialcraft"
 # materialcraft-cli's man pages and shell completions, from its clap definition, written by the
-# example built above (a --skip-build run needs it built too). Under /usr/local, man pages go in
-# man/ and the completions in the directories bash, zsh and fish read there.
+# example built above (a --skip-build run needs it built too). Under /usr/local, FreeBSD 14/15
+# hier(7) puts man pages in share/man/man1/ and completions in the directories bash, zsh and fish
+# read there.
 CLI_DOCS="$CARGO_TARGET_DIR/release/examples/man-and-completions"
 if [[ "$DRY_RUN" = 1 ]]; then CLI_DOCS="$BIN/examples/man-and-completions"; fi
 if [[ ! -x "$CLI_DOCS" ]]; then
@@ -113,9 +114,9 @@ if [[ ! -x "$CLI_DOCS" ]]; then
   exit 1
 fi
 "$CLI_DOCS" "$WORK/cli-docs"
-mkdir -p "$STAGE/man/man1" "$STAGE/share/bash-completion/completions" \
+mkdir -p "$STAGE/share/man/man1" "$STAGE/share/bash-completion/completions" \
   "$STAGE/share/zsh/site-functions" "$STAGE/share/fish/vendor_completions.d"
-install -m 644 "$WORK"/cli-docs/*.1 "$STAGE/man/man1/"
+install -m 644 "$WORK"/cli-docs/*.1 "$STAGE/share/man/man1/"
 install -m 644 "$WORK/cli-docs/materialcraft-cli.bash" "$STAGE/share/bash-completion/completions/materialcraft-cli"
 install -m 644 "$WORK/cli-docs/_materialcraft-cli" "$STAGE/share/zsh/site-functions/_materialcraft-cli"
 install -m 644 "$WORK/cli-docs/materialcraft-cli.fish" "$STAGE/share/fish/vendor_completions.d/materialcraft-cli.fish"
@@ -123,7 +124,7 @@ install -m 644 "$WORK/cli-docs/materialcraft-cli.fish" "$STAGE/share/fish/vendor
 for f in bin/materialcraft bin/materialcraft-cli "share/applications/$APP_ID.desktop" \
   "share/icons/hicolor/256x256/apps/$APP_ID.png" "share/icons/hicolor/scalable/apps/$APP_ID.svg" \
   share/doc/materialcraft/LICENSE-MIT share/doc/materialcraft/LICENSE-APACHE \
-  man/man1/materialcraft-cli.1 share/bash-completion/completions/materialcraft-cli share/zsh/site-functions/_materialcraft-cli \
+  share/man/man1/materialcraft-cli.1 share/bash-completion/completions/materialcraft-cli share/zsh/site-functions/_materialcraft-cli \
   share/fish/vendor_completions.d/materialcraft-cli.fish; do
   if [[ ! -e "$STAGE/$f" ]]; then echo "error: $f is missing from the package" >&2; exit 1; fi
 done

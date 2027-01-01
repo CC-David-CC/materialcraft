@@ -2,8 +2,10 @@
 //! string; what clap can't say alone is a [`UsageError`], printed and exited like clap's own.
 
 mod bad_output_space;
+mod budget_args;
 
 use bad_output_space::BadOutputSpace;
+pub(crate) use budget_args::BudgetArgs;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -12,6 +14,7 @@ use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, FromArgMatches, Parser, Subcommand, ValueEnum};
 use materialcraft_automation::agents::WhenAppClosed;
 use materialcraft_automation::security::{TOKEN_ENV, validate_token};
+use materialcraft_engine::nodes::pattern::PatternBudget;
 use serde_json::{Value, json};
 
 /// The end of the top-level `--help`: library lookup, cooking and exit status.
@@ -23,6 +26,8 @@ const AFTER_HELP: &str = concat!(
     "Single commands cook on the CPU by default. Batches and servers select eligible GPU filters automatically.\n",
     "Set MATERIALCRAFT_COMPUTE=auto to enable automatic selection for one command, gpu to prefer eligible GPU\n",
     "filters even on smaller jobs, or cpu to force CPU cooking.\n\n",
+    "An FX-Map that exceeds its budget fails. Pass --fx-map-budget, or set MATERIALCRAFT_FXMAP_BUDGET, to\n",
+    "raise its limits by a whole-number multiple. Larger budgets can take minutes per image.\n\n",
     "Exit status:\n  0  success\n  1  a command failed\n  2  usage error\n\n",
     "A process ended by a signal exits 128 + the signal number (130 for Ctrl-C), as in the shell.",
 );
@@ -173,6 +178,8 @@ pub(crate) struct RunArgs {
     /// Let -o replace the input
     #[arg(long, requires = "output")]
     pub(crate) in_place: bool,
+    #[command(flatten)]
+    pub(crate) budget: BudgetArgs,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -187,6 +194,8 @@ fn json_value(s: &str) -> Result<Value, BadJson> {
 pub(crate) struct BatchArgs {
     #[arg(value_name = "SCRIPT.JSON")]
     pub(crate) script: PathBuf,
+    #[command(flatten)]
+    pub(crate) budget: BudgetArgs,
 }
 
 /// `new`'s template, one the engine makes.
@@ -315,6 +324,8 @@ pub(crate) struct CookArgs {
     /// Cook at full size instead of the preview size
     #[arg(long)]
     pub(crate) full: bool,
+    #[command(flatten)]
+    pub(crate) budget: BudgetArgs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -399,6 +410,8 @@ pub(crate) struct ExportArgs {
     /// Scales MaterialX displacement (1)
     #[arg(long, value_name = "UNITS", requires = "profile", value_parser = displacement_scale)]
     pub(crate) displacement_scale: Option<f64>,
+    #[command(flatten)]
+    pub(crate) budget: BudgetArgs,
 }
 
 fn output_space(s: &str) -> Result<Assignment, BadOutputSpace> {
@@ -498,6 +511,8 @@ pub(crate) struct RenderArgs {
     /// 3D: displacement depth in scene radii (0.04)
     #[arg(long, value_name = "RADII", value_parser = finite32)]
     pub(crate) displacement: Option<f32>,
+    #[command(flatten)]
+    pub(crate) budget: BudgetArgs,
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -590,6 +605,8 @@ pub(crate) enum UsageError {
     ThreeDFlag { flag: &'static str },
     #[error("MATERIALCRAFT_CONTROL_TOKEN is not a control token of 16 to 1024 printable ASCII characters: fix the variable or pass --token")]
     EnvironmentToken,
+    #[error("MATERIALCRAFT_FXMAP_BUDGET is not a whole number from 1 to {}: fix the variable or pass --fx-map-budget", PatternBudget::MAX)]
+    EnvironmentBudget,
     /// `--full` cooks a graph at full size; a material (a `.mcmat`, or `--size`, `--input`, `--preset`) cooks at its own size
     #[error("--full applies to a graph cook: a material cooks at --size, or at its published size")]
     FullNeedsGraph,
@@ -670,6 +687,18 @@ pub(crate) fn published(path: &Path) -> bool {
 impl Command {
     /// The checks clap can't express: what would replace what, and flags the mode doesn't use.
     fn check(&self) -> Result<(), (&'static str, UsageError)> {
+        let budget = match self {
+            Command::Run(a) => Some(("run", &a.budget)),
+            Command::Batch(a) => Some(("batch", &a.budget)),
+            Command::Cook(a) => Some(("cook", &a.budget)),
+            Command::Export(a) => Some(("export", &a.budget)),
+            Command::Render(a) => Some(("render", &a.budget)),
+            _ => None,
+        };
+        if let Some((name, budget)) = budget {
+            budget.resolve().map_err(|e| (name, e))?;
+        }
+
         match self {
             // Reject `--full` before opening a material that can cook only at its own size
             Command::Cook(a) if a.full && (published(&a.input) || a.size.is_some() || !a.inputs.is_empty() || a.preset.is_some()) => {

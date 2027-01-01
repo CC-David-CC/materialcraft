@@ -210,6 +210,77 @@ fn integer_input_and_slider_track_both_update_the_node() {
 }
 
 #[test]
+fn wheel_over_2d_zooms_after_enter_in_properties() {
+    let (mut harness, id) = harness(false);
+    let zoom = harness.state().ui.image_camera.zoom;
+
+    wheel_over_preview(&mut harness, id, "2D view");
+
+    assert!(harness.state().ui.image_camera.zoom > zoom);
+}
+
+#[test]
+fn wheel_over_3d_zooms_after_enter_in_properties() {
+    let (mut harness, id) = harness(false);
+    let distance = harness.state().session.view3d.distance;
+
+    wheel_over_preview(&mut harness, id, "3D view");
+
+    assert!(harness.state().session.view3d.distance < distance);
+}
+
+#[test]
+fn wheel_over_the_focused_number_still_edits_it() {
+    let (mut harness, id) = harness(false);
+    let before = seed(harness.state(), id);
+
+    enter_seed(&mut harness);
+    wheel_up(&mut harness);
+
+    assert!(seed(harness.state(), id) > before);
+}
+
+fn seed(app: &MaterialCraftApp, id: NodeId) -> i32 {
+    app.session.graph().unwrap().node(id).unwrap().base.seed
+}
+
+fn enter_seed(harness: &mut Harness<'static, MaterialCraftApp>) {
+    for _ in 0..2 {
+        harness.get_by_role_and_label(egui::Role::SpinButton, "Random seed").click();
+        harness.step();
+    }
+
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
+}
+
+fn wheel_up(harness: &mut Harness<'static, MaterialCraftApp>) {
+    assert!(harness.get_by_role_and_label(egui::Role::SpinButton, "Random seed").is_focused());
+
+    harness.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 3.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(3);
+}
+
+fn wheel_over_preview(harness: &mut Harness<'static, MaterialCraftApp>, id: NodeId, view: &str) {
+    enter_seed(harness);
+    let before = seed(harness.state(), id);
+    let revision = harness.state().session.revision();
+
+    harness.get_by_role_and_label(egui::Role::Canvas, view).hover();
+    harness.run_steps(2);
+    wheel_up(harness);
+
+    assert_eq!(seed(harness.state(), id), before);
+    assert_eq!(harness.state().session.revision(), revision);
+}
+
+#[test]
 fn a_negative_decimal_can_be_typed_across_frames() {
     let separator = decimal_separator().to_string();
     let (mut harness, node_id) = harness(false);

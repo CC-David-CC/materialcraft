@@ -46,6 +46,12 @@ pub(crate) async fn cook_node<'a>(
     let (input_ports, output_ports) = prepared.ports(node.id);
     let definition = find(&node.def);
 
+    // Only patterns and their enclosing instances need separate cache entries per allowance
+    let custom_budget = options.pattern_budget != Default::default();
+    let budget_mask = |producer: &Node| {
+        if custom_budget && matches!(producer.def.as_str(), "fx_map" | "graph_instance") { hash_of(&("pattern budget", options.pattern_budget)) } else { 0 }
+    };
+
     // Gather inputs by port order, with their keys
     let mut sources = Vec::new();
     let mut input_formats = Vec::new();
@@ -69,7 +75,18 @@ pub(crate) async fn cook_node<'a>(
         let source = connection.and_then(|connection| {
             let result = cooked.nodes.get(&connection.from)?;
             let index = prepared.ports(connection.from).1.iter().position(|output| output.id == connection.from_port)?;
-            Some((result.outputs.get(index)?, result.key ^ hash_of(&index), result.output_base(index)?))
+
+            // Keep error images distinct from the pixels a larger allowance can produce
+            // Undo the budget mask on successful inputs so downstream mip selection stays stable
+            let texture_key = if result.error.is_some() {
+                hash_of(&("error image", result.key))
+            } else if custom_budget {
+                result.key ^ budget_mask(prepared.index.node(connection.from)?)
+            } else {
+                result.key
+            };
+
+            Some((result.outputs.get(index)?, texture_key ^ hash_of(&index), result.output_base(index)?))
         });
         input_keys.push(source.as_ref().map_or(0, |(_, key, base)| {
             // Instance ports can inherit their displayed extent from any of the caller's inputs
@@ -88,6 +105,7 @@ pub(crate) async fn cook_node<'a>(
                     if let NodeOutput::DeviceValue(device) = output {
                         record_readback(device.take_readback_bytes(), options);
                     }
+
                     if let Some(value) = value.filter(|value| materialcraft_core::ValueType::of(value) == Some(expected)) {
                         value.clone()
                     } else {
@@ -124,6 +142,7 @@ pub(crate) async fn cook_node<'a>(
                     };
                 }
             }
+
             let stored = source.and_then(|(output, _, base)| output.material_input(base.format));
             let image = wired.as_ref().map(|input| (input.image, input.format)).or(stored);
             sources.push(image.map(|(input, _)| input));
@@ -260,6 +279,7 @@ pub(crate) async fn cook_node<'a>(
     if matches!(node.def.as_str(), "blur" | "emboss") {
         variables.to_mut().insert("$pixelsize".into(), Value::Float2(base.pixel_size));
     }
+
     let variables = &variables;
     let bindings = BoundVariables { values: variables, fixed: &fixed, assigned_integers: &assigned_integers };
 
@@ -377,6 +397,7 @@ pub(crate) async fn cook_node<'a>(
             key = hash_of(&(key, binding, graph.input_images_linear.contains(&name), graph.input_images_from_file.contains(&name)));
         }
     }
+
     let instance_input_key = key;
     if options.previous_sampling.is_some() && !node.disabled {
         if node.def == "graph_instance" {
@@ -385,6 +406,8 @@ pub(crate) async fn cook_node<'a>(
             key = sampling.stamp(previous, node.id, key, &input_keys[offset..], &mut base_level_only);
         }
     }
+
+    key ^= budget_mask(node);
     let (hit, _pending) = reuse.lookup(key, cache);
     if let Some(mut outputs) = hit {
         // The caller owns the seed on every port even when a child's pixels are invariant
@@ -506,9 +529,11 @@ pub(crate) async fn cook_node<'a>(
             if let Some(work) = options.device_work {
                 work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
             }
+
             if let Some(count) = options.gpu_progress {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+
             let fallback_inputs: Vec<_> = sources
                 .iter()
                 .filter(|_| executor.retain_host_fallback())
@@ -536,6 +561,7 @@ pub(crate) async fn cook_node<'a>(
                 fallback_variables
                     .extend(getters.chain(["$sizelog2", "$randomseed"]).filter_map(|name| variables.get_key_value(name).map(|(k, v)| (k.clone(), v.clone()))));
             }
+
             let image = MaterialImage::from_compute(options.blur_executor, [w, h], kind, format, plane, move || {
                 for (name, program) in fallback_programs {
                     crate::parameter_function::restore_scalar(definition, &name, &program, &fallback_variables, base.size, &mut fallback_parameters).ok()?;
@@ -581,6 +607,7 @@ pub(crate) async fn cook_node<'a>(
             return result;
         }
     }
+
     if cancelled() {
         return fail("cook cancelled".into(), key);
     }
@@ -631,6 +658,7 @@ pub(crate) async fn cook_node<'a>(
         if let Some(work) = options.device_work {
             work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
         }
+
         if let Some(count) = options.gpu_progress {
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -775,6 +803,7 @@ pub(crate) async fn cook_node<'a>(
             if let Some(work) = options.device_work {
                 work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
             }
+
             if let Some(count) = options.gpu_progress {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
@@ -833,9 +862,11 @@ pub(crate) async fn cook_node<'a>(
         .await
         .map(|instance| {
             if let Some((child, outputs)) = instance.sampling {
-                key = hash_of(&(instance_input_key, outputs));
-                sampling.record_instance(node.id, instance_input_key, key, child);
+                let output_key = hash_of(&(instance_input_key, outputs));
+                sampling.record_instance(node.id, instance_input_key, output_key, child);
+                key = output_key ^ budget_mask(node);
             }
+
             let (values, bases): (Vec<_>, Vec<_>) = instance.ports.into_iter().unzip();
             output_bases = Some(bases.into());
             values
@@ -846,6 +877,7 @@ pub(crate) async fn cook_node<'a>(
         {
             *image = filtered;
         }
+
         let store_inputs = match base.format {
             OutputFormat::F16 => matches!(node.def.as_str(), "blend" | "fx_map" | "levels" | "sharpen" | "blur"),
             OutputFormat::F32 => node.def == "blur",
@@ -868,6 +900,7 @@ pub(crate) async fn cook_node<'a>(
                 }
             }
         }
+
         let context = CookContext {
             input_formats: &input_formats,
             format: base.format,
@@ -890,6 +923,7 @@ pub(crate) async fn cook_node<'a>(
                     if let Some(work) = options.device_work {
                         work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
                     }
+
                     if let Some(count) = options.gpu_progress {
                         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -900,7 +934,7 @@ pub(crate) async fn cook_node<'a>(
         } else if matches!(node.def.as_str(), "fx_map" | "pixel_processor") {
             let pattern = node.def == "fx_map";
             let drawing = if pattern {
-                materialcraft_nodes::pattern::cook_with_material_inputs(
+                materialcraft_nodes::pattern::cook_within_budget(
                     &context,
                     &base_level_only,
                     bound_image,
@@ -908,6 +942,7 @@ pub(crate) async fn cook_node<'a>(
                     &pattern_inputs.iter().map(Option::as_deref).collect::<Vec<_>>(),
                     options.blur_executor,
                     options.cancel,
+                    options.pattern_budget,
                 )
             } else if calls.sliced() && options.blur_executor.is_none() {
                 materialcraft_nodes::function::pixel_processor_sliced(&context, proceed).await.map(|(image, bound)| (ComputedImage::Host(image), bound, None))
@@ -917,11 +952,13 @@ pub(crate) async fn cook_node<'a>(
             for input in pattern_inputs.iter().flatten() {
                 record_readback(input.take_download_bytes(), options);
             }
+
             drawing.map(|(image, reads_input, execution)| {
                 if let Some(execution) = execution {
                     if let Some(work) = options.device_work {
                         work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
                     }
+
                     if let Some(count) = options.gpu_progress {
                         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -932,6 +969,7 @@ pub(crate) async fn cook_node<'a>(
                 if reads_input && !bound_image {
                     output_bases = Some(Arc::from([crate::ResolvedBaseParameters { bound_image: true, ..base }]));
                 }
+
                 let output = match image {
                     ComputedImage::Host(image) => NodeOutput::Image(crate::output_precision::apply(image, base.format)),
                     ComputedImage::Device(plane) => {
@@ -940,6 +978,7 @@ pub(crate) async fn cook_node<'a>(
                         let variables = bindings.values.clone();
                         let fixed = bindings.fixed.to_vec();
                         let assigned_integers = bindings.assigned_integers.to_vec();
+                        let pattern_budget = options.pattern_budget;
                         let device_only = pattern && options.blur_executor.is_some_and(|executor| executor.require_fx_map_gpu());
                         let pattern_inputs: Vec<_> =
                             pattern_inputs.iter().filter(|_| !device_only).map(|input| input.as_ref().map(|image| image.retry_input())).collect();
@@ -962,7 +1001,7 @@ pub(crate) async fn cook_node<'a>(
                                 vars: &bindings,
                             };
                             let result = if pattern {
-                                materialcraft_nodes::pattern::cook_with_material_inputs(
+                                materialcraft_nodes::pattern::cook_within_budget(
                                     &context,
                                     &base_level_only,
                                     bound_image,
@@ -970,6 +1009,7 @@ pub(crate) async fn cook_node<'a>(
                                     &pattern_inputs.iter().map(Option::as_deref).collect::<Vec<_>>(),
                                     None,
                                     None,
+                                    pattern_budget,
                                 )
                                 .and_then(|(image, bound, _)| Ok((image.into_host().ok_or("pattern rasterizer returned no host image")?, bound)))
                             } else {
@@ -1000,10 +1040,12 @@ pub(crate) async fn cook_node<'a>(
                         if let Some(work) = options.device_work {
                             work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, adapter);
                         }
+
                         if let Some(count) = options.gpu_progress {
                             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
+
                     if options.cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
                         return Err("cook cancelled".into());
                     }
@@ -1077,10 +1119,12 @@ pub(crate) async fn cook_node<'a>(
                 let mut work = work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 *work.host_images.entry(node.def.clone()).or_default() += 1;
             }
+
             let outputs = Arc::new(outputs);
             let base = output_bases.as_deref().and_then(|ports| ports.first()).copied().unwrap_or(base);
             NodeResult { base, base_values, parameters, outputs, output_bases, error: None, ms: (now_ms() - started_ms) as f32, key, cached: false, gpu }
         }
+
         Ok(outputs) => fail(format!("`{}` made {} images for {} outputs", node.def, outputs.len(), output_ports.len()), key),
         Err(error) => fail(error, key),
     };

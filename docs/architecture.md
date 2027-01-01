@@ -41,10 +41,11 @@ the formats are stable, a separate change can move reusable definitions into `cr
 
 ### Rust source compatibility
 
-Two public structs carry new data. Code that builds them with struct literals needs to supply the new fields.
+Code that builds these public structs with struct literals needs to supply the new fields.
 
 - For a manually named node, set `Node::automatic_output_label` to `false`. Use `Node::new(id, def, pos)` for the default. Set the flag to `true` only for a generated output label that may display its channel name. Older saved nodes default to `false`.
 - When constructing `Cooked`, set `graph_base_error` to `None` for a successful graph or `Some((parameter, message))` for a failing graph driver. `Cooked::default()` starts without a driver error.
+- In a `Cooked` literal, set `pattern_budget` to the FX-Map allowance used for the cook, including failed previews. `Cooked::default()` and `Options::new` use the ordinary allowance.
 
 The public thumbnail types still accept `NodeThumb { cook, port }` and `NodeFace { image }`. Card previews use a separate internal store to keep the previous picture while a replacement renders. `UiState::new_graph_grouping` accepts `Some("package")`, `Some("folder")` or `None`. Settings serialize the folder choice as `"directory"`.
 
@@ -104,11 +105,13 @@ whose last input is ready. Independent nodes share reservations for in-flight co
 `node_execution` handles a single node. Parameter resolution, graph instances, value execution, output collection and cache
 keys have separate modules. The index lives only for the cook, so it needs no invalidation protocol.
 
-Function execution shares one interpreter. Pixel Processor borrows the caller's variables and keeps
-assignments in its per-pixel state. Pure arithmetic that reads a single position coordinate reuses
-the resulting row or column. Random draws, sampling, calls and stateful functions keep their
-per-pixel evaluation. Ordinary function evaluation retains the full environment for callers such
-as FX-Map that read the resulting variables.
+Function execution shares one interpreter. Nested calls borrow wired arguments, defaults and
+enclosing variables. Each call stores its own assignments. Pixel Processor keeps this state per
+pixel and can reuse a row or column for pure arithmetic that reads one position coordinate.
+On the native GPU, the compiler can inline bounded, pure calls and resolve uniform branches
+before emitting the pixel shader. It checks image formats and arithmetic bounds on each cook.
+Unsupported programs use the interpreter. Ordinary function evaluation retains the full
+environment for callers such as FX-Map that read the resulting variables.
 
 Generators take the graph's parent size and filters take their main input's size. Each node can
 apply a power-of-two offset or specify absolute dimensions. Editing, the 2D view, 3D material maps
@@ -474,8 +477,10 @@ round trips. Rendering uses Hurst octave attenuation `2^(-roughness * quadrant_d
 pattern's opacity, including alpha blending, while retaining the background. Switch, Iterate and
 Dot nodes do not increase that depth. Omitted roughness stays neutral for existing documents.
 This is an independent depth-weighting model; exact external-runtime pixel parity is unverified.
-The traversal budget permits full 512-by-512 quadtrees while retaining a 1,048,576-visit ceiling
-and the separate raster sample budget. Levels channel controls and FX-Map background functions
+The default traversal budget of 1,048,576 visits permits full 512-by-512 quadtrees.
+The [command line](control-protocol.md#command-line) can raise the traversal, repetition and
+raster sample budgets for each FX-Map. Resident GPU raster counters retain their ordinary limits.
+Levels channel controls and FX-Map background functions
 can return either a scalar or Float4; scalar backgrounds keep opaque alpha. Other vector
 parameters retain exact output-type checks. Library conversion qualifies known bare standard
 function calls through an existing declared dependency, preserving local definitions and explicit

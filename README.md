@@ -265,10 +265,18 @@ Current prebuilt FreeBSD release packages require FreeBSD 15.1 or later. They ar
 
 | Format | x86_64 | aarch64 (ARM64) | Notes |
 |---|---|---|---|
-| Package (`pkg`) | `materialcraft-<ver>-freebsd-x86_64.pkg` | `materialcraft-<ver>-freebsd-aarch64.pkg` | Install with `pkg install ./materialcraft-<ver>-freebsd-<arch>.pkg`; pulls runtime dependencies from FreeBSD ports |
-| Tarball | `materialcraft-<ver>-freebsd-x86_64.tar.gz` | `materialcraft-<ver>-freebsd-aarch64.tar.gz` | `/usr/local`-style tree; unpack with `tar -xzf <file> --strip-components 1 -C /usr/local` |
+| Package (`pkg`) | `materialcraft-<ver>-freebsd-x86_64.pkg` | `materialcraft-<ver>-freebsd-aarch64.pkg` | Install with `pkg install ./materialcraft-<ver>-freebsd-<arch>.pkg`. This also installs the runtime dependencies. |
+| Tarball | `materialcraft-<ver>-freebsd-x86_64.tar.gz` | `materialcraft-<ver>-freebsd-aarch64.tar.gz` | Unpack with `tar -xzf materialcraft-<ver>-freebsd-<arch>.tar.gz --strip-components 1 -C /usr/local`. |
 
-Native Open/Save file dialogs on FreeBSD use the freedesktop desktop portal. On minimal desktops or window managers, install `xdg-desktop-portal` and a backend for your environment (such as `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`).
+Run the install command as root from the download directory. Replace `<ver>` with the release version and `<arch>` with `x86_64` or `aarch64`.
+
+Extracting the tarball only copies files into `/usr/local`. Before launching MaterialCraft, install the runtime dependencies as root.
+
+```sh
+pkg install dbus fontconfig libX11 libXcursor libXi libglvnd libxkbcommon mesa-dri mesa-libs vulkan-loader wayland
+```
+
+For native Open and Save dialogs on a minimal desktop or window manager, install `xdg-desktop-portal` and a backend for your environment. Use `xdg-desktop-portal-gtk` for GTK or `plasma6-xdg-desktop-portal-kde` for Plasma 6.
 
 ### Web (WebAssembly)
 

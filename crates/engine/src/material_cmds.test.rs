@@ -157,6 +157,35 @@ fn rejects_missing_ambiguous_and_uncookable_materials() {
 }
 
 #[test]
+fn material_overrides_follow_the_same_authored_limits_as_the_graph_editor() {
+    for (clamp, requested, expected) in [(true, 16, 8), (true, 0, 1), (true, 5, 5), (false, 16, 16)] {
+        let mut session = fixture();
+        let input = json!({"id":"scale", "default":Value::Int(4), "min":1, "max":8, "clamp":clamp});
+        execute(&mut session, "graph.exposed.add", &input).unwrap();
+
+        // A preset saved before the range changed keeps its stored value
+        session.graph_mut().unwrap().presets[0].values.insert("scale".into(), Value::Int(12));
+        let graph = session.graph().unwrap();
+        let settings = json!({"preset":"Dark", "values":{"scale":requested}});
+
+        let options = MaterialOptions::from_params(graph, &settings, material_bake::read_input).unwrap();
+
+        assert_eq!(graph.input_value("scale"), Some(&Value::Int(4)));
+
+        let preset = MaterialOptions::from_params(graph, &json!({"preset":"Dark"}), material_bake::read_input).unwrap();
+        execute(&mut session, "graph.preset.apply", &json!({"name":"Dark"})).unwrap();
+
+        assert_eq!(session.graph().unwrap().input_value("scale"), Some(&Value::Int(12)));
+        assert_eq!(preset.values["scale"], Value::Int(12));
+
+        execute(&mut session, "graph.exposed.set", &json!({"id":"scale", "value":requested})).unwrap();
+
+        assert_eq!(session.graph().unwrap().input_value("scale"), Some(&Value::Int(expected)));
+        assert_eq!(options.values["scale"], Value::Int(expected), "clamp={clamp}, requested={requested}");
+    }
+}
+
+#[test]
 fn preset_values_apply_before_explicit_overrides() {
     let s = fixture();
     let options = MaterialOptions::from_params(s.graph().unwrap(), &json!({"preset":"Dark"}), |path| {
@@ -498,9 +527,9 @@ fn material_resize_uses_overridden_size_expression_without_editing_the_document(
         label: "Axes".into(),
         default: Value::Int2([4, 5]),
         connectable: false,
-        min: 0.0,
-        max: 13.0,
-        clamp: false,
+        min: 4.0,
+        max: 6.0,
+        clamp: true,
         step: None,
         editor: None,
         description: String::new(),
@@ -517,6 +546,12 @@ fn material_resize_uses_overridden_size_expression_without_editing_the_document(
     let image = cooked.image(output.id, 0).unwrap();
 
     assert_eq!((image.width(), image.height()), (64, 16), "resize must preserve the overridden aspect ratio");
+
+    // Clamping [7, 3] to [6, 4] before sizing preserves the expected aspect ratio
+    let settings = json!({"size":64, "values":{"axes":[7,3]}});
+    let report = material_bake::cook(&session, &settings, material_bake::read_input).unwrap();
+
+    assert_eq!(report["outputs"][0]["size"], json!([image.width(), image.height()]));
     assert_eq!(session.pkg, before);
 }
 

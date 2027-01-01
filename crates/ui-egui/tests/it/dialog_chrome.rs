@@ -346,6 +346,18 @@ fn review_app_windows(h: &mut Harness<'static, MaterialCraftApp>) {
     assert!(missing.is_empty(), "expected open surfaces were absent: {missing:?}");
 }
 
+/// A detached graph view draws its own title tab. Its tooltip is the shared one, which the accessibility tree names.
+#[test]
+fn a_detached_graph_tab_names_its_graph_in_a_tooltip() {
+    let mut h = unsaved_app();
+    click(&mut h, Role::Button, "Undock New_graph - Graph");
+    let tab = h.get_by_role_and_label(Role::Tab, "New_graph - Graph").rect();
+    h.hover_at(tab.center());
+    h.run_steps(8);
+
+    assert!(h.query_by_role_and_label(Role::Tooltip, "New_graph - Graph").is_some(), "the tab's tooltip is missing or unnamed");
+}
+
 fn click(h: &mut Harness<'static, MaterialCraftApp>, role: Role, name: &str) {
     h.get_by_role_and_label(role, name).click();
     h.run_steps(5);

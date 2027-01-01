@@ -3,6 +3,7 @@ use materialcraft_core::OutputFormat;
 use rayon::prelude::*;
 use std::sync::Arc;
 
+use super::PatternBudget;
 use super::{
     bitmap, blend,
     coordinates::PixelPlanes,
@@ -39,15 +40,16 @@ pub(super) struct RasterWork {
     mipmaps: bitmap::Mipmaps,
 }
 
-pub(super) fn limits(width: u32, height: u32) -> (u64, u64) {
+pub(super) fn limits(width: u32, height: u32, budget: PatternBudget) -> (u64, u64) {
     let (width, height) = craft_texture::clamp_size(width, height);
     let pixels = u64::from(width) * u64::from(height);
-    (REFERENCE_SAMPLES * pixels.max(REFERENCE_PIXELS) / REFERENCE_PIXELS, MAX_STAMP_COPIES)
+
+    (budget.raster(REFERENCE_SAMPLES * pixels.max(REFERENCE_PIXELS) / REFERENCE_PIXELS), budget.raster(MAX_STAMP_COPIES))
 }
 
 impl RasterWork {
-    pub fn new(width: u32, height: u32) -> Self {
-        let (samples_left, copies_left) = limits(width, height);
+    pub fn new(width: u32, height: u32, budget: PatternBudget) -> Self {
+        let (samples_left, copies_left) = limits(width, height, budget);
         Self { background: None, device_background: None, device_execution: None, streaming: false, samples_left, copies_left, mipmaps: bitmap::Mipmaps::new() }
     }
 
@@ -220,7 +222,8 @@ fn draw(
 
     let mut traversal = groups.iter().flat_map(DrawRun::draws);
     let mut ordered = Vec::new();
-    // A runtime image selector reserves the wired slots in port order. Fixed slots acquire their ranks on first use.
+
+    // Runtime image selectors use port order while fixed slots take ranks on first use
     let mut bitmap_ranks = if runtime_image_selector { std::array::from_fn(|index| 256 + index as i32) } else { [0; crate::MAX_IMAGE_INPUTS] };
     let mut next_rank = 256;
     let mut draw_order = |stamp: &PatternStamp| {
@@ -239,14 +242,19 @@ fn draw(
         (rank, filtering, stamp.blend != 0)
     };
     if !traversal.clone().map(|(stamp, _)| draw_order(stamp)).is_sorted() {
-        // Assign the remaining ranks in traversal order before the sort compares stamps.
+        // Mixed runs need one sort entry per draw, including split stamps
+        ordered.reserve_exact(traversal.clone().count());
+
+        // Assign remaining ranks before the sort compares stamps
         for draw in traversal.by_ref() {
             draw_order(draw.0);
             ordered.push(draw);
         }
-        // Each shape or bitmap slot draws by filter, then additive before the other blend modes.
+
+        // Draw each filter's additive stamps before the other blend modes
         ordered.sort_by_key(|(stamp, _)| draw_order(stamp));
     }
+
     let mut coverage = RasterBounds::default();
     for (stamp, selection) in traversal.chain(ordered) {
         if plan.as_ref().and_then(|plan| plan.cancel).is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -257,7 +265,7 @@ fn draw(
             return Err("pattern parameters must be finite".into());
         }
 
-        // Check the original center before wrapping can move it back inside the tiling region.
+        // Check the original center before wrapping can move it back inside the tiling region
         if (cull_outside && !tile_region.contains(stamp.center)) || stamp.size.iter().any(|size| size.abs() < MIN_STAMP_SIZE) {
             continue;
         }
@@ -276,18 +284,21 @@ fn draw(
         }
 
         let [red, green, blue, authored_alpha] = stamp.color.map(flush_subnormal);
-        // Flush the stored alpha before a large tint could amplify a subnormal product.
+
+        // Flush the stored alpha before a large tint could amplify a subnormal product
         let alpha = flush_subnormal(authored_alpha * flush_subnormal(opacity));
         let channel_tint = [red * alpha, green * alpha, blue * alpha, alpha].map(flush_subnormal);
         let tinted_offset = matches!(stamp.pattern, 17 | 18);
         let sample_shape = shape::prepare(stamp.pattern, stamp.variation);
 
         let frame = Footprint::new(stamp)?;
-        // The horizontal offset ramp still blends its variation at zero or undefined opacity.
-        // Image stamps can affect the blend at zero opacity, and skip it at undefined opacity.
+
+        // The horizontal ramp still blends its offset at zero or undefined opacity
+        // Image stamps can affect the blend at zero opacity, and skip it at undefined opacity
         if stamp.pattern != 17 && (authored_alpha.is_nan() || (authored_alpha == 0.0 && stamp.pattern < 256)) {
             continue;
         }
+
         let filtering = if stamp.filtering == 0 && stamp.pattern >= 256 && base_level_only.get((stamp.pattern - 255) as usize) == Some(&true) {
             1
         } else {
@@ -316,8 +327,9 @@ fn draw(
 
             let format = context.input_formats.get(index).copied().unwrap_or(if input.integer_sampling() { OutputFormat::U16 } else { OutputFormat::F32 });
             let gradients = frame.gradients(pixel_size, stamp.size);
-            // An automatic read on a texture with only its base level uses bilinear filtering.
-            // The original filter selection still determines the order in which the stamps draw.
+
+            // An automatic read on a texture with only its base level uses bilinear filtering
+            // The original filter selection still determines the order in which the stamps draw
             if plan.is_some() { None } else { Some(bitmap::Sampler::new(input, index, format, filtering, gradients)) }
         } else {
             None
@@ -331,8 +343,9 @@ fn draw(
         if selected == 0 {
             continue;
         }
-        // A streamed draw has already paid for its visit and is submitted exactly once.
-        // Additional tile copies debit the same allowance across every chunk.
+
+        // A streamed draw has already paid for its visit and is submitted exactly once
+        // Additional tile copies debit the same allowance across every chunk
         let charged = if work.streaming { selected - 1 } else { selected };
         work.copies_left = work.copies_left.checked_sub(charged).ok_or("pattern repetition exceeds its budget")?;
         let columns = repeats[0].centers();
@@ -342,10 +355,12 @@ fn draw(
                 if copy == end {
                     break 'rows;
                 }
+
                 copy += 1;
                 if copy <= selection.start {
                     continue;
                 }
+
                 let center = [x_center, y_center];
                 let bounds = render_region.bounds(center, radius, [width, height]);
                 let [[left, right], [top, bottom]] = bounds;
@@ -365,6 +380,7 @@ fn draw(
                 if let Some(sampler) = &mut texture {
                     sampler.start_copy();
                 }
+
                 if let Some(plan) = &mut plan {
                     let planes = match &planes {
                         Some(planes) => StampCoordinates::Planes(planes),
@@ -397,7 +413,7 @@ fn draw(
                             let (foreground, stamp_alpha) = if let Some((sampler, levels)) = bitmap.as_mut() {
                                 let sample = sampler.sample(local, [x, y], planes.as_ref(), levels)?.map(flush_subnormal);
                                 if kind == Kind::Gray {
-                                    // Store coverage before tinting. Its zero then takes the sign of the opacity.
+                                    // Store coverage before tinting so zero takes the opacity sign
                                     let coverage = (sample[0] - 1.0) + 1.0;
                                     ([coverage * alpha; 4], 1.0)
                                 } else {
@@ -431,18 +447,21 @@ fn draw(
                                     if !nonfinite_gray_opacity && !undefined_channel {
                                         return Err("pattern accumulation overflowed".into());
                                     }
-                                    // Each stamp reads the preceding stored result. Only the completed blend saturates.
+
+                                    // Saturate only after all stamps have read the preceding stored result
                                     *target = if target.is_nan() { f32::from_bits(0x7fff_ffff) } else { target.clamp(f32::MIN, f32::MAX) };
                                 }
                             }
                         }
+
                         Ok(())
                     };
                 let stride = width as usize * channels;
                 let pixels = pixels.as_deref_mut().ok_or("missing pattern background")?;
                 let rows = &mut pixels[top as usize * stride..bottom as usize * stride];
-                // A stamp blends into independent rows, but overlapping stamps must finish in order.
-                // Bitmap sampling also updates a per-copy sampler and its shared mip cache.
+
+                // A stamp blends into independent rows, but overlapping stamps must finish in order
+                // Bitmap sampling also updates a per-copy sampler and its shared mip cache
                 const PARALLEL_SAMPLES: u64 = 64 * 1024;
                 if texture.is_none() && samples >= PARALLEL_SAMPLES {
                     rows.par_chunks_mut(stride).enumerate().try_for_each(|row| paint_row(row, None))?;
@@ -496,7 +515,8 @@ mod tests {
     fn increasing_resolution_preserves_allowed_stamp_coverage() {
         for (width, height) in [(2048, 2048), (4096, 4096), (8192, 2048)] {
             let area = u64::from(width) * u64::from(height);
-            let mut work = RasterWork::new(width, height);
+            let mut work = RasterWork::new(width, height, Default::default());
+
             // The same pattern can visit overlapping stamp bounds many times at either resolution
             for _ in 0..32 {
                 work.charge_samples(area).unwrap();

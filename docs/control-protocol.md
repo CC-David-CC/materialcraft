@@ -98,13 +98,13 @@ sample. The tools are listed in [MCP tools](#mcp-tools).
 | `outputs.export {dir, format?, pattern?, depth?, size?, graph?, outputs?, colorSpaces?, profile?, preset?, values?, inputs?, normalFormat?, displacementScale?}` | headless | cook at full size and write the outputs: `size` is the larger side or `[width, height]`, `outputs` lists identifiers (default all), `colorSpaces` maps identifiers to `srgb`, `linear` or `raw` (default by usage) |
 | `material.export {path, graph?}` | headless | write a portable `.mcmat` below the write root |
 | `render {view?, width?, height?, yaw?, pitch?, scene?, node?, port?, full?, tiling?, hq?, displacement?}` | headless | `{width, height, base64, png, mime: "image/png"}`: a PNG of the 3D view or of one node (`png`, the original key, carries the same base64 as `base64`); `hq` is the beauty render (displaced mesh, ray-traced AO, shadowed key light, 3×3 supersampling), `displacement` its depth in scene radii |
-| `ui.inspect {query?, role?, focused?, limit?}` | app | the on-screen widgets (`widgets`, `count`, `truncated`: the window's accessibility tree, filtered by the four keys; absent before the window drew a frame), the UI state (`state`), the held unsaved-changes prompt (`unsaved`: the action it holds, or null), the graph view rectangle, every node's screen rectangle, every port's identifier, display label and screen position, the open subgraph editor with its selected nodes and wires, fps, the toasts on screen (`toasts`: `{text, error}`), the open framework dialogs (`dialogs`: `{id, parent, key, fields}`), and the [capture hooks](#capture-hooks)' fields |
+| `ui.inspect {query?, role?, focused?, limit?}` | app | the on-screen widgets (`widgets`, `count`, `truncated`: the window's accessibility tree, filtered by the four keys; absent before the window drew a frame). The default list shows up to 500 widgets and prioritizes open menus when truncated. An explicit `limit` preserves tree order. The reply also includes the UI state (`state`), the held unsaved-changes prompt (`unsaved`: the action it holds, or null), the graph view rectangle, every node's screen rectangle, every port's identifier, display label and screen position, the open subgraph editor with its selected nodes and wires, fps, the toasts on screen (`toasts`: `{text, error}`), the open framework dialogs (`dialogs`: `{id, parent, key, fields}`), and the [capture hooks](#capture-hooks)' fields |
 | `ui.menu.list` / `ui.menu.invoke {id}` | app | the menu catalog with each item’s current primary shortcut (null when unbound). Invoke behaves like a click. App dialogs, including Preferences, the unsaved-changes prompt, file dialogs and update prompts or result windows disable menu items. `ui.menu.invoke` returns an error naming the blocker. Home and the update installation notice leave the menus available. When a file dialog is the only blocker, commands that show a file dialog stay enabled and have no effect until it closes |
 | `ui.set {...}` | app | recursively merge fields into the UI state; the [capture hooks](#capture-hooks)' keys are applied after the merge |
 | `ui.input {events}` | app | event descriptions run as the framework's input methods, below; replies `null` once the input is processed |
 | `ui.click`, `ui.focus`, `ui.move`, `ui.wheel`, `ui.key`, `ui.type`, `ui.release`, `ui.drop` | app | the framework's synthetic input, below |
 | `ui.dialog.set {dialog, field, value}` or `{dialog, fields: [{field, value}]}`, `ui.dialog.confirm {dialog, choice?}`, `ui.dialog.cancel {dialog}` | app | answer a framework dialog as its controls would; `dialog` is an id from `ui.inspect`'s `dialogs` or `"top"` |
-| `view.screenshot {view?: "3d"\|"2d"}` | app | the 3D or 2D view's shown image: `{base64, png, mime: "image/png", width, height}` in image pixels (`png`, the original key, carries the same base64 as `base64`) |
+| `view.screenshot {view?: "3d"\|"2d"}` | app | The displayed image as `{base64, mime, width, height}` with PNG data and dimensions in pixels. The legacy `png` alias is included when both copies fit the 8 MiB reply. If one copy exceeds the budget or the agent's image limits, the app reduces the image proportionally and reports `sourceWidth` and `sourceHeight` alongside the returned dimensions. |
 | `ui.screenshot {region?}` | app | the whole window, or `region` `[x0, y0, x1, y1]` of it in points, once it has settled: `{base64, mime: "image/png", width, height, pixels_per_point}`. The app has no automation write root, so a `path` is refused |
 | `ui.resize {width, height}` | app | window size in points |
 | `ui.graph.openTab {breadcrumb?}` | app | open a separate view of the current editor or of the indicated breadcrumb (zero-based from the root). Returns `{tab}` with the new view ID |
@@ -351,9 +351,13 @@ A `cache` result can mean that an unchanged card was reused without needing its 
 The editor status bar shows that route for the selected node. While an updated result is pending,
 the selection reads “Awaiting result”. The graph progress shows completed GPU operations,
 including work in nested graphs. The last compute readout shows the graph total after completion.
-Pure scalar Pixel Processor programs that generate normalized grayscale images without input
-image sampling can use native GPU compute. The shared WGSL compiler binds the already resolved
-position-independent values as parameters. Unsupported programs continue through the CPU evaluator.
+Native GPU compute supports pure Pixel Processor programs that produce normalized color or
+grayscale images and full-precision (F32) grayscale images. They can sample normalized images
+and call other functions with wired inputs. Examples include 3D Perlin Noise, 3D Perlin Noise
+Fractal, 3D Ridged Noise Fractal, 3D Simplex Noise, 3D Worley Noise and 3D Linear Gradient.
+Check `gpuOperations.pixel_processor` in `graph.cook` for work inside graph instances.
+Programs with state changes, unsupported arithmetic or calls that exceed the shader limits
+continue through the CPU evaluator.
 Eligible FX-Maps rasterize grayscale and color procedural or image stamps on the native GPU,
 including additive and alpha blending, nearest/bilinear/automatic image filtering and normalized
 or floating point outputs. Connected same-device backgrounds and image stamps stay resident;
@@ -1125,13 +1129,21 @@ when a signal ends the process. Errors are `error: <message>` on stderr. `--vers
 and no arguments print the help on stderr and exit 2. The listings (`info`, `commands`, `nodes`, `cook`, `render`)
 print JSON because agents read them; there is no `--json` flag to ask for it.
 
-- **Environment.** Two variables. `MATERIALCRAFT_CONTROL_TOKEN` is the token of `mcp --bridge` when `--token` is
+- **Environment.** Three variables. `MATERIALCRAFT_CONTROL_TOKEN` is the token of `mcp --bridge` when `--token` is
   not given; the flag wins, an empty or blank variable counts as unset, a variable that isn't a valid token is refused
   with exit 2 that names it (never its value), and `--help` never shows its value.
   `MATERIALCRAFT_COMPUTE` picks the cooking device of one command: `cpu` (the default for a single command), `auto`
-  or `gpu` (eligible GPU filters). Batches and servers select GPU filters themselves. No variable grants file access
+  or `gpu` (eligible GPU filters). Batches and servers select GPU filters themselves.
+  `MATERIALCRAFT_FXMAP_BUDGET` is the FX-Map budget below when `--fx-map-budget` is not given. No variable grants file access
   (roots come from `--read-root`/`--write-root`) or replaces a file. The app's own `MATERIALCRAFT_NO_PREFS` is a
   setting of the engine, not a flag fallback.
+- **FX-Map budget.** A CPU cook reports which limit an FX-Map exceeded.
+  `--fx-map-budget <N>` on `cook`, `export`, `render`, `run` and `batch` multiplies its limits on visits, repeated
+  shapes and drawn pixels by a whole number from 1 (the default) to 256. A larger budget changes no image that already
+  cooks, but one image can take minutes and require more memory for stamps and sorting.
+  The desktop app, `serve` and `mcp` keep the ordinary limits.
+  Prefer `MATERIALCRAFT_COMPUTE=cpu` for these patterns: `auto` can spend minutes on the GPU before it falls back to
+  the CPU, and `gpu` never falls back, so the same budget can still fail there.
 - **`mcp`.** Plain `mcp` uses the open MaterialCraft window while agents may use it (Edit > Preferences > AI Agents >
   Let AI agents use this window), and its files are the agent folders there. `--headless` is a session without a
   window: it needs both `--automation-read-root` and `--automation-write-root`, and it refuses to start without them

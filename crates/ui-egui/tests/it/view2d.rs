@@ -193,6 +193,17 @@ fn dragging_pans_until_the_information_panel_gives_the_primary_button_to_the_sam
     drag(&mut harness, PointerButton::Middle, center, center + vec2(-30.0, 10.0));
     assert_ne!(harness.state().ui.image_camera.center, fitted, "a middle drag pans");
 
+    // Pausing the sampler restores primary panning without a hand over the pixel being inspected
+    harness.get_by_label("Color sampler").click();
+    harness.run();
+    let before = harness.state().ui.image_camera.center;
+    let center = image_area(&harness).center();
+    drag(&mut harness, PointerButton::Primary, center, center + vec2(20.0, 0.0));
+
+    assert_ne!(harness.state().ui.image_camera.center, before);
+    assert_eq!(harness.state().session.view2d.sampler, Some(sampler));
+    assert_eq!(craft_ui::runtime::cursor::current(&harness.ctx), Some(craft_behavior::CursorIcon::Default.into()));
+
     click(&mut harness, "Remove the color sampler");
     assert_eq!(harness.state().session.view2d.sampler, None);
 }
