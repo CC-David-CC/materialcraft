@@ -36,7 +36,8 @@ fn caption(ui: &mut Ui, id: usize, label: &str, selected: bool, index: usize, ma
     if response.has_focus() && title_controls::keyboard_navigation(ui.ctx()) {
         title_controls::focus_ring(&env, ui.painter(), rect, crate::appearance::dock_title_ink(&env, true));
     }
-    response.on_hover_text(label)
+    craft_ui::contract::tooltip::attach(&response, &craft_ui::contract::Tooltip::from(label.to_owned()));
+    response
 }
 
 /// The title and action buttons of each tab stay together, including in a horizontally scrolled group.
