@@ -32,9 +32,8 @@ release push. An org admin runs craftrules `release/signing-setup.md` steps 1-2 
 
    Those twelve (`APPLE_*` and `KEYCHAIN_PASSWORD`, `AZURE_*`) are all a signed release needs;
    `GITHUB_TOKEN` is provided by Actions.
-4. Add the repo to the org's **Default runner group** (Settings → Actions → Runner groups). The
-   macOS job (`macos-15-xlarge`) and the FreeBSD job (`github-ubuntu-16core`) run on larger runners,
-   which only serve repos in that group; outside it they wait for a runner forever, with no error.
+4. Add the repo to the org's **Default runner group** (Settings → Actions → Runner groups)
+   so the macOS job can use the `macos-15-xlarge` runner.
 
 ### 2. Set the version
 
@@ -79,8 +78,10 @@ reviewed=$(git rev-parse origin/main)   # record this before the review above, a
 git push origin "$reviewed:refs/heads/release"
 ```
 
-That push runs `release.yml`, and also `freebsd.yml` and `windows-arm64.yml` (build, test, install
-checks). A version with a hyphen becomes a pre-release. To test without bumping, dispatch
+That push runs `release.yml`, which builds the FreeBSD packages, and `windows-arm64.yml`.
+The separate FreeBSD build and test workflow (`freebsd.yml`) runs manually.
+
+A version with a hyphen becomes a pre-release. To test without bumping, dispatch
 `release.yml` on `release` with `version` set (e.g. `0.2.0-rc.1`); a dispatch on any other branch
 is a dry run (Linux, Flatpak, FreeBSD and web build; the signing jobs are refused by the
 environment, so no draft is made).
@@ -164,7 +165,7 @@ All file names are `materialcraft-<version>-<platform>-<arch>.<ext>`, written to
 | Windows x64, x86, arm64 | `-windows-<arch>.msi`, `-windows-<arch>-portable.zip` | `packaging/windows/package.ps1` |
 | Linux x86_64, aarch64 (Ubuntu 22.04, glibc 2.35) | `.AppImage` + `.AppImage.zsync`, `.deb`, `.rpm`, `.tar.gz` | `packaging/linux/package.sh` |
 | Flatpak x86_64, aarch64 | `-linux-<arch>.flatpak`, repackaged from the Linux tarball | `packaging/linux/flatpak-bundle.sh` |
-| FreeBSD x86_64 (15.1 VM on `github-ubuntu-16core`, shared 15.1-STABLE target) | `-freebsd-x86_64.tar.gz` | `packaging/freebsd/package.sh` |
+| FreeBSD x86_64, aarch64 (15.1 VM on `ubuntu-latest`, shared 15.1-STABLE target) | `-freebsd-<arch>.pkg`, `-freebsd-<arch>.tar.gz` | `packaging/freebsd/package.sh` + `craft-common-actions/actions/freebsd-package` |
 | Web | `materialcraft-web-<version>.zip` (trunk, `wasm-release` profile; hosting notes in `packaging/web/README.md`) | `packaging/web/package.sh` |
 
 For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
