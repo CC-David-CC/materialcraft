@@ -9,6 +9,7 @@ use crate::{
 };
 use craft_behavior::IconId;
 use craft_ui::{
+    contract::{Tooltip, tooltip},
     graph::{NodeGraphResponse, NodeKind, NodeShape},
     primitives::{IconSpec, paint_icon},
     runtime::env::Env,
@@ -64,6 +65,8 @@ pub(super) fn paint(app: &MaterialCraftApp, ui: &Ui, canvas: Rect, zoom: f32, to
     let material = if app.ui.dock.is_open(Panel::View3d) { crate::view3d::active_material_nodes(app) } else { Default::default() };
     let properties = properties_node(app);
     if image.is_none() && material.is_empty() && properties.is_none() {
+        // A hint still up when the last badge goes is hidden
+        tooltip::at_pointer(ui, response.collection.response.id, None, None, false);
         return;
     }
 
@@ -147,7 +150,7 @@ fn paint_badges(
                 painter.circle(center, radius, fill, edge);
                 paint_icon(&painter, tokens, env.direction, Rect::from_center_size(center, Vec2::splat(size)), &glyph);
                 if let Some(at) = pointer.filter(|at| at.distance(center) <= radius) {
-                    hint = Some((at, row.id.with(("view-badge", panel)), tooltip));
+                    hint = Some((at, tooltip));
                 }
                 center.x += side + gap;
             }
@@ -155,15 +158,7 @@ fn paint_badges(
     }
 
     // Registering a badge widget would intercept marquee gestures
-    if let Some((at, id, tooltip)) = hint
-        && !ui.ctx().layer_id_at(at).is_some_and(|over| over.order > layer.order)
-        && !ui.input(|i| i.pointer.any_down())
-    {
-        let delay = ui.style().interaction.tooltip_delay - ui.input(|i| i.pointer.time_since_last_movement().min(i.time_since_last_scroll()));
-        if delay > 0.0 {
-            ui.ctx().request_repaint_after_secs(delay);
-        } else {
-            egui::Tooltip::always_open(ui.ctx().clone(), layer, id, at).at_pointer().show(|ui| ui.label(tr(tooltip)));
-        }
-    }
+    let hint = hint.filter(|(at, _)| !ui.ctx().layer_id_at(*at).is_some_and(|over| over.order > layer.order));
+    let tip = hint.map(|(_, tooltip)| Tooltip::from(tr(tooltip).to_owned()));
+    tooltip::at_pointer(ui, response.collection.response.id, tip.as_ref(), hint.map(|(at, _)| at), ui.input(|i| i.pointer.any_down()));
 }
