@@ -146,9 +146,21 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
         }
     }
 
-    let source = parameters
-        .get("connectFrom")
-        .and_then(|connection| Some((NodeId(connection.get("node")?.as_u64()?), connection.get("port").and_then(J::as_str).unwrap_or("output").to_string())));
+    let source = match parameters.get("connectFrom") {
+        None | Some(J::Null) => None,
+        Some(connection) => {
+            let node = connection
+                .get("node")
+                .and_then(J::as_u64)
+                .ok_or_else(|| bad("graph.node.add", "`connectFrom` needs an object with a non-negative integer `node` id"))?;
+            let port = match connection.get("port") {
+                None => "output",
+                Some(value) => value.as_str().ok_or_else(|| bad("graph.node.add", "`connectFrom.port` must be a string"))?,
+            };
+
+            Some((NodeId(node), port))
+        }
+    };
     let position = point(parameters, "at").unwrap_or_else(|| {
         let graph = session.graph().ok();
         let source = source.as_ref().and_then(|(node, _)| graph.and_then(|graph| graph.node(*node).ok()));
@@ -180,8 +192,8 @@ fn add(session: &mut Session, parameters: &J) -> Result<J> {
         }
 
         if let Some((source, port)) = source {
-            let input = connection_input(session, source, &port, id)?;
-            session.graph_mut()?.connect(source, &port, id, &input)?;
+            let input = connection_input(session, source, port, id)?;
+            session.graph_mut()?.connect(source, port, id, &input)?;
         }
         session.selection = vec![id];
         Ok(json!({"id": id.0}))
