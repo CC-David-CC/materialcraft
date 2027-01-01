@@ -389,6 +389,8 @@ fn canvas(app: &mut MaterialCraftApp, ui: &mut Ui) {
         publish(app, &mut list, &view, &response.annotation_rects);
         if graphite && app.ui.prefs.display_node_badges && !exporting {
             view_indicators::paint(app, ui, canvas_rect, view.zoom as f32, list.topology, &response);
+        } else {
+            view_indicators::hide_hint(ui, &response);
         }
 
         app.graph.inspected_node = super::node_selection::inspected(&app.session.selection, app.graph.inspected_node);

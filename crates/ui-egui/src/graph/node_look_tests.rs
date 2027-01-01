@@ -1050,6 +1050,27 @@ fn view_badges_follow_the_pinned_image_and_material_assignments() {
         assert!(frames.canvas_text.iter().any(|text| text == hint), "missing {hint}: {:?}", frames.canvas_text);
     }
 
+    // Returning after the shared grace period starts a fresh hover
+    let image = all[0].center();
+    frames.app.ui.prefs.display_node_badges = false;
+    frames.run(vec![egui::Event::PointerMoved(image)], Modifiers::NONE);
+    frames.time += craft_ui::contract::tooltip::GRACE;
+    frames.app.ui.prefs.display_node_badges = true;
+    frames.run(Vec::new(), Modifiers::NONE);
+    assert!(!frames.canvas_text.iter().any(|text| text == "Displayed in 2D"));
+    frames.time += craft_ui::contract::tooltip::DELAY;
+    settle(&mut frames);
+    assert!(frames.canvas_text.iter().any(|text| text == "Displayed in 2D"));
+
+    // A press and drag must hide the text even during the exit fade
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frames.run(vec![button(image, true)], Modifiers::NONE);
+    assert!(!frames.canvas_text.iter().any(|text| text == "Displayed in 2D"));
+    let material = all[1].center();
+    frames.run(vec![egui::Event::PointerMoved(material)], Modifiers::NONE);
+    assert!(!frames.canvas_text.iter().any(|text| text == "Displayed in 3D"));
+    frames.run(vec![button(material, false)], Modifiers::NONE);
+
     // The badge and the space between it and the card shrink with the graph
     let card = |frames: &Frames| frames.app.graph.rects.iter().find(|(node, _)| *node == first).unwrap().1;
     let large = card(&frames);

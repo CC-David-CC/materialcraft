@@ -54,14 +54,17 @@ pub(crate) fn paint_editor(
     properties: Option<NodeId>,
     cards: &[impl NodeKind<()>],
 ) {
-    let Some(properties) = properties else {
-        // As in `paint`: a hint still up when the badge goes is hidden
-        tooltip::at_pointer(ui, response.collection.response.id, None, None, false);
+    let Some(properties) = properties.filter(|_| crate::appearance::is_graphite(&Env::of(ui))) else {
+        hide_hint(ui, response);
         return;
     };
-    if crate::appearance::is_graphite(&Env::of(ui)) {
-        paint_badges(app, ui, view.rect, view.zoom as f32, response, |_, id| [false, false, id == properties], |index| cards[index].shape() == NodeShape::Dot);
-    }
+
+    paint_badges(app, ui, view.rect, view.zoom as f32, response, |_, id| [false, false, id == properties], |index| cards[index].shape() == NodeShape::Dot);
+}
+
+/// Advance the graph's tooltip state even on passes that skip badge painting.
+pub(super) fn hide_hint(ui: &Ui, response: &NodeGraphResponse<()>) {
+    tooltip::at_pointer(ui, response.collection.response.id, None, None, false);
 }
 
 pub(super) fn paint(app: &MaterialCraftApp, ui: &Ui, canvas: Rect, zoom: f32, topology: &CanvasTopology, response: &NodeGraphResponse<()>) {
@@ -69,8 +72,7 @@ pub(super) fn paint(app: &MaterialCraftApp, ui: &Ui, canvas: Rect, zoom: f32, to
     let material = if app.ui.dock.is_open(Panel::View3d) { crate::view3d::active_material_nodes(app) } else { Default::default() };
     let properties = properties_node(app);
     if image.is_none() && material.is_empty() && properties.is_none() {
-        // A hint still up when the last badge goes is hidden
-        tooltip::at_pointer(ui, response.collection.response.id, None, None, false);
+        hide_hint(ui, response);
         return;
     }
 
@@ -112,7 +114,9 @@ fn paint_badges(
     let side = tokens.size.control.sm * zoom;
     let size = tokens.size.icon.sm * zoom;
     let radius = side * 0.5;
-    let pointer = ui.ctx().pointer_hover_pos().filter(|at| painter.clip_rect().contains(*at));
+    // Withhold the text during a press, including the tooltip's exit fade
+    let pressed = ui.input(|i| i.pointer.any_down());
+    let pointer = ui.ctx().pointer_hover_pos().filter(|at| !pressed && painter.clip_rect().contains(*at));
     let mut hint = None;
     for row in &response.collection.shown {
         let index = row.key.0 as usize;
@@ -164,5 +168,5 @@ fn paint_badges(
     // Registering a badge widget would intercept marquee gestures
     let hint = hint.filter(|(at, _)| !ui.ctx().layer_id_at(*at).is_some_and(|over| over.order > layer.order));
     let tip = hint.map(|(_, tooltip)| Tooltip::from(tr(tooltip).to_owned()));
-    tooltip::at_pointer(ui, response.collection.response.id, tip.as_ref(), hint.map(|(at, _)| at), ui.input(|i| i.pointer.any_down()));
+    tooltip::at_pointer(ui, response.collection.response.id, tip.as_ref(), hint.map(|(at, _)| at), pressed);
 }
