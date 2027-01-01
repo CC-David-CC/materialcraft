@@ -54,7 +54,11 @@ pub(crate) fn paint_editor(
     properties: Option<NodeId>,
     cards: &[impl NodeKind<()>],
 ) {
-    let Some(properties) = properties else { return };
+    let Some(properties) = properties else {
+        // As in `paint`: a hint still up when the badge goes is hidden
+        tooltip::at_pointer(ui, response.collection.response.id, None, None, false);
+        return;
+    };
     if crate::appearance::is_graphite(&Env::of(ui)) {
         paint_badges(app, ui, view.rect, view.zoom as f32, response, |_, id| [false, false, id == properties], |index| cards[index].shape() == NodeShape::Dot);
     }
