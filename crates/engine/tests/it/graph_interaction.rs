@@ -682,3 +682,35 @@ fn editing_metadata_preserves_an_implicit_legacy_output_usage() {
 
     assert_eq!(output.usage_bindings(), original);
 }
+
+#[test]
+fn move_uses_explicit_targets_without_a_selection() {
+    let mut session = new_session();
+    let node = add(&mut session, "uniform");
+    let other = add(&mut session, "uniform");
+    let other_position = session.graph().unwrap().node(other).unwrap().pos;
+    execute(&mut session, "edit.selectNone", &json!({})).unwrap();
+    assert!(session.selection.is_empty());
+    execute(&mut session, "graph.node.move", &json!({"ids": [node.0], "to": [19, -19]})).unwrap();
+    assert_eq!(session.graph().unwrap().node(node).unwrap().pos, [19.0, -19.0]);
+    assert_eq!(session.graph().unwrap().node(other).unwrap().pos, other_position);
+    assert!(session.selection.is_empty());
+    assert!(execute(&mut session, "graph.node.move", &json!({"by": [5, 5]})).is_err());
+    assert_eq!(session.graph().unwrap().node(node).unwrap().pos, [19.0, -19.0]);
+}
+
+#[test]
+fn move_rejects_bad_targets_without_falling_back_to_the_selection() {
+    let mut session = new_session();
+    let node = add(&mut session, "uniform");
+    let other = add(&mut session, "uniform");
+    assert_eq!(session.selection, [other]);
+    let original = write_sbs(&session.pkg).unwrap();
+    for ids in [json!([]), json!("bad"), json!([node.0, -1]), json!([node.0, "second"]), json!([node.0, u64::MAX])] {
+        assert!(execute(&mut session, "graph.node.move", &json!({"ids": ids, "by": [64, 96]})).is_err(), "{ids}");
+        assert_eq!(session.selection, [other]);
+        assert_eq!(write_sbs(&session.pkg).unwrap(), original);
+    }
+    execute(&mut session, "graph.node.move", &json!({"to": [21, 63]})).unwrap();
+    assert_eq!(session.graph().unwrap().node(other).unwrap().pos, [21.0, 63.0]);
+}
