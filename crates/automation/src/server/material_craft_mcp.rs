@@ -449,6 +449,22 @@ mod tests {
     }
 
     #[test]
+    fn node_add_describes_the_optional_source_connection() {
+        let tools = MaterialCraftMcp::tool_router().list_all();
+        let tool = tools.iter().find(|tool| tool.name == "node_add").unwrap();
+        let schema = &tool.input_schema;
+        let connection = &schema["properties"]["connectFrom"];
+
+        assert_eq!(schema["required"], json!(["def"]));
+        assert_eq!(connection["type"], "object");
+        assert_eq!(connection["required"], json!(["node"]));
+        assert_eq!(connection["properties"]["node"]["type"], "integer");
+        assert_eq!(connection["properties"]["node"]["minimum"], 0);
+        assert_eq!(connection["properties"]["port"]["type"], "string");
+        assert_eq!(connection["properties"]["port"]["default"], "output");
+    }
+
+    #[test]
     fn oversized_replies_become_errors() {
         let r = ok_json(&json!("x".repeat(crate::budgets::MAX_RESPONSE_BYTES)));
         assert_eq!(r.is_error, Some(true));

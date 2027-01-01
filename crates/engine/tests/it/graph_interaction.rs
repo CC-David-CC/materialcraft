@@ -11,6 +11,55 @@ fn add(session: &mut Session, definition: &str) -> NodeId {
     NodeId(execute(session, "graph.node.add", &json!({"def": definition})).unwrap()["id"].as_u64().unwrap())
 }
 
+fn assert_add_rejected(connection: serde_json::Value) {
+    let mut session = new_session();
+    add(&mut session, "uniform");
+    let package = session.pkg.clone();
+    let history = session.history();
+    let selection = session.selection.clone();
+
+    let request = json!({"def": "levels", "connectFrom": connection});
+    let error = execute(&mut session, "graph.node.add", &request).unwrap_err();
+
+    assert!(error.to_string().contains("connectFrom"), "{error}");
+    assert_eq!(session.pkg, package);
+    assert_eq!(session.history(), history);
+    assert_eq!(session.selection, selection);
+}
+
+#[test]
+fn add_rejects_a_bare_source_id() {
+    assert_add_rejected(json!(14));
+}
+
+#[test]
+fn add_requires_a_source_node_id_in_the_connection() {
+    for connection in [json!({}), json!({"node": "14"}), json!({"node": -1}), json!({"node": 1.5})] {
+        assert_add_rejected(connection);
+    }
+}
+
+#[test]
+fn add_rejects_an_invalid_port_instead_of_wiring_the_default() {
+    let mut session = new_session();
+    let source = add(&mut session, "uniform");
+    let original = session.pkg.clone();
+    let request = json!({"def": "levels", "connectFrom": {"node": source.0, "port": 1}});
+
+    let error = execute(&mut session, "graph.node.add", &request).unwrap_err();
+
+    assert!(error.to_string().contains("connectFrom.port"), "{error}");
+    assert_eq!(session.pkg, original);
+    for connection in [json!({"node": source.0}), json!({"node": source.0, "port": "output"})] {
+        let request = json!({"def": "levels", "connectFrom": connection});
+        let id = execute(&mut session, "graph.node.add", &request).unwrap()["id"].as_u64().unwrap();
+        let edge = session.graph().unwrap().connections.last().unwrap();
+        assert_eq!((edge.from, edge.to), (source, NodeId(id)));
+        session.undo().unwrap();
+        assert_eq!(session.pkg, original);
+    }
+}
+
 #[test]
 fn value_inputs_feed_authored_processors_and_round_trip() {
     let mut session = new_session();
